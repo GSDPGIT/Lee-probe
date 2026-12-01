@@ -342,8 +342,8 @@ export function App() {
               className="group inline-flex min-w-0 items-center gap-2.5 text-left"
             >
               <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-gradient-to-br from-brand to-online text-white shadow-xs">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" className="size-4">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M4 13.5h3l2.2-6.5 3.4 10 2.3-5.5H19" />
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" className="size-4">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M4 13.5h3l2.2-6.5 3.4 10 2.3-5.5H19" />
                 </svg>
               </span>
               <span className="truncate text-[15px] font-semibold tracking-tight text-foreground transition-opacity group-hover:opacity-80">
@@ -559,7 +559,7 @@ export function App() {
                   <IconSearch className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
                   <input
                     ref={searchInputRef}
-                    type="search"
+                    type="text"
                     value={query}
                     onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
                     onKeyDown={(e) => {

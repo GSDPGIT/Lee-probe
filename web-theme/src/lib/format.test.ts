@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest"
+import { createElement } from "preact"
 import { groupsOf, safeNodes, sample, speedHistory, type Node } from "./api"
 import { normalizeConfig } from "./config"
+import { memo } from "./memo"
 import {
   baseOf,
   bytes,
@@ -212,5 +214,13 @@ describe("api safety, fleet status & theme config validation", () => {
     const fallback = normalizeConfig({ default_view: "invalid", target_currency: "BTC" })
     expect(fallback.default_view).toBe("grid")
     expect(fallback.target_currency).toBe("CNY")
+  })
+
+  it("wraps memoized components as separate child VNodes so inner hooks remain independent", () => {
+    const Inner = ({ label }: { label: string }) => createElement("span", null, label)
+    const Wrapped = memo(Inner)
+    const vnode = createElement(Wrapped, { label: "ok" })
+    expect(typeof vnode.type).toBe("function")
+    expect((vnode.type as { displayName?: string }).displayName).toBe("Memo(Inner)")
   })
 })

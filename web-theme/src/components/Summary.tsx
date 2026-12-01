@@ -37,16 +37,16 @@ function SparkArea({
   const rxArea = `${rxLine}L${w},${h}L0,${h}Z`
 
   return (
-    <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" className="h-8 w-full overflow-visible" aria-hidden="true">
+    <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" className="h-8 w-full overflow-hidden" aria-hidden="true">
       <defs>
         <linearGradient id="spark-rx-grad" x1="0" y1="0" x2="0" y2={h} gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="var(--online)" stopOpacity="0.32" />
-          <stop offset="100%" stopColor="var(--online)" stopOpacity="0.0" />
+          <stop offset="0%" stop-color="var(--online)" stop-opacity="0.32" />
+          <stop offset="100%" stop-color="var(--online)" stop-opacity="0" />
         </linearGradient>
       </defs>
       <path d={rxArea} fill="url(#spark-rx-grad)" />
-      <path d={txLine} fill="none" stroke="var(--brand)" strokeWidth={1.3} strokeOpacity={0.75} vectorEffect="non-scaling-stroke" />
-      <path d={rxLine} fill="none" stroke="var(--online)" strokeWidth={1.6} vectorEffect="non-scaling-stroke" />
+      <path d={txLine} fill="none" stroke="var(--brand)" stroke-width={1.3} stroke-opacity={0.75} vector-effect="non-scaling-stroke" />
+      <path d={rxLine} fill="none" stroke="var(--online)" stroke-width={1.6} vector-effect="non-scaling-stroke" />
     </svg>
   )
 }
@@ -131,17 +131,17 @@ export function Summary({
           </div>
           <div className="relative grid size-10 shrink-0 place-items-center">
             <svg viewBox="0 0 36 36" className="size-10 -rotate-90">
-              <circle cx="18" cy="18" r="15" fill="none" stroke="var(--bar-track)" strokeWidth="3.2" />
+              <circle cx="18" cy="18" r="15" fill="none" stroke="var(--bar-track)" stroke-width="3.2" />
               <circle
                 cx="18"
                 cy="18"
                 r="15"
                 fill="none"
                 stroke={onlinePct >= 95 ? "var(--online)" : onlinePct >= 70 ? "var(--warn)" : "var(--danger)"}
-                strokeWidth="3.2"
-                strokeLinecap="round"
-                strokeDasharray={circ}
-                strokeDashoffset={dashOffset}
+                stroke-width="3.2"
+                stroke-linecap="round"
+                stroke-dasharray={circ}
+                stroke-dashoffset={dashOffset}
                 className="transition-[stroke-dashoffset] duration-500"
               />
             </svg>
@@ -214,10 +214,20 @@ export function Summary({
             <span className="font-medium text-foreground">{pair(usedDisk, totalDisk)}</span>
           </div>
         </div>
-        <div className="mt-1.5 truncate text-[11px] text-muted-foreground">
-          {busiest
-            ? `峰值负载: ${busiest.name} (${busiest.metrics!.cpu.toFixed(1)}%)`
-            : "暂无在线节点上报负载"}
+        <div className="mt-1.5 flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground">
+          {busiest ? (
+            <>
+              <span className="shrink-0">峰值负载:</span>
+              <span className="truncate font-medium text-foreground/85" title={busiest.name}>
+                {busiest.name}
+              </span>
+              <span className="tnum shrink-0 font-medium text-foreground">
+                ({busiest.metrics!.cpu.toFixed(1)}%)
+              </span>
+            </>
+          ) : (
+            <span className="truncate">暂无在线节点上报负载</span>
+          )}
         </div>
       </div>
 

@@ -16,7 +16,7 @@ import {
   withGaps,
 } from "@/lib/chartMath"
 
-const PAD = { l: 54, r: 12, t: 10, b: 22 }
+const PAD = { l: 62, r: 14, t: 12, b: 24 }
 
 /** High-distinction OKLCH semantic palette for multi-carrier & service probes. */
 export const PROBE_PALETTE = [
@@ -225,7 +225,7 @@ export function ResourceCharts({
   const spanTs = Math.max(maxTs - minTs, 1)
 
   const plotW = Math.max(100, panelW - PAD.l - PAD.r)
-  const height = 168
+  const height = 172
   const plotH = height - PAD.t - PAD.b
   const baseY = PAD.t + plotH
 
@@ -300,7 +300,7 @@ export function ResourceCharts({
         "cpu" in r && r.cpu_max !== undefined ? [yLinear(r.cpu, top), yLinear(r.cpu_max, top)] : null,
       ),
     }
-  }, [gapped, axes.cpu.top, plotW])
+  }, [gapped, axes.cpu.top, plotW, minTs, spanTs])
 
   const memGeo = useMemo(() => {
     const top = axes.mem.top
@@ -313,7 +313,7 @@ export function ResourceCharts({
         baseY,
       ),
     }
-  }, [gapped, axes.mem.top, plotW])
+  }, [gapped, axes.mem.top, plotW, minTs, spanTs])
 
   const netGeo = useMemo(() => {
     const dom = axes.net.domain
@@ -327,7 +327,7 @@ export function ResourceCharts({
         "txLift" in r ? [yLog(r.txLift, dom), yLog(r.txMaxLift, dom)] : null,
       ),
     }
-  }, [gapped, axes.net.domain, plotW])
+  }, [gapped, axes.net.domain, plotW, minTs, spanTs])
 
   const diskGeo = useMemo(() => {
     if (effectiveDiskMode === "io") {
@@ -343,7 +343,7 @@ export function ResourceCharts({
       mode: "usage" as const,
       used: buildSeriesGeometry(gapped, xOf, (r) => ("disk_used" in r ? yLinear(r.disk_used, top) : null), baseY),
     }
-  }, [gapped, effectiveDiskMode, axes.io.domain, axes.disk.top, plotW])
+  }, [gapped, effectiveDiskMode, axes.io.domain, axes.disk.top, plotW, minTs, spanTs])
 
   const syncX = activeRow ? xOf(activeRow.ts) : null
 
@@ -385,21 +385,21 @@ export function ResourceCharts({
       >
         <defs>
           <linearGradient id="grad-cpu" x1="0" y1={PAD.t} x2="0" y2={baseY} gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="oklch(0.62 0.19 258)" stopOpacity="0.28" />
-            <stop offset="100%" stopColor="oklch(0.62 0.19 258)" stopOpacity="0.0" />
+            <stop offset="0%" stop-color="oklch(0.62 0.19 258)" stop-opacity="0.28" />
+            <stop offset="100%" stop-color="oklch(0.62 0.19 258)" stop-opacity="0" />
           </linearGradient>
         </defs>
         {cpuGeo.band && <path d={cpuGeo.band} fill="oklch(0.62 0.19 258 / 0.14)" />}
         {cpuGeo.main.area && <path d={cpuGeo.main.area} fill="url(#grad-cpu)" />}
-        {cpuGeo.main.line && <path d={cpuGeo.main.line} fill="none" stroke="oklch(0.62 0.19 258)" strokeWidth={1.65} />}
+        {cpuGeo.main.line && <path d={cpuGeo.main.line} fill="none" stroke="oklch(0.62 0.19 258)" stroke-width={1.65} />}
         {cpuGeo.steal.line && (
-          <path d={cpuGeo.steal.line} fill="none" stroke="oklch(0.72 0.17 65)" strokeWidth={1.4} strokeDasharray="3 3" />
+          <path d={cpuGeo.steal.line} fill="none" stroke="oklch(0.72 0.17 65)" stroke-width={1.4} stroke-dasharray="3 3" />
         )}
         {cpuGeo.main.dots.map((d, i) => (
           <circle key={i} cx={d.x} cy={d.y} r={2} fill="oklch(0.62 0.19 258)" />
         ))}
         {activeRow && syncX !== null && (
-          <circle cx={syncX} cy={yLinear(activeRow.cpu, axes.cpu.top)} r={3.5} fill="oklch(0.62 0.19 258)" stroke="var(--card)" strokeWidth={1.5} />
+          <circle cx={syncX} cy={yLinear(activeRow.cpu, axes.cpu.top)} r={3.5} fill="oklch(0.62 0.19 258)" stroke="var(--card)" stroke-width={1.5} />
         )}
       </SyncPanel>
 
@@ -432,20 +432,20 @@ export function ResourceCharts({
       >
         <defs>
           <linearGradient id="grad-mem" x1="0" y1={PAD.t} x2="0" y2={baseY} gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="oklch(0.64 0.19 295)" stopOpacity="0.28" />
-            <stop offset="100%" stopColor="oklch(0.64 0.19 295)" stopOpacity="0.0" />
+            <stop offset="0%" stop-color="oklch(0.64 0.19 295)" stop-opacity="0.28" />
+            <stop offset="100%" stop-color="oklch(0.64 0.19 295)" stop-opacity="0" />
           </linearGradient>
         </defs>
         {memGeo.main.area && <path d={memGeo.main.area} fill="url(#grad-mem)" />}
-        {memGeo.main.line && <path d={memGeo.main.line} fill="none" stroke="oklch(0.64 0.19 295)" strokeWidth={1.65} />}
+        {memGeo.main.line && <path d={memGeo.main.line} fill="none" stroke="oklch(0.64 0.19 295)" stroke-width={1.65} />}
         {memGeo.swap.line && (
-          <path d={memGeo.swap.line} fill="none" stroke="oklch(0.68 0.14 210)" strokeWidth={1.3} strokeDasharray="3 3" />
+          <path d={memGeo.swap.line} fill="none" stroke="oklch(0.68 0.14 210)" stroke-width={1.3} stroke-dasharray="3 3" />
         )}
         {memGeo.main.dots.map((d, i) => (
           <circle key={i} cx={d.x} cy={d.y} r={2} fill="oklch(0.64 0.19 295)" />
         ))}
         {activeRow && syncX !== null && (
-          <circle cx={syncX} cy={yLinear(activeRow.mem_used, axes.mem.top)} r={3.5} fill="oklch(0.64 0.19 295)" stroke="var(--card)" strokeWidth={1.5} />
+          <circle cx={syncX} cy={yLinear(activeRow.mem_used, axes.mem.top)} r={3.5} fill="oklch(0.64 0.19 295)" stroke="var(--card)" stroke-width={1.5} />
         )}
       </SyncPanel>
 
@@ -494,24 +494,24 @@ export function ResourceCharts({
       >
         <defs>
           <linearGradient id="grad-rx" x1="0" y1={PAD.t} x2="0" y2={baseY} gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="oklch(0.68 0.17 160)" stopOpacity="0.22" />
-            <stop offset="100%" stopColor="oklch(0.68 0.17 160)" stopOpacity="0.0" />
+            <stop offset="0%" stop-color="oklch(0.68 0.17 160)" stop-opacity="0.22" />
+            <stop offset="100%" stop-color="oklch(0.68 0.17 160)" stop-opacity="0" />
           </linearGradient>
           <linearGradient id="grad-tx" x1="0" y1={PAD.t} x2="0" y2={baseY} gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="oklch(0.62 0.19 255)" stopOpacity="0.20" />
-            <stop offset="100%" stopColor="oklch(0.62 0.19 255)" stopOpacity="0.0" />
+            <stop offset="0%" stop-color="oklch(0.62 0.19 255)" stop-opacity="0.20" />
+            <stop offset="100%" stop-color="oklch(0.62 0.19 255)" stop-opacity="0" />
           </linearGradient>
         </defs>
-        {netGeo.rxBand && <path d={netGeo.rxBand} fill="oklch(0.68 0.17 160 / 0.14)" stroke="oklch(0.68 0.17 160 / 0.45)" strokeWidth={0.8} strokeDasharray="2 2" />}
-        {netGeo.txBand && <path d={netGeo.txBand} fill="oklch(0.62 0.19 255 / 0.14)" stroke="oklch(0.62 0.19 255 / 0.45)" strokeWidth={0.8} strokeDasharray="2 2" />}
+        {netGeo.rxBand && <path d={netGeo.rxBand} fill="oklch(0.68 0.17 160 / 0.14)" stroke="oklch(0.68 0.17 160 / 0.45)" stroke-width={0.8} stroke-dasharray="2 2" />}
+        {netGeo.txBand && <path d={netGeo.txBand} fill="oklch(0.62 0.19 255 / 0.14)" stroke="oklch(0.62 0.19 255 / 0.45)" stroke-width={0.8} stroke-dasharray="2 2" />}
         {netGeo.rx.area && <path d={netGeo.rx.area} fill="url(#grad-rx)" />}
         {netGeo.tx.area && <path d={netGeo.tx.area} fill="url(#grad-tx)" />}
-        {netGeo.rx.line && <path d={netGeo.rx.line} fill="none" stroke="oklch(0.68 0.17 160)" strokeWidth={1.65} />}
-        {netGeo.tx.line && <path d={netGeo.tx.line} fill="none" stroke="oklch(0.62 0.19 255)" strokeWidth={1.5} />}
+        {netGeo.rx.line && <path d={netGeo.rx.line} fill="none" stroke="oklch(0.68 0.17 160)" stroke-width={1.65} />}
+        {netGeo.tx.line && <path d={netGeo.tx.line} fill="none" stroke="oklch(0.62 0.19 255)" stroke-width={1.5} />}
         {activeRow && syncX !== null && (
           <>
-            <circle cx={syncX} cy={yLog(activeRow.rxLift, axes.net.domain)} r={3.5} fill="oklch(0.68 0.17 160)" stroke="var(--card)" strokeWidth={1.5} />
-            <circle cx={syncX} cy={yLog(activeRow.txLift, axes.net.domain)} r={3.5} fill="oklch(0.62 0.19 255)" stroke="var(--card)" strokeWidth={1.5} />
+            <circle cx={syncX} cy={yLog(activeRow.rxLift, axes.net.domain)} r={3.5} fill="oklch(0.68 0.17 160)" stroke="var(--card)" stroke-width={1.5} />
+            <circle cx={syncX} cy={yLog(activeRow.txLift, axes.net.domain)} r={3.5} fill="oklch(0.62 0.19 255)" stroke="var(--card)" stroke-width={1.5} />
           </>
         )}
       </SyncPanel>
@@ -581,28 +581,28 @@ export function ResourceCharts({
       >
         <defs>
           <linearGradient id="grad-disk" x1="0" y1={PAD.t} x2="0" y2={baseY} gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="oklch(0.66 0.16 205)" stopOpacity="0.26" />
-            <stop offset="100%" stopColor="oklch(0.66 0.16 205)" stopOpacity="0.0" />
+            <stop offset="0%" stop-color="oklch(0.66 0.16 205)" stop-opacity="0.26" />
+            <stop offset="100%" stop-color="oklch(0.66 0.16 205)" stop-opacity="0" />
           </linearGradient>
         </defs>
         {diskGeo.mode === "io" ? (
           <>
             {diskGeo.read.area && <path d={diskGeo.read.area} fill="url(#grad-disk)" />}
-            {diskGeo.read.line && <path d={diskGeo.read.line} fill="none" stroke="oklch(0.68 0.15 205)" strokeWidth={1.6} />}
-            {diskGeo.write.line && <path d={diskGeo.write.line} fill="none" stroke="oklch(0.70 0.17 55)" strokeWidth={1.5} />}
+            {diskGeo.read.line && <path d={diskGeo.read.line} fill="none" stroke="oklch(0.68 0.15 205)" stroke-width={1.6} />}
+            {diskGeo.write.line && <path d={diskGeo.write.line} fill="none" stroke="oklch(0.70 0.17 55)" stroke-width={1.5} />}
             {activeRow && syncX !== null && (
               <>
-                <circle cx={syncX} cy={yLog(activeRow.drLift, axes.io.domain)} r={3.5} fill="oklch(0.68 0.15 205)" stroke="var(--card)" strokeWidth={1.5} />
-                <circle cx={syncX} cy={yLog(activeRow.dwLift, axes.io.domain)} r={3.5} fill="oklch(0.70 0.17 55)" stroke="var(--card)" strokeWidth={1.5} />
+                <circle cx={syncX} cy={yLog(activeRow.drLift, axes.io.domain)} r={3.5} fill="oklch(0.68 0.15 205)" stroke="var(--card)" stroke-width={1.5} />
+                <circle cx={syncX} cy={yLog(activeRow.dwLift, axes.io.domain)} r={3.5} fill="oklch(0.70 0.17 55)" stroke="var(--card)" stroke-width={1.5} />
               </>
             )}
           </>
         ) : (
           <>
             {diskGeo.used.area && <path d={diskGeo.used.area} fill="url(#grad-disk)" />}
-            {diskGeo.used.line && <path d={diskGeo.used.line} fill="none" stroke="oklch(0.66 0.16 205)" strokeWidth={1.65} />}
+            {diskGeo.used.line && <path d={diskGeo.used.line} fill="none" stroke="oklch(0.66 0.16 205)" stroke-width={1.65} />}
             {activeRow && syncX !== null && (
-              <circle cx={syncX} cy={yLinear(activeRow.disk_used, axes.disk.top)} r={3.5} fill="oklch(0.66 0.16 205)" stroke="var(--card)" strokeWidth={1.5} />
+              <circle cx={syncX} cy={yLinear(activeRow.disk_used, axes.disk.top)} r={3.5} fill="oklch(0.66 0.16 205)" stroke="var(--card)" stroke-width={1.5} />
             )}
           </>
         )}
@@ -682,11 +682,11 @@ function SyncPanel({
 
         <svg
           viewBox={`0 0 ${panelW} ${height}`}
-          className="block h-[168px] w-full touch-pan-y overflow-visible"
+          className="block h-[172px] w-full touch-pan-y overflow-hidden"
           onPointerMove={onPointerMove}
           onPointerLeave={onPointerLeave}
         >
-          {/* Horizontal quarter / log gridlines & Y labels */}
+          {/* Horizontal quarter / log gridlines & right-aligned Y labels outside plot area */}
           {yTicks.map((t, idx) => (
             <g key={idx}>
               <line
@@ -695,12 +695,12 @@ function SyncPanel({
                 y1={t.y}
                 y2={t.y}
                 stroke="var(--border)"
-                strokeDasharray={idx === 0 ? undefined : "3 3"}
+                stroke-dasharray={idx === 0 ? undefined : "3 3"}
               />
               <text
-                x={PAD.l - 6}
+                x={PAD.l - 8}
                 y={t.y + 3.5}
-                textAnchor="end"
+                text-anchor="end"
                 className="tnum fill-muted-foreground text-[10px]"
               >
                 {t.label}
@@ -711,13 +711,13 @@ function SyncPanel({
           {/* X-axis round clock labels */}
           {xTicks.map((t) => {
             const x = xOf(t)
-            if (x < PAD.l + 14 || x > panelW - PAD.r - 14) return null
+            if (x < PAD.l + 18 || x > panelW - PAD.r - 18) return null
             return (
               <text
                 key={t}
                 x={x}
                 y={height - 5}
-                textAnchor="middle"
+                text-anchor="middle"
                 className="tnum fill-muted-foreground text-[10px]"
               >
                 {fmtX(t)}
@@ -735,9 +735,9 @@ function SyncPanel({
               y1={PAD.t}
               y2={baseY}
               stroke="var(--foreground)"
-              strokeOpacity={0.35}
-              strokeWidth={1}
-              strokeDasharray="3 2"
+              stroke-opacity={0.35}
+              stroke-width={1}
+              stroke-dasharray="3 2"
             />
           )}
         </svg>
@@ -809,7 +809,6 @@ export function LatencyChart({
     [seriesList, hidden],
   )
 
-  // Unified timeline across visible series for crosshair & loss bars
   const timeline = useMemo(() => {
     const map = new Map<
       number,
@@ -830,7 +829,7 @@ export function LatencyChart({
     return [...map.values()].sort((a, b) => a.ts - b.ts)
   }, [visibleSeries, smooth])
 
-  const height = 276
+  const height = 278
   const plotW = Math.max(120, width - PAD.l - PAD.r)
   const plotH = height - PAD.t - PAD.b
   const baseY = PAD.t + plotH
@@ -840,7 +839,6 @@ export function LatencyChart({
   const spanTs = Math.max(maxTs - minTs, 1)
   const xOf = (ts: number) => PAD.l + ((ts - minTs) / spanTs) * plotW
 
-  // Adaptive non-zero Y domain so subtle latency shifts remain clearly legible
   const yScale = useMemo(() => {
     let lo = Infinity
     let hi = -Infinity
@@ -913,7 +911,7 @@ export function LatencyChart({
           : ""
       return { ...s, geo, band }
     })
-  }, [visibleSeries, smooth, hoveredId, plotW, yScale])
+  }, [visibleSeries, smooth, hoveredId, plotW, yScale, minTs, spanTs])
 
   if (seriesList.length === 0) {
     return <div className="surface py-12 text-center text-sm text-muted-foreground">当前时间窗口内暂无延迟探测数据</div>
@@ -941,7 +939,7 @@ export function LatencyChart({
 
       <div ref={boxRef} className="relative w-full select-none">
         {visibleSeries.length === 0 ? (
-          <div className="grid h-[276px] place-items-center text-sm text-muted-foreground">
+          <div className="grid h-[278px] place-items-center text-sm text-muted-foreground">
             请在下方点击开启至少一条探测线路
           </div>
         ) : (
@@ -976,7 +974,7 @@ export function LatencyChart({
 
             <svg
               viewBox={`0 0 ${width} ${height}`}
-              className="block h-[276px] w-full touch-pan-y overflow-visible"
+              className="block h-[278px] w-full touch-pan-y overflow-hidden"
               onPointerMove={(e) => {
                 const rect = (e.currentTarget as SVGSVGElement).getBoundingClientRect()
                 const scaleX = width / Math.max(rect.width, 1)
@@ -998,13 +996,13 @@ export function LatencyChart({
                     y2={baseY}
                     gradientUnits="userSpaceOnUse"
                   >
-                    <stop offset="0%" stopColor={s.color} stopOpacity="0.22" />
-                    <stop offset="100%" stopColor={s.color} stopOpacity="0.0" />
+                    <stop offset="0%" stop-color={s.color} stop-opacity="0.22" />
+                    <stop offset="100%" stop-color={s.color} stop-opacity="0" />
                   </linearGradient>
                 ))}
               </defs>
 
-              {/* Y-axis gridlines */}
+              {/* Y-axis gridlines & right-aligned labels cleanly outside plot area */}
               {yScale.ticks.map((t, idx) => {
                 const y = yOf(t)
                 return (
@@ -1015,9 +1013,14 @@ export function LatencyChart({
                       y1={y}
                       y2={y}
                       stroke="var(--border)"
-                      strokeDasharray={idx === 0 ? undefined : "3 3"}
+                      stroke-dasharray={idx === 0 ? undefined : "3 3"}
                     />
-                    <text x={PAD.l - 6} y={y + 3.5} textAnchor="end" className="tnum fill-muted-foreground text-[10px]">
+                    <text
+                      x={PAD.l - 8}
+                      y={y + 3.5}
+                      text-anchor="end"
+                      className="tnum fill-muted-foreground text-[10px]"
+                    >
                       {t} ms
                     </text>
                   </g>
@@ -1027,19 +1030,25 @@ export function LatencyChart({
               {/* X-axis labels */}
               {xTicks.map((t) => {
                 const x = xOf(t)
-                if (x < PAD.l + 16 || x > width - PAD.r - 16) return null
+                if (x < PAD.l + 18 || x > width - PAD.r - 18) return null
                 return (
-                  <text key={t} x={x} y={height - 5} textAnchor="middle" className="tnum fill-muted-foreground text-[10px]">
+                  <text
+                    key={t}
+                    x={x}
+                    y={height - 5}
+                    text-anchor="middle"
+                    className="tnum fill-muted-foreground text-[10px]"
+                  >
                     {fmtX(t)}
                   </text>
                 )
               })}
 
-              {/* Translucent coral-red packet loss bars along bottom */}
+              {/* Translucent coral-red packet loss bars clamped strictly inside plot area */}
               {timeline.map((row) => {
                 if (row.maxLoss <= 0) return null
-                const barH = Math.max(3, (row.maxLoss / 100) * (plotH * 0.3))
-                const x = xOf(row.ts) - barWidth / 2
+                const barH = Math.max(3, (row.maxLoss / 100) * (plotH * 0.28))
+                const x = Math.max(PAD.l, xOf(row.ts) - barWidth / 2)
                 return (
                   <rect
                     key={row.ts}
@@ -1065,14 +1074,14 @@ export function LatencyChart({
                       transition: "opacity 160ms ease",
                     }}
                   >
-                    {s.band && <path d={s.band} fill={s.color} fillOpacity={0.15} />}
+                    {s.band && <path d={s.band} fill={s.color} fill-opacity={0.15} />}
                     {highlighted && s.geo.area && <path d={s.geo.area} fill={`url(#grad-probe-${s.id})`} />}
                     {s.geo.line && (
                       <path
                         d={s.geo.line}
                         fill="none"
                         stroke={s.color}
-                        strokeWidth={hoveredId === s.id ? 2.4 : 1.65}
+                        stroke-width={hoveredId === s.id ? 2.4 : 1.65}
                       />
                     )}
                     {s.geo.dots.map((d, idx) => (
@@ -1091,9 +1100,9 @@ export function LatencyChart({
                     y1={PAD.t}
                     y2={baseY}
                     stroke="var(--foreground)"
-                    strokeOpacity={0.35}
-                    strokeWidth={1}
-                    strokeDasharray="3 2"
+                    stroke-opacity={0.35}
+                    stroke-width={1}
+                    stroke-dasharray="3 2"
                   />
                   {visibleSeries.map((s) => {
                     const ms = activePoint.values[s.id]?.ms
@@ -1106,7 +1115,7 @@ export function LatencyChart({
                         r={3.5}
                         fill={s.color}
                         stroke="var(--card)"
-                        strokeWidth={1.5}
+                        stroke-width={1.5}
                       />
                     )
                   })}

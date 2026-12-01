@@ -10,9 +10,9 @@ function Svg({ className, children, ...rest }: IconProps) {
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth={1.65}
-      strokeLinecap="round"
-      strokeLinejoin="round"
+      stroke-width={1.65}
+      stroke-linecap="round"
+      stroke-linejoin="round"
       aria-hidden="true"
       className={cn("size-4 shrink-0", className)}
       {...rest}

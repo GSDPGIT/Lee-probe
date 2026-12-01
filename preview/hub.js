@@ -68,16 +68,19 @@
     return new Date(Date.now() + days * 86400e3).toISOString().slice(0, 10)
   }
 
-  // A metric sample for node `id` at second `t`.
+  // A metric sample for node `id` at second `t` across minute, daily, weekly & seasonal scales.
   function sample(id, t) {
     const day = Math.sin(((t % 86400) / 86400) * 2 * Math.PI)
+    const week = Math.cos(((t % 604800) / 604800) * 2 * Math.PI) * 0.45
+    const season = Math.sin(((t % 7776000) / 7776000) * 2 * Math.PI) * 0.35
+    const wave = Math.max(0.1, 1 + 0.65 * day + week + season)
     const n = (k) => noise(id, k, Math.floor(t / 2))
-    const cpu = +(Math.min(100, 5 + 22 * (1 + day) * noise(id, 1) + 16 * n(2))).toFixed(2)
+    const cpu = +(Math.min(100, 5 + 18 * wave * noise(id, 1) + 14 * n(2))).toFixed(2)
     const stealBase = id % 7 === 0 ? 6.2 + 4.5 * n(21) : 0.1 + 0.8 * n(21)
     const cpu_steal = +(Math.min(35, stealBase)).toFixed(2)
     const cpu_iowait = +(0.15 + 2.8 * n(22)).toFixed(2)
     const temp = +(36 + cpu * 0.38 + 6 * noise(id, 23) + 2 * n(24)).toFixed(2)
-    const rx = Math.round((2e5 + 3.5e6 * noise(id, 3) * (1 + day)) * (0.5 + n(4)))
+    const rx = Math.round((2e5 + 3.2e6 * noise(id, 3) * wave) * (0.5 + n(4)))
     const tx = Math.round(rx * (0.35 + noise(id, 5)))
     const disk_read = Math.round(4096 + 8e5 * noise(id, 25) * n(26))
     const disk_write = Math.round(8192 + 1.4e6 * noise(id, 27) * n(28))
@@ -276,10 +279,13 @@
     const loss = {}
 
     if (series !== "ping") {
+      const baseDiskRatio = 0.14 + 0.78 * noise(n.id, 10)
       for (let ts = since; ts <= until; ts += step) {
         const minutes = ts + step > until ? Math.max(1, Math.floor((until - ts) / 60)) : step / 60
         const s = sample(n.id, ts)
         const peak = 1 + 1.8 * noise(n.id, ts, 11)
+        const ageDays = Math.max(0, (now - ts) / 86400)
+        const diskRatio = Math.max(0.05, baseDiskRatio - Math.min(0.18, ageDays * 0.0004))
         metrics.push({
           ts,
           minutes,
@@ -287,7 +293,7 @@
           cpu_max: +Math.min(100, s.cpu * peak).toFixed(2),
           cpu_steal: s.cpu_steal,
           mem_used: Math.round(memTotal * (0.3 + 0.22 * noise(n.id, ts, 12))),
-          disk_used: Math.round(diskTotal * (0.14 + 0.78 * noise(n.id, 10))),
+          disk_used: Math.round(diskTotal * diskRatio),
           disk_read: s.disk_read,
           disk_write: s.disk_write,
           net_rx: s.rx,

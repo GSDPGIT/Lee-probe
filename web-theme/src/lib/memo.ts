@@ -1,4 +1,4 @@
-import { Component, type FunctionComponent } from "preact"
+import { Component, createElement, type FunctionComponent } from "preact"
 
 function shallowDiffers(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
   for (const k in a) if (k !== "__source" && !(k in b)) return true
@@ -6,13 +6,22 @@ function shallowDiffers(a: Record<string, unknown>, b: Record<string, unknown>):
   return false
 }
 
-/** Lightweight ~200B Preact component memoizer without pulling in 8KB `preact/compat`. */
+/**
+ * Lightweight Preact component memoizer that renders `fn` as a child VNode
+ * so inner `useState` / `useEffect` hook updates are never blocked by `shouldComponentUpdate`.
+ */
 export function memo<P extends object>(fn: FunctionComponent<P>): FunctionComponent<P> {
-  function Memoed(this: Component<P>, props: P) {
-    this.shouldComponentUpdate = (next: P) => shallowDiffers(this.props as Record<string, unknown>, next as Record<string, unknown>)
-    return fn(props, this.context)
+  class Memoed extends Component<P> {
+    shouldComponentUpdate(nextProps: P) {
+      return shallowDiffers(
+        this.props as unknown as Record<string, unknown>,
+        nextProps as unknown as Record<string, unknown>,
+      )
+    }
+    render(props: P) {
+      return createElement(fn, props)
+    }
   }
-  Memoed.displayName = `Memo(${fn.displayName || fn.name})`
-  Memoed.prototype.isReactComponent = true
+  ;(Memoed as unknown as { displayName: string }).displayName = `Memo(${fn.displayName || fn.name})`
   return Memoed as unknown as FunctionComponent<P>
 }

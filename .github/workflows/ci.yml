@@ -45,7 +45,7 @@ jobs:
 
       - name: Rust Clippy & Workspace Unit Tests
         run: |
-          cargo clippy --workspace --all-targets --no-fail-fast -- -D warnings
+          cargo clippy --workspace --all-targets --keep-going -- -D warnings
           cargo test --workspace --no-fail-fast
 
       - name: ShellCheck deployment scripts
