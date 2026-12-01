@@ -727,6 +727,6 @@ mod tests {
             "smart_status": { "passed": false }
         }"#;
         assert_eq!(parse_smartctl_json("sdb", crit_json).unwrap().health, "crit");
-        assert!(MAX_CONTAINERS == 32 && MAX_GPUS == 8 && MAX_SMART_DISKS == 16);
+        const { assert!(MAX_CONTAINERS == 32 && MAX_GPUS == 8 && MAX_SMART_DISKS == 16) };
     }
 }

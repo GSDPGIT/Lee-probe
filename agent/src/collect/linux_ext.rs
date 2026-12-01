@@ -326,37 +326,19 @@ fn nvml() -> Option<&'static NvmlLib> {
             return None;
         }
 
-        let Some(device_get_count) = (unsafe {
+        let device_get_count = (unsafe {
             load_sym(handle, c"nvmlDeviceGetCount_v2")
                 .or_else(|| load_sym(handle, c"nvmlDeviceGetCount"))
-        }) else {
-            return None;
-        };
-        let Some(device_get_handle) = (unsafe {
+        })?;
+        let device_get_handle = (unsafe {
             load_sym(handle, c"nvmlDeviceGetHandleByIndex_v2")
                 .or_else(|| load_sym(handle, c"nvmlDeviceGetHandleByIndex"))
-        }) else {
-            return None;
-        };
-        let Some(device_get_name) = (unsafe { load_sym(handle, c"nvmlDeviceGetName") }) else {
-            return None;
-        };
-        let Some(device_get_util) =
-            (unsafe { load_sym(handle, c"nvmlDeviceGetUtilizationRates") })
-        else {
-            return None;
-        };
-        let Some(device_get_mem) = (unsafe { load_sym(handle, c"nvmlDeviceGetMemoryInfo") }) else {
-            return None;
-        };
-        let Some(device_get_temp) = (unsafe { load_sym(handle, c"nvmlDeviceGetTemperature") })
-        else {
-            return None;
-        };
-        let Some(device_get_power) = (unsafe { load_sym(handle, c"nvmlDeviceGetPowerUsage") })
-        else {
-            return None;
-        };
+        })?;
+        let device_get_name = (unsafe { load_sym(handle, c"nvmlDeviceGetName") })?;
+        let device_get_util = (unsafe { load_sym(handle, c"nvmlDeviceGetUtilizationRates") })?;
+        let device_get_mem = (unsafe { load_sym(handle, c"nvmlDeviceGetMemoryInfo") })?;
+        let device_get_temp = (unsafe { load_sym(handle, c"nvmlDeviceGetTemperature") })?;
+        let device_get_power = (unsafe { load_sym(handle, c"nvmlDeviceGetPowerUsage") })?;
 
         Some(NvmlLib {
             device_get_count,

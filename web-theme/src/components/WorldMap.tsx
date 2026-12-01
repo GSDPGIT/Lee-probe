@@ -261,7 +261,7 @@ export function WorldMap({
   const totalTx = clusters.reduce((s, c) => s + c.tx, 0)
 
   return (
-    <div className="grid gap-3.5 xl:grid-cols-[1fr_330px]">
+    <div className="grid gap-3.5 xl:grid-cols-[1fr_360px]">
       {/* Left: Vector World Radar Canvas */}
       <div className="surface relative flex flex-col justify-between overflow-hidden p-4">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -409,8 +409,19 @@ export function WorldMap({
                     stroke="var(--card)"
                     stroke-width="1.8"
                   />
-                  {/* Floating Country Pill */}
-                  <g transform={`translate(${c.x}, ${c.y - r - 7})`}>
+                  {/* Floating Country Pill (offset neighboring European/East-Asian hubs to prevent overlap) */}
+                  <g
+                    transform={`translate(${
+                      c.x + (c.code === "GB" ? -24 : c.code === "DE" ? 22 : c.code === "JP" ? 20 : c.code === "KR" ? -16 : 0)
+                    }, ${
+                      c.y +
+                      (c.code === "DE" || c.code === "HK"
+                        ? r + 15
+                        : c.code === "GB"
+                          ? 3
+                          : -r - 7)
+                    })`}
+                  >
                     <rect
                       x="-22"
                       y="-10"
@@ -524,7 +535,7 @@ export function WorldMap({
               <p className="text-[11px] text-muted-foreground">按实时跨境吞吐与节点规模排序</p>
             </div>
 
-            <div className="mt-2.5 flex-1 space-y-1.5 overflow-y-auto pr-1">
+            <div className="mt-2.5 flex-1 space-y-1.5 overflow-y-auto pr-1 pb-2">
               {clusters.map((c) => (
                 <button
                   key={c.code}
@@ -537,7 +548,7 @@ export function WorldMap({
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 font-medium text-foreground">
                         <span className="truncate">{c.name}</span>
-                        <span className="rounded bg-card px-1 py-px text-[10px] text-muted-foreground">
+                        <span className="shrink-0 whitespace-nowrap rounded bg-card px-1 py-px text-[10px] text-muted-foreground">
                           {c.region}
                         </span>
                       </div>

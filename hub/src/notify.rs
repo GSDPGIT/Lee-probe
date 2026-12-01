@@ -506,7 +506,7 @@ fn client() -> &'static reqwest::Client {
 async fn post(app: &App, channel: &Channel, note: &Note) -> Result<(), Failure> {
     let site = site_name(app);
     let zone = app.db.hub_zone();
-    let time_str = clock(note.time, zone);
+    let time_str = clock(note.time, zone.clone());
     let full_title = format!("[{site}] {}", note.title);
     let (feishu_tpl, discord_color) = alert_colors(note.event);
 

@@ -222,12 +222,12 @@ pub fn extract_icmp_host(raw: &str) -> Option<&str> {
 #[cfg(any(target_os = "linux", test))]
 pub fn icmp_checksum(data: &[u8]) -> u16 {
     let mut sum = 0u32;
-    let mut chunks = data.chunks_exact(2);
-    for pair in &mut chunks {
-        sum += u32::from(u16::from_be_bytes([pair[0], pair[1]]));
+    let (pairs, rem) = data.as_chunks::<2>();
+    for &pair in pairs {
+        sum += u32::from(u16::from_be_bytes(pair));
     }
-    if let &[rem] = chunks.remainder() {
-        sum += u32::from(u16::from_be_bytes([rem, 0]));
+    if let &[last] = rem {
+        sum += u32::from(u16::from_be_bytes([last, 0]));
     }
     while (sum >> 16) != 0 {
         sum = (sum & 0xffff) + (sum >> 16);

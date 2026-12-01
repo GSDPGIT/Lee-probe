@@ -909,7 +909,8 @@ fn host_without_port(raw: &str) -> Option<&str> {
 }
 
 fn resolve_rp_id(app: &App, headers: &HeaderMap) -> String {
-    if let Some(site) = &app.site {
+    if !app.site.is_empty() {
+        let site = &app.site;
         let after_scheme = site.split_once("://").map_or(site.as_str(), |(_, rest)| rest);
         let authority = after_scheme.split('/').next().unwrap_or(after_scheme);
         if let Some(host) = host_without_port(authority) {
@@ -1437,7 +1438,8 @@ pub fn oidc_name(app: &App) -> String {
 }
 
 fn oidc_redirect_uri(app: &App, headers: &HeaderMap) -> String {
-    if let Some(site) = &app.site {
+    if !app.site.is_empty() {
+        let site = app.site.trim_end_matches('/');
         return format!("{site}/api/auth/oidc/callback");
     }
     let scheme = if app.secure_cookies(headers) { "https" } else { "http" };

@@ -16,7 +16,7 @@ import {
   monthUsage,
   osName,
   pair,
-  rate,
+  compactRate,
   remainingValue,
   shortMoney,
   splitRemarks,
@@ -385,7 +385,7 @@ export function ShareModal({
             ? `${node.expires_at} (${days !== null ? (days < 0 ? `过期${-days}天` : `剩 ${days} 天`) : ""})`
             : "永久有效 (∞)",
         ],
-        ["实时速率", m ? `↓ ${rate(m.net_rx)} · ↑ ${rate(m.net_tx)}` : "—"],
+        ["实时速率", m ? `↓ ${compactRate(m.net_rx)} · ↑ ${compactRate(m.net_tx)}` : "—"],
       ]
 
       billRows.forEach(([k, v], idx) => {
