@@ -820,7 +820,7 @@ fn parse_cgroup_mem_stat(text: &str) -> u64 {
     for line in text.lines() {
         let mut it = line.split_ascii_whitespace();
         let Some(key) = it.next() else { continue };
-        let parse_val = || it.next().and_then(|v| v.parse::<u64>().ok());
+        let mut parse_val = || it.next().and_then(|v| v.parse::<u64>().ok());
         match key {
             "file" => file = parse_val(),
             "inactive_file" => {
