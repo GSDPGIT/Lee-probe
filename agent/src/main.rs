@@ -1054,14 +1054,22 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_black_holed_address_gives_way_to_the_next_within_the_fallback() {
-        // Note: on Windows (`windows-latest`), loopback SYN to a full backlog fails fast with
-        // `WSAECONNREFUSED` instead of timing out like Linux's silent SYN drop. Verify fallback
-        // to `live` across all platforms, and assert exact `DIAL_FALLBACK` elapsed on Linux.
-        let hole = tokio::net::TcpSocket::new_v4().unwrap();
-        hole.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-        let hole = hole.listen(0).unwrap();
-        let dead = hole.local_addr().unwrap();
-        let _queued = std::net::TcpStream::connect(dead);
+        // Linux `listen(0)` + 1 queued SYN silently drops subsequent SYNs, letting us
+        // deterministically test the `DIAL_FALLBACK` timer; XNU (`macos`) rewrites
+        // `listen(0)` to `SOMAXCONN`, and Windows returns `WSAECONNREFUSED`, so non-Linux
+        // platforms verify fallback across `127.0.0.1:1` -> `live`.
+        #[cfg(target_os = "linux")]
+        let (_hole, _queued, dead) = {
+            let hole = tokio::net::TcpSocket::new_v4().unwrap();
+            hole.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+            let hole = hole.listen(0).unwrap();
+            let dead = hole.local_addr().unwrap();
+            let queued = std::net::TcpStream::connect(dead);
+            (hole, queued, dead)
+        };
+        #[cfg(not(target_os = "linux"))]
+        let dead: SocketAddr = "127.0.0.1:1".parse().unwrap();
+
         let live = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let live = live.local_addr().unwrap();
 
