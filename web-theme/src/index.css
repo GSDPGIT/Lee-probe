@@ -1,0 +1,150 @@
+@import "tailwindcss" source(none);
+@source "../index.html";
+@source "../src";
+
+@custom-variant dark (&:is(.dark *));
+
+:root {
+  --radius: 0.75rem;
+  --background: oklch(0.982 0.003 265);
+  --foreground: oklch(0.165 0.012 265);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.165 0.012 265);
+  --popover: oklch(1 0 0 / 0.96);
+  --primary: oklch(0.205 0.015 265);
+  --primary-foreground: oklch(0.99 0 0);
+  --secondary: oklch(0.952 0.005 265);
+  --secondary-foreground: oklch(0.205 0.015 265);
+  --muted: oklch(0.952 0.005 265);
+  --muted-foreground: oklch(0.50 0.015 265);
+  --accent: oklch(0.945 0.008 265);
+  --accent-foreground: oklch(0.18 0.015 265);
+  --border: oklch(0.908 0.006 265);
+  --ring: oklch(0.58 0.17 258);
+  --brand: oklch(0.56 0.18 258);
+  --online: oklch(0.62 0.175 152);
+  --offline: oklch(0.55 0.012 265);
+  --warn: oklch(0.66 0.165 65);
+  --danger: oklch(0.58 0.21 25);
+  --bar-track: oklch(0.938 0.006 265);
+}
+
+.dark {
+  color-scheme: dark;
+  --background: oklch(0.135 0.008 265);
+  --foreground: oklch(0.965 0.004 265);
+  --card: oklch(0.176 0.010 265);
+  --card-foreground: oklch(0.965 0.004 265);
+  --popover: oklch(0.195 0.012 265 / 0.95);
+  --primary: oklch(0.955 0.005 265);
+  --primary-foreground: oklch(0.155 0.01 265);
+  --secondary: oklch(0.225 0.012 265);
+  --secondary-foreground: oklch(0.96 0.005 265);
+  --muted: oklch(0.222 0.012 265);
+  --muted-foreground: oklch(0.665 0.014 265);
+  --accent: oklch(0.235 0.014 265);
+  --accent-foreground: oklch(0.965 0.004 265);
+  --border: oklch(1 0 0 / 0.085);
+  --ring: oklch(0.66 0.18 258);
+  --brand: oklch(0.66 0.18 258);
+  --online: oklch(0.72 0.18 152);
+  --offline: oklch(0.52 0.014 265);
+  --warn: oklch(0.76 0.16 72);
+  --danger: oklch(0.66 0.20 25);
+  --bar-track: oklch(1 0 0 / 0.08);
+}
+
+@theme inline {
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-border: var(--border);
+  --color-ring: var(--ring);
+  --color-brand: var(--brand);
+  --color-online: var(--online);
+  --color-offline: var(--offline);
+  --color-warn: var(--warn);
+  --color-danger: var(--danger);
+  --color-bar-track: var(--bar-track);
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html {
+    scrollbar-gutter: stable;
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+  body {
+    @apply bg-background text-foreground selection:bg-brand/20 selection:text-foreground;
+  }
+}
+
+/* Tabular figures eliminate layout jitter across 2-second live updates */
+.tnum {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Signature Apple / Linear / Vercel card surface */
+.surface {
+  background-color: var(--card);
+  color: var(--card-foreground);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 1px 2px oklch(0 0 0 / 0.03), 0 4px 12px oklch(0 0 0 / 0.02);
+}
+
+.dark .surface {
+  background-color: color-mix(in oklab, var(--card) 92%, transparent);
+  box-shadow: inset 0 1px 0 0 oklch(1 0 0 / 0.06), 0 4px 16px oklch(0 0 0 / 0.22);
+}
+
+.surface-hover {
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms ease, box-shadow 180ms ease;
+}
+
+.surface-hover:hover {
+  transform: translateY(-1.5px);
+  border-color: color-mix(in oklab, var(--brand) 38%, var(--border));
+  box-shadow: 0 4px 14px oklch(0 0 0 / 0.05), 0 1px 3px oklch(0 0 0 / 0.04);
+}
+
+.dark .surface-hover:hover {
+  border-color: color-mix(in oklab, var(--brand) 42%, oklch(1 0 0 / 0.14));
+  box-shadow: inset 0 1px 0 0 oklch(1 0 0 / 0.09), 0 8px 24px oklch(0 0 0 / 0.35), 0 0 0 1px color-mix(in oklab, var(--brand) 16%, transparent);
+}
+
+/* Subtle emerald breathing indicator for online nodes */
+@keyframes pulse-dot {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in oklab, var(--online) 45%, transparent); }
+  50% { box-shadow: 0 0 0 4px color-mix(in oklab, var(--online) 0%, transparent); }
+}
+
+.dot-pulse {
+  animation: pulse-dot 2.6s ease-in-out infinite;
+}
+
+/* Smooth View Transitions for theme switch */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 200ms;
+  animation-timing-function: ease-out;
+}

@@ -1,0 +1,57 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "LICENSE"]
+  pull_request:
+    paths-ignore: ["**.md", "LICENSE"]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Build & test flagship theme (web-theme)
+        working-directory: web-theme
+        run: |
+          npm ci
+          npm test
+          npm run build
+          ls -lh dist/assets/
+
+      - name: Build & test admin panel (web-admin)
+        working-directory: web-admin
+        run: |
+          npm ci
+          npm run lint
+          npm test
+          npm run build
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Rust Clippy & Workspace Unit Tests
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+
+      - name: ShellCheck deployment scripts
+        run: shellcheck -S warning install.sh install-hub.sh scripts/*.sh
+
+      - name: End-to-End Hub + Agent integration test
+        run: |
+          cargo build --workspace
+          scripts/e2e.sh target/debug/monitor-hub target/debug/monitor-agent

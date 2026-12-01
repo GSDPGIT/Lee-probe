@@ -1,0 +1,59 @@
+{
+  "name": "Aurora Flagship",
+  "short": "default",
+  "description": "新一代极致轻量、高颜值、四视图合一旗舰默认状态监控主题",
+  "version": "2.0.0",
+  "author": "Lee-probe",
+  "url": "https://github.com/Lee-probe/Lee-probe",
+  "config": [
+    {
+      "key": "show_summary",
+      "type": "boolean",
+      "label": "显示顶部全局汇总看板",
+      "default": true,
+      "help": "展示在线率环形指示、全网实时带宽火花线、当月总流量及全站总成本与剩余价值卡片"
+    },
+    {
+      "key": "default_view",
+      "type": "select",
+      "label": "默认节点视图",
+      "default": "grid",
+      "help": "访客首次打开状态页时默认呈现的视图布局（手动切换后将记住访客偏好）",
+      "options": [
+        { "value": "grid", "label": "灵动卡片 (Grid)" },
+        { "value": "compact", "label": "紧凑横条 (Compact)" },
+        { "value": "table", "label": "极客表格 (Table)" },
+        { "value": "matrix", "label": "三网延迟矩阵 (Matrix)" }
+      ]
+    },
+    {
+      "key": "show_billing",
+      "type": "boolean",
+      "label": "显示账单与剩余价值",
+      "default": true,
+      "help": "在卡片、列表及汇总看板中显示续费价格、到期倒计时与汇率折算剩余价值徽章"
+    },
+    {
+      "key": "target_currency",
+      "type": "select",
+      "label": "折算目标货币",
+      "default": "CNY",
+      "help": "计算节点剩余价值与全站月均持有成本时自动汇率换算的目标币种",
+      "options": [
+        { "value": "CNY", "label": "人民币 (CNY ¥)" },
+        { "value": "USD", "label": "美元 (USD $)" },
+        { "value": "EUR", "label": "欧元 (EUR €)" },
+        { "value": "HKD", "label": "港币 (HKD HK$)" },
+        { "value": "JPY", "label": "日元 (JPY ¥)" },
+        { "value": "GBP", "label": "英镑 (GBP £)" }
+      ]
+    },
+    {
+      "key": "notice",
+      "type": "text",
+      "label": "顶部站点公告",
+      "default": "",
+      "help": "在状态页顶部展示可折叠的维护或通知横幅，留空则不显示"
+    }
+  ]
+}

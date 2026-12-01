@@ -1,0 +1,291 @@
+import type { Node } from "@/lib/api"
+import type { TargetCurrency } from "@/lib/config"
+
+const UNITS = ["B", "KB", "MB", "GB", "TB", "PB"]
+const SHORT_UNITS = ["B", "K", "M", "G", "T", "P"]
+
+const unitOf = (n: number, base = 1024) => Math.min(Math.floor(Math.log(n) / Math.log(base)), UNITS.length - 1)
+
+export const baseOf = (node: { traffic_base?: number }) => (node.traffic_base === 1000 ? 1000 : 1024)
+
+export function bytes(n: number, digits?: number, base = 1024): string {
+  if (!n || n < 1 || !Number.isFinite(n)) return "0 B"
+  const i = unitOf(n, base)
+  const v = n / base ** i
+  return `${v.toFixed(i === 0 ? 0 : (digits ?? (v >= 100 ? 0 : v >= 10 ? 1 : 2)))} ${UNITS[i]}`
+}
+
+export function compactBytes(n: number, base = 1024): string {
+  if (!n || n < 1 || !Number.isFinite(n)) return "0B"
+  const i = unitOf(n, base)
+  const v = n / base ** i
+  return `${v.toFixed(i === 0 ? 0 : v >= 100 ? 0 : 1)}${SHORT_UNITS[i]}`
+}
+
+export function pair(used: number, total: number, base = 1024): string {
+  if (used > 0 && total > 0 && unitOf(used, base) === unitOf(total, base)) {
+    const i = unitOf(total, base)
+    const f = (n: number) => (n / base ** i).toFixed(i === 0 ? 0 : 2)
+    return `${f(used)} / ${f(total)} ${UNITS[i]}`
+  }
+  return `${bytes(used, undefined, base)} / ${bytes(total, undefined, base)}`
+}
+
+export function rate(n: number): string {
+  return `${bytes(n, 1)}/s`
+}
+
+export function compactRate(n: number): string {
+  return `${compactBytes(n)}/s`
+}
+
+export function percent(used: number, total: number): number {
+  return total > 0 ? (used / total) * 100 : 0
+}
+
+export function monthUsage(node: Pick<Node, "month_used" | "month_rx" | "month_tx" | "traffic_mode">): number {
+  if (typeof node.month_used === "number") return node.month_used
+  const { month_rx: rx, month_tx: tx } = node
+  switch (node.traffic_mode) {
+    case "up":
+      return tx
+    case "down":
+      return rx
+    case "max":
+      return Math.max(rx, tx)
+    default:
+      return rx + tx
+  }
+}
+
+export function uptime(seconds: number): string {
+  if (!seconds || seconds < 1) return "—"
+  const d = Math.floor(seconds / 86400)
+  const h = Math.floor((seconds % 86400) / 3600)
+  const m = Math.floor((seconds % 3600) / 60)
+  return d > 0 ? `${d} 天 ${h} 时` : h > 0 ? `${h} 时 ${m} 分` : `${Math.max(1, m)} 分`
+}
+
+export function shortUptime(seconds: number): string {
+  if (!seconds || seconds < 1) return "—"
+  const d = Math.floor(seconds / 86400)
+  const h = Math.floor((seconds % 86400) / 3600)
+  const m = Math.floor((seconds % 3600) / 60)
+  return d > 0 ? `${d}天` : h > 0 ? `${h}时` : `${Math.max(1, m)}分`
+}
+
+export function daysUntil(date?: string | null): number | null {
+  if (!date) return null
+  const target = new Date(`${date}T00:00:00`).getTime()
+  if (Number.isNaN(target)) return null
+  return Math.ceil((target - Date.now()) / 86400000)
+}
+
+export function expiresIn(node: { expires_in?: number | null; expires_at: string | null }): number | null {
+  return node.expires_in !== undefined ? node.expires_in : daysUntil(node.expires_at)
+}
+
+export const FOREVER = "∞"
+
+export function splitRemarks(remark?: string | null): string[] {
+  if (!remark) return []
+  return remark
+    .split(/[|·]/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+}
+
+const MONEY = new Map<string, Intl.NumberFormat>()
+
+export function money(amount: number, currency: string): string {
+  try {
+    let format = MONEY.get(currency)
+    if (!format) {
+      format = new Intl.NumberFormat("zh-CN", { style: "currency", currency, maximumFractionDigits: 2 })
+      MONEY.set(currency, format)
+    }
+    return format.format(amount)
+  } catch {
+    return `${currency} ${amount.toFixed(2)}`.trim()
+  }
+}
+
+const CURRENCY_SYMBOLS: Record<string, string> = {
+  CNY: "¥",
+  USD: "$",
+  EUR: "€",
+  GBP: "£",
+  HKD: "HK$",
+  JPY: "JP¥",
+  KRW: "₩",
+  AUD: "A$",
+  CAD: "C$",
+  SGD: "S$",
+  TWD: "NT$",
+}
+
+export function shortMoney(amount: number, currency: string): string {
+  const code = (currency || "CNY").toUpperCase()
+  const sym = CURRENCY_SYMBOLS[code]
+  const abs = Math.abs(amount)
+  const digits = code === "JPY" || code === "KRW" || abs >= 1000 ? 0 : abs >= 100 ? 1 : 2
+  const formatted = amount.toLocaleString("en-US", {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: digits,
+  })
+  return sym ? `${sym}${formatted}` : `${code} ${formatted}`
+}
+
+export const FX_TO_CNY: Record<string, number> = {
+  CNY: 1,
+  RMB: 1,
+  USD: 7.24,
+  EUR: 7.86,
+  GBP: 9.18,
+  HKD: 0.93,
+  JPY: 0.048,
+  KRW: 0.0052,
+  AUD: 4.72,
+  CAD: 5.25,
+  SGD: 5.38,
+  TWD: 0.225,
+  CHF: 8.15,
+  RUB: 0.078,
+  MYR: 1.62,
+}
+
+export function convertCurrency(amount: number, from: string, to: string): number {
+  if (!Number.isFinite(amount) || amount === 0) return 0
+  const src = (from || "CNY").toUpperCase()
+  const dst = (to || "CNY").toUpperCase()
+  if (src === dst) return amount
+  const srcRate = FX_TO_CNY[src]
+  const dstRate = FX_TO_CNY[dst]
+  if (!srcRate || !dstRate) return amount
+  return (amount * srcRate) / dstRate
+}
+
+const NAMED_CYCLES: Record<string, number> = {
+  monthly: 1,
+  quarterly: 3,
+  semiannual: 6,
+  yearly: 12,
+  biennial: 24,
+  triennial: 36,
+}
+
+const CYCLE_WORDS: Record<number, string> = { 1: "月付", 3: "季付", 6: "半年付", 12: "年付" }
+const CYCLE_SHORT: Record<number, string> = { 1: "月", 3: "季", 6: "半年", 12: "年" }
+
+export function cycleMonths(billing: string): number | null {
+  if (!billing || billing === "once") return null
+  const months = NAMED_CYCLES[billing] ?? Number(/^(\d+)m$/.exec(billing)?.[1])
+  return months > 0 ? months : null
+}
+
+export function cycleDays(billing: string): number | null {
+  const m = cycleMonths(billing)
+  if (!m) return null
+  if (m === 1) return 30
+  if (m === 3) return 91
+  if (m === 6) return 182.5
+  if (m % 12 === 0) return (m / 12) * 365
+  return m * 30.4375
+}
+
+export function cycle(billing: string): string {
+  if (billing === "once") return "一次性"
+  const months = cycleMonths(billing)
+  if (!months) return billing
+  return CYCLE_WORDS[months] ?? (months % 12 ? `${months} 个月付` : `${months / 12} 年付`)
+}
+
+export function cycleShort(billing: string): string {
+  if (billing === "once") return "买断"
+  const months = cycleMonths(billing)
+  if (!months) return billing
+  return CYCLE_SHORT[months] ?? (months % 12 ? `${months}月` : `${months / 12}年`)
+}
+
+export function remainingValue(
+  node: Pick<Node, "price" | "currency" | "billing_cycle" | "expires_at" | "expires_in">,
+  targetCurrency: TargetCurrency = "CNY",
+): number | null {
+  if (!node.price || node.price <= 0) return null
+  const totalDays = cycleDays(node.billing_cycle)
+  if (!totalDays) return null
+  const days = expiresIn(node)
+  if (days === null) return null
+  if (days <= 0) return 0
+  const rawRemaining = node.price * (days / totalDays)
+  return convertCurrency(rawRemaining, node.currency, targetCurrency)
+}
+
+export function monthlyCost(
+  node: Pick<Node, "price" | "currency" | "billing_cycle">,
+  targetCurrency: TargetCurrency = "CNY",
+): number {
+  if (!node.price || node.price <= 0) return 0
+  const months = cycleMonths(node.billing_cycle)
+  if (!months) return 0
+  return convertCurrency(node.price / months, node.currency, targetCurrency)
+}
+
+export function fleetBilling(nodes: Node[], targetCurrency: TargetCurrency = "CNY") {
+  let monthly = 0
+  let remaining = 0
+  let paidCount = 0
+  let expiringSoon = 0
+
+  for (const n of nodes) {
+    if (n.price > 0) paidCount++
+    monthly += monthlyCost(n, targetCurrency)
+    const rem = remainingValue(n, targetCurrency)
+    if (rem !== null) remaining += rem
+    const d = expiresIn(n)
+    if (d !== null && d <= 7) expiringSoon++
+  }
+
+  return { monthly, remaining, paidCount, expiringSoon }
+}
+
+export function osName(name: string): string {
+  if (!name) return ""
+  return name.replace("GNU/Linux ", "").replace(/\s*\([^)]*\)\s*$/, "").trim()
+}
+
+export function distroShort(name: string): string {
+  const clean = osName(name)
+  if (!clean) return ""
+  const m = clean.match(/^([A-Za-z]+(?:\s+Linux)?)\s*(\d+(?:\.\d+)?)?/i)
+  if (!m) return clean.slice(0, 14)
+  const brand = m[1].replace(/\s+Linux$/i, "")
+  return m[2] ? `${brand} ${m[2].split(".")[0]}` : brand
+}
+
+export function cpuName(name: string): string {
+  if (!name) return ""
+  return name
+    .replace(/\((R|TM|r|tm)\)/g, "")
+    .replace(/\s+(CPU|Processor)\b/g, "")
+    .replace(/\s+\d+-Core\b/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+}
+
+export function deployed(node: { cpu_cores: number; mem_total: number }): boolean {
+  return node.cpu_cores > 0 || node.mem_total > 0
+}
+
+export function fleetParts(nodes: { online: boolean; cpu_cores: number; mem_total: number }[]): string[] {
+  if (nodes.length === 0) return ["暂无节点"]
+  const absent = nodes.filter((n) => !n.online && deployed(n)).length
+  const pending = nodes.filter((n) => !n.online && !deployed(n)).length
+  const parts = [absent > 0 ? `${absent} 离线` : "", pending > 0 ? `${pending} 未接入` : ""].filter(Boolean)
+  return parts.length > 0 ? parts : ["全部在线"]
+}
+
+export function sinceSeen(node: { last_seen: number; last_seen_ago?: number | null }): number {
+  if (node.last_seen_ago !== undefined) return node.last_seen_ago ?? 0
+  return node.last_seen ? Math.max(0, Date.now() / 1000 - node.last_seen) : 0
+}

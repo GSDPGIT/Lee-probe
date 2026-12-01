@@ -1,0 +1,697 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks"
+import type { ComponentType } from "preact"
+import { api, groupsOf, useNodes, type MeResponse, type Node } from "@/lib/api"
+import { loadConfig, type TargetCurrency, type ThemeConfig, type ViewMode } from "@/lib/config"
+import {
+  IconGrid,
+  IconMatrix,
+  IconMegaphone,
+  IconMoon,
+  IconRows,
+  IconSearch,
+  IconSettings,
+  IconSort,
+  IconSun,
+  IconSystem,
+  IconTable,
+  IconX,
+} from "@/components/Icons"
+import { NodeCard } from "@/components/NodeCard"
+import { Summary } from "@/components/Summary"
+import { cn } from "@/lib/cn"
+import { expiresIn, monthUsage, percent, remainingValue } from "@/lib/format"
+
+type ThemePref = "light" | "dark" | "system"
+type StatusFilter = "all" | "online" | "offline" | "expiring"
+type SortOption = "default" | "speed" | "cpu" | "mem" | "traffic" | "expiry" | "value"
+
+type DetailProps = {
+  node: Node
+  historyDays: number
+  showBilling: boolean
+  targetCurrency: TargetCurrency
+  onBack: () => void
+}
+
+type SecondaryViewsProps = {
+  mode: "compact" | "table" | "matrix"
+  nodes: Node[]
+  showBilling: boolean
+  targetCurrency: TargetCurrency
+  onOpen: (id: number) => void
+  onWarmDetail: () => void
+}
+
+let detailPromise: Promise<ComponentType<DetailProps>> | null = null
+function fetchDetailChunk() {
+  if (!detailPromise) {
+    detailPromise = import("@/components/NodeDetail").then((m) => m.NodeDetail)
+  }
+  return detailPromise
+}
+
+let viewsPromise: Promise<ComponentType<SecondaryViewsProps>> | null = null
+function fetchViewsChunk() {
+  if (!viewsPromise) {
+    viewsPromise = import("@/components/SecondaryViews").then((m) => m.SecondaryViews)
+  }
+  return viewsPromise
+}
+
+function useNodeRoute() {
+  const read = () => {
+    const m = location.pathname.match(/^\/node\/(\d+)/)
+    return m ? Number(m[1]) : null
+  }
+  const [nodeId, setNodeId] = useState<number | null>(read)
+
+  useEffect(() => {
+    const onPop = () => setNodeId(read())
+    addEventListener("popstate", onPop)
+    return () => removeEventListener("popstate", onPop)
+  }, [])
+
+  const navigate = useCallback((nextId: number | null) => {
+    const path = nextId === null ? "/" : `/node/${nextId}`
+    if (location.pathname !== path) history.pushState({}, "", path)
+    setNodeId(nextId)
+    scrollTo({ top: 0, behavior: "instant" as ScrollBehavior })
+  }, [])
+
+  return [nodeId, navigate] as const
+}
+
+const DARK_MQ = typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: dark)") : null
+
+function useTriTheme() {
+  const [pref, setPref] = useState<ThemePref>(() => {
+    try {
+      const v = localStorage.getItem("theme")
+      return v === "light" || v === "dark" ? v : "system"
+    } catch {
+      return "system"
+    }
+  })
+
+  const [sysDark, setSysDark] = useState(() => DARK_MQ?.matches ?? false)
+
+  useEffect(() => {
+    if (!DARK_MQ) return
+    const handler = (e: MediaQueryListEvent) => setSysDark(e.matches)
+    DARK_MQ.addEventListener("change", handler)
+    return () => DARK_MQ.removeEventListener("change", handler)
+  }, [])
+
+  const isDark = pref === "dark" || (pref === "system" && sysDark)
+
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", isDark)
+  }, [isDark])
+
+  const changeTheme = useCallback((next: ThemePref) => {
+    const apply = () => {
+      try {
+        if (next === "system") localStorage.removeItem("theme")
+        else localStorage.setItem("theme", next)
+      } catch {}
+      const nextDark = next === "dark" || (next === "system" && (DARK_MQ?.matches ?? false))
+      document.documentElement.classList.toggle("dark", nextDark)
+      setPref(next)
+    }
+
+    const doc = document as Document & { startViewTransition?: (cb: () => void) => void }
+    if (typeof doc.startViewTransition === "function") {
+      doc.startViewTransition(apply)
+    } else {
+      apply()
+    }
+  }, [])
+
+  return [pref, changeTheme] as const
+}
+
+export function App() {
+  const [themePref, setThemePref] = useTriTheme()
+  const [me, setMe] = useState<MeResponse | null>(null)
+  const [meErr, setMeErr] = useState("")
+  const [config, setConfig] = useState<ThemeConfig | null>(null)
+  const { nodes, error, closed } = useNodes()
+  const [openId, navigate] = useNodeRoute()
+
+  // Lazy-loaded Detail Component (loaded only on card hover or direct `/node/{id}` entry)
+  const [DetailComp, setDetailComp] = useState<ComponentType<DetailProps> | null>(null)
+  const warmDetail = useCallback(() => {
+    void fetchDetailChunk().then((Comp) => setDetailComp(() => Comp))
+  }, [])
+
+  useEffect(() => {
+    if (openId !== null) warmDetail()
+  }, [openId, warmDetail])
+
+  // View mode preference: visitor choice in localStorage, falling back to `theme.json` `default_view`
+  const [userView, setUserView] = useState<ViewMode | null>(() => {
+    try {
+      const saved = localStorage.getItem("view_mode")
+      return saved === "grid" || saved === "compact" || saved === "table" || saved === "matrix" ? saved : null
+    } catch {
+      return null
+    }
+  })
+  const activeView: ViewMode = userView ?? config?.default_view ?? "grid"
+  const [ViewsComp, setViewsComp] = useState<ComponentType<SecondaryViewsProps> | null>(null)
+  const warmViews = useCallback(() => {
+    void fetchViewsChunk().then((Comp) => setViewsComp(() => Comp))
+  }, [])
+
+  useEffect(() => {
+    if (activeView !== "grid") warmViews()
+  }, [activeView, warmViews])
+
+  const selectView = (v: ViewMode) => {
+    setUserView(v)
+    try {
+      localStorage.setItem("view_mode", v)
+    } catch {}
+  }
+
+  // Toolbar search, group, status & sort state
+  const [query, setQuery] = useState("")
+  const [group, setGroup] = useState<string | null>(null)
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all")
+  const [sortBy, setSortBy] = useState<SortOption>("default")
+  const [sortAsc, setSortAsc] = useState(false)
+  const searchInputRef = useRef<HTMLInputElement>(null)
+
+  // Notice dismiss state keyed by notice text
+  const [dismissedNotice, setDismissedNotice] = useState<string>(() => {
+    try {
+      return sessionStorage.getItem("dismissed_notice") ?? ""
+    } catch {
+      return ""
+    }
+  })
+
+  // Global `/` shortcut to focus search
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "/" && openId === null) {
+        const tag = (e.target as HTMLElement | null)?.tagName
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return
+        e.preventDefault()
+        searchInputRef.current?.focus()
+      }
+    }
+    addEventListener("keydown", onKeyDown)
+    return () => removeEventListener("keydown", onKeyDown)
+  }, [openId])
+
+  const loadMe = useCallback(() => {
+    return api<MeResponse>("/me")
+      .then((res) => {
+        setMe(res)
+        setMeErr("")
+      })
+      .catch((e: Error) => setMeErr(e.message))
+  }, [])
+
+  useEffect(() => {
+    void loadMe()
+    void loadConfig().then(setConfig)
+  }, [loadMe])
+
+  useEffect(() => {
+    if (closed) void loadMe()
+  }, [closed, loadMe])
+
+  useEffect(() => {
+    if (me && !me.public_page && !me.authed) {
+      location.href = "/admin/"
+    }
+  }, [me])
+
+  const baseSorted = useMemo(
+    () => [...(nodes ?? [])].sort((a, b) => a.sort - b.sort || a.id - b.id),
+    [nodes],
+  )
+
+  const selectedNode = useMemo(
+    () => baseSorted.find((n) => n.id === openId) ?? null,
+    [baseSorted, openId],
+  )
+
+  useEffect(() => {
+    document.title = [selectedNode?.name, me?.site_name || "Aurora Monitor"].filter(Boolean).join(" · ")
+  }, [selectedNode?.name, me?.site_name])
+
+  // Group tabs & validation
+  const groups = useMemo(() => groupsOf(baseSorted), [baseSorted])
+  const ungroupedCount = useMemo(() => baseSorted.filter((n) => !n.group).length, [baseSorted])
+  const validGroup =
+    group === null || (group === "" ? ungroupedCount > 0 : groups.includes(group)) ? group : null
+
+  // Group-filtered list (drives Summary)
+  const groupNodes = useMemo(
+    () => (validGroup === null ? baseSorted : baseSorted.filter((n) => (n.group ?? "") === validGroup)),
+    [baseSorted, validGroup],
+  )
+
+  // Search + Status + Sort filtered list
+  const targetCurrency = config?.target_currency ?? "CNY"
+  const filteredNodes = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    const list = groupNodes.filter((n) => {
+      if (statusFilter === "online" && !n.online) return false
+      if (statusFilter === "offline" && n.online) return false
+      if (statusFilter === "expiring") {
+        const d = expiresIn(n)
+        if (d === null || d > 7) return false
+      }
+      if (!q) return true
+      const hay = `${n.name} ${n.group ?? ""} ${n.country} ${n.os} ${n.virt} ${n.cpu_name} ${n.public_remark ?? ""} ${n.remark ?? ""}`.toLowerCase()
+      return hay.includes(q)
+    })
+
+    if (sortBy === "default") return list
+    const dir = sortAsc ? 1 : -1
+    return [...list].sort((a, b) => {
+      const score = (n: Node): number => {
+        const m = n.online ? n.metrics : null
+        switch (sortBy) {
+          case "speed":
+            return m ? m.net_rx + m.net_tx : -1
+          case "cpu":
+            return m?.cpu ?? -1
+          case "mem":
+            return m ? percent(m.mem_used, m.mem_total) : -1
+          case "traffic":
+            return n.traffic_limit > 0 ? percent(monthUsage(n), n.traffic_limit) : monthUsage(n) / 1e12
+          case "expiry": {
+            const d = expiresIn(n)
+            return d === null ? 999999 : d
+          }
+          case "value":
+            return remainingValue(n, targetCurrency) ?? -1
+          default:
+            return 0
+        }
+      }
+      // For expiry, default descending = soonest first
+      const effectiveDir = sortBy === "expiry" ? -dir : dir
+      return (score(a) - score(b)) * effectiveDir
+    })
+  }, [groupNodes, query, statusFilter, sortBy, sortAsc, targetCurrency])
+
+  if (!me) {
+    return (
+      <div className="grid min-h-svh place-items-center p-6 text-sm text-muted-foreground">
+        {meErr ? (
+          <div className="surface space-y-3 p-6 text-center">
+            <p role="alert" className="text-danger">加载失败：{meErr}</p>
+            <button
+              type="button"
+              onClick={loadMe}
+              className="rounded-lg bg-primary px-4 py-1.5 text-xs font-medium text-primary-foreground"
+            >
+              重试连接
+            </button>
+          </div>
+        ) : (
+          <div className="flex items-center gap-2.5">
+            <span className="size-2 rounded-full bg-brand dot-pulse" />
+            <span>正在连接监控中心…</span>
+          </div>
+        )}
+      </div>
+    )
+  }
+
+  if (!me.public_page && !me.authed) return null
+
+  const showNotice = !!(config?.notice && config.notice !== dismissedNotice)
+
+  return (
+    <div className="min-h-svh pb-12">
+      {/* Sticky Glass Header */}
+      <header className="sticky top-0 z-30 border-b border-border/80 bg-background/80 backdrop-blur-md">
+        <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
+          {/* Brand Title & Breadcrumb */}
+          <div className="flex min-w-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() => navigate(null)}
+              className="group inline-flex min-w-0 items-center gap-2.5 text-left"
+            >
+              <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-gradient-to-br from-brand to-online text-white shadow-xs">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" className="size-4">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M4 13.5h3l2.2-6.5 3.4 10 2.3-5.5H19" />
+                </svg>
+              </span>
+              <span className="truncate text-[15px] font-semibold tracking-tight text-foreground transition-opacity group-hover:opacity-80">
+                {me.site_name || "Monitor"}
+              </span>
+            </button>
+            {selectedNode && (
+              <span className="hidden truncate text-xs text-muted-foreground sm:inline">
+                / {selectedNode.name}
+              </span>
+            )}
+          </div>
+
+          {/* Right Controls: 4-View Switcher, 3-State Theme Switcher & Admin Link */}
+          <div className="flex shrink-0 items-center gap-2">
+            {openId === null && (
+              <div
+                role="group"
+                aria-label="切换视图"
+                onPointerEnter={warmViews}
+                className="inline-flex items-center rounded-lg border bg-muted/60 p-0.5"
+              >
+                {(
+                  [
+                    ["grid", "卡片", IconGrid],
+                    ["compact", "紧凑", IconRows],
+                    ["table", "表格", IconTable],
+                    ["matrix", "矩阵", IconMatrix],
+                  ] as const
+                ).map(([mode, label, Icon]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    aria-pressed={activeView === mode}
+                    onClick={() => selectView(mode)}
+                    title={`${label}视图`}
+                    className={cn(
+                      "inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-all",
+                      activeView === mode
+                        ? "bg-card text-foreground shadow-2xs"
+                        : "text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    <Icon className="size-3.5" />
+                    <span className="hidden md:inline">{label}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Tri-state Theme Switcher (Light / Dark / System) */}
+            <div
+              role="group"
+              aria-label="色彩主题"
+              className="inline-flex items-center rounded-lg border bg-muted/60 p-0.5"
+            >
+              {(
+                [
+                  ["light", "亮色模式", IconSun],
+                  ["dark", "暗色模式", IconMoon],
+                  ["system", "跟随系统", IconSystem],
+                ] as const
+              ).map(([mode, tip, Icon]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  title={tip}
+                  aria-pressed={themePref === mode}
+                  onClick={() => setThemePref(mode)}
+                  className={cn(
+                    "inline-flex size-7 items-center justify-center rounded-md transition-all",
+                    themePref === mode
+                      ? "bg-card text-foreground shadow-2xs"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <Icon className="size-3.5" />
+                </button>
+              ))}
+            </div>
+
+            <a
+              href="/admin/"
+              className="inline-flex items-center gap-1.5 rounded-lg border bg-card px-2.5 py-1.5 text-xs font-medium text-foreground shadow-2xs transition-colors hover:bg-accent"
+            >
+              <IconSettings className="size-3.5 text-muted-foreground" />
+              <span className="hidden sm:inline">{me.authed ? "控制台" : "登录"}</span>
+            </a>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-[1440px] space-y-4 px-4 pt-4 sm:px-6">
+        {/* Collapsible Site Notice Banner */}
+        {showNotice && config && (
+          <div className="surface flex items-start justify-between gap-3 border-brand/25 bg-brand/[0.05] px-4 py-2.5 text-xs dark:border-brand/35 dark:bg-brand/[0.08]">
+            <div className="flex items-start gap-2.5 leading-relaxed">
+              <IconMegaphone className="mt-0.5 size-4 shrink-0 text-brand" />
+              <p className="whitespace-pre-wrap text-foreground/95">{config.notice}</p>
+            </div>
+            <button
+              type="button"
+              title="折叠公告"
+              onClick={() => {
+                setDismissedNotice(config.notice)
+                try {
+                  sessionStorage.setItem("dismissed_notice", config.notice)
+                } catch {}
+              }}
+              className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              <IconX className="size-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Live Stream Error Toast */}
+        {error && (
+          <div role="alert" className="rounded-lg border border-danger/30 bg-danger/10 px-3.5 py-2 text-xs text-danger">
+            {error}
+          </div>
+        )}
+
+        {/* Route Branch: Node Deep Detail vs Fleet Dashboard */}
+        {openId !== null ? (
+          !nodes || !config ? (
+            <div className="space-y-4">
+              <div className="surface h-20 animate-pulse bg-muted/40" />
+              <div className="surface h-80 animate-pulse bg-muted/40" />
+            </div>
+          ) : selectedNode ? (
+            DetailComp ? (
+              <DetailComp
+                node={selectedNode}
+                historyDays={me.history_days ?? 30}
+                showBilling={config.show_billing}
+                targetCurrency={config.target_currency}
+                onBack={() => navigate(null)}
+              />
+            ) : (
+              <div className="space-y-4">
+                <div className="surface h-24 animate-pulse bg-muted/40" />
+                <div className="grid gap-4 lg:grid-cols-2">
+                  <div className="surface h-52 animate-pulse bg-muted/40" />
+                  <div className="surface h-52 animate-pulse bg-muted/40" />
+                </div>
+              </div>
+            )
+          ) : (
+            <div className="surface py-16 text-center text-sm text-muted-foreground">
+              节点不存在或未公开显示。
+              <button type="button" onClick={() => navigate(null)} className="ml-2 text-brand underline">
+                返回节点列表
+              </button>
+            </div>
+          )
+        ) : !nodes || !config ? (
+          <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+            {[0, 1, 2, 3].map((i) => (
+              <div key={i} className="surface h-64 animate-pulse bg-muted/40" />
+            ))}
+          </div>
+        ) : (
+          <>
+            {/* Global Fleet Summary Bento */}
+            {config.show_summary && (
+              <Summary
+                nodes={groupNodes}
+                group={validGroup}
+                showBilling={config.show_billing}
+                targetCurrency={config.target_currency}
+              />
+            )}
+
+            {/* Instant Search, Group Capsules, Quick Status & Sort Productivity Toolbar */}
+            <div className="surface flex flex-col gap-2.5 p-3 lg:flex-row lg:items-center lg:justify-between">
+              {/* Group Capsules */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  [null, "全部", baseSorted.length] as const,
+                  ...groups.map((g) => [g, g, baseSorted.filter((n) => n.group === g).length] as const),
+                  ...(ungroupedCount > 0 && groups.length > 0
+                    ? ([["", "未分组", ungroupedCount]] as const)
+                    : []),
+                ].map(([val, label, count]) => {
+                  const active = validGroup === val
+                  return (
+                    <button
+                      key={val === null ? "*" : `=${val}`}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setGroup(val)}
+                      className={cn(
+                        "inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition-all",
+                        active
+                          ? "bg-primary text-primary-foreground shadow-2xs"
+                          : "bg-muted/65 text-muted-foreground hover:bg-muted hover:text-foreground",
+                      )}
+                    >
+                      <span>{label}</span>
+                      <span className={cn("tnum text-[11px]", active ? "opacity-85" : "opacity-65")}>
+                        {count}
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+
+              {/* Search, Status Filter & Sort */}
+              <div className="flex flex-wrap items-center gap-2">
+                {/* Search Input with `/` shortcut */}
+                <div className="relative flex-1 sm:w-56 sm:flex-initial">
+                  <IconSearch className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                  <input
+                    ref={searchInputRef}
+                    type="search"
+                    value={query}
+                    onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") {
+                        setQuery("")
+                        searchInputRef.current?.blur()
+                      }
+                    }}
+                    placeholder="搜索节点 / 地区 / 标签 (/)"
+                    className="h-8 w-full rounded-lg border bg-background/70 pr-7 pl-8 text-xs text-foreground placeholder:text-muted-foreground focus:border-brand focus:outline-none"
+                  />
+                  {query ? (
+                    <button
+                      type="button"
+                      onClick={() => setQuery("")}
+                      className="absolute top-1/2 right-2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                    >
+                      <IconX className="size-3.5" />
+                    </button>
+                  ) : (
+                    <kbd className="pointer-events-none absolute top-1/2 right-2 hidden -translate-y-1/2 rounded border bg-muted px-1.5 py-px font-mono text-[10px] text-muted-foreground sm:inline-block">
+                      /
+                    </kbd>
+                  )}
+                </div>
+
+                {/* Quick Status Filter */}
+                <div className="inline-flex rounded-lg border bg-muted/50 p-0.5 text-[11px]">
+                  {(
+                    [
+                      ["all", "全部"],
+                      ["online", "在线"],
+                      ["offline", "离线"],
+                      ["expiring", "将到期"],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setStatusFilter(key)}
+                      className={cn(
+                        "rounded-md px-2 py-1 font-medium transition-colors",
+                        statusFilter === key
+                          ? "bg-card text-foreground shadow-2xs"
+                          : "text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Sort Selector */}
+                {activeView !== "matrix" && (
+                  <div className="inline-flex items-center gap-1">
+                    <select
+                      aria-label="排序方式"
+                      value={sortBy}
+                      onChange={(e) => setSortBy((e.target as HTMLSelectElement).value as SortOption)}
+                      className="h-8 rounded-lg border bg-card px-2.5 text-xs font-medium text-foreground focus:border-brand focus:outline-none"
+                    >
+                      <option value="default">默认排序</option>
+                      <option value="speed">实时网速</option>
+                      <option value="cpu">CPU 负载</option>
+                      <option value="mem">内存占用</option>
+                      <option value="traffic">流量使用率</option>
+                      <option value="expiry">到期时间</option>
+                      {config.show_billing && <option value="value">剩余价值</option>}
+                    </select>
+                    {sortBy !== "default" && (
+                      <button
+                        type="button"
+                        title={sortAsc ? "当前升序，点击切换降序" : "当前降序，点击切换升序"}
+                        onClick={() => setSortAsc((a) => !a)}
+                        className="inline-flex size-8 items-center justify-center rounded-lg border bg-card text-muted-foreground hover:text-foreground"
+                      >
+                        <IconSort className="size-3.5 text-brand" />
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Active View Body */}
+            {baseSorted.length === 0 ? (
+              <div className="surface py-16 text-center text-sm text-muted-foreground">
+                暂无监控节点，请前往管理后台添加服务器。
+              </div>
+            ) : filteredNodes.length === 0 ? (
+              <div className="surface py-14 text-center text-sm text-muted-foreground">
+                没有匹配当前筛选条件的节点。
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuery("")
+                    setStatusFilter("all")
+                    setGroup(null)
+                  }}
+                  className="ml-2 text-brand underline"
+                >
+                  重置筛选
+                </button>
+              </div>
+            ) : activeView === "grid" ? (
+              <div className="grid items-start gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                {filteredNodes.map((n) => (
+                  <NodeCard
+                    key={n.id}
+                    node={n}
+                    showBilling={config.show_billing}
+                    targetCurrency={config.target_currency}
+                    onOpen={navigate}
+                    onWarmDetail={warmDetail}
+                  />
+                ))}
+              </div>
+            ) : ViewsComp ? (
+              <ViewsComp
+                mode={activeView}
+                nodes={filteredNodes}
+                showBilling={config.show_billing}
+                targetCurrency={config.target_currency}
+                onOpen={navigate}
+                onWarmDetail={warmDetail}
+              />
+            ) : (
+              <div className="surface h-64 animate-pulse bg-muted/40" />
+            )}
+          </>
+        )}
+      </main>
+    </div>
+  )
+}
