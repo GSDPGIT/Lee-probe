@@ -220,14 +220,11 @@ async fn http_probe(
     let mut last_result = PingResult::failed(task.id);
     for addr in addrs {
         let attempt = http_attempt(task, &parsed, addr, &req_bytes, tls_cfg);
-        match tokio::time::timeout(HTTP_PROBE_DEADLINE, attempt).await {
-            Ok(Some(res)) => {
-                if res.latency_ms >= 0 || res.status_code.is_some() || res.cert_days.is_some() {
-                    return Some(res);
-                }
-                last_result = res;
+        if let Ok(Some(res)) = tokio::time::timeout(HTTP_PROBE_DEADLINE, attempt).await {
+            if res.latency_ms >= 0 || res.status_code.is_some() || res.cert_days.is_some() {
+                return Some(res);
             }
-            Ok(None) | Err(_) => {}
+            last_result = res;
         }
     }
     Some(last_result)

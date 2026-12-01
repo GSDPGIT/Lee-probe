@@ -611,7 +611,7 @@ fn read_into(path: impl AsRef<Path>, buf: &mut String) -> bool {
     file.read_to_string(buf).is_ok()
 }
 
-fn read_small_str<'a>(path: impl AsRef<Path>, buf: &'a mut [u8]) -> Option<&'a str> {
+fn read_small_str(path: impl AsRef<Path>, buf: &mut [u8]) -> Option<&str> {
     let mut file = fs::File::open(path).ok()?;
     let n = file.read(buf).ok()?;
     std::str::from_utf8(&buf[..n]).ok()
