@@ -149,6 +149,7 @@ impl OpsVerifier {
         }
     }
 
+    #[allow(clippy::result_large_err)]
     pub fn verify(&mut self, params: &OpsExecParams, now_unix: i64) -> Result<OpsPayload, OpsResult> {
         let payload_bytes = decode_b64_flexible(&params.payload_b64)
             .ok_or_else(|| OpsResult::err("", "无法解码签名载荷 payload_b64"))?;
@@ -262,15 +263,15 @@ pub async fn handle_ops_exec(verifier: &mut OpsVerifier, params: OpsExecParams, 
 async fn inspect_top_and_ports() -> (Vec<OpsProcess>, Vec<OpsPort>) {
     #[cfg(target_os = "linux")]
     {
-        return (linux_top_processes(), linux_listening_sockets());
+        (linux_top_processes(), linux_listening_sockets())
     }
     #[cfg(windows)]
     {
-        return (windows_top_processes(), windows_listening_sockets().await);
+        (windows_top_processes(), windows_listening_sockets().await)
     }
     #[cfg(any(target_os = "macos", target_os = "freebsd"))]
     {
-        return (bsd_top_processes().await, bsd_listening_sockets().await);
+        (bsd_top_processes().await, bsd_listening_sockets().await)
     }
 }
 
@@ -427,7 +428,6 @@ fn windows_top_processes() -> Vec<OpsProcess> {
 
 #[cfg(windows)]
 async fn windows_listening_sockets() -> Vec<OpsPort> {
-    use std::os::windows::process::CommandExt;
     let mut cmd = Command::new("netstat");
     cmd.creation_flags(0x0800_0000)
         .args(["-ano", "-p", "TCP"])
@@ -585,7 +585,6 @@ async fn restart_whitelisted_unit(raw_target: &str) -> Result<String, String> {
         "win_svc" => {
             #[cfg(windows)]
             {
-                use std::os::windows::process::CommandExt;
                 let _ = Command::new("sc.exe")
                     .creation_flags(0x0800_0000)
                     .args(["stop", name])

@@ -3,7 +3,7 @@
 //! 2. Carrier return-route ASN/hop fingerprinting (`routes`, opt-in every 12h)
 //! 3. Non-intrusive Streaming & AI region unlock checks (`unlocks`, opt-in every 12h)
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::IpAddr;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -270,7 +270,7 @@ fn read_linux_process_names() -> Vec<String> {
 async fn probe_local_port(port: u16) -> bool {
     let v4 = tokio::time::timeout(
         Duration::from_millis(200),
-        TcpStream::connect((Ipv4Addr::LOCALHOST, port)),
+        TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)),
     )
     .await;
     if matches!(v4, Ok(Ok(_))) {
@@ -482,7 +482,6 @@ async fn probe_carrier_routes() -> Vec<RouteInfo> {
 async fn run_traceroute(target: &str) -> Option<(Vec<IpAddr>, Option<u32>)> {
     #[cfg(windows)]
     let mut cmd = {
-        use std::os::windows::process::CommandExt;
         let mut c = Command::new("tracert");
         c.creation_flags(0x0800_0000);
         c.args(["-d", "-h", "18", "-w", "600", target]);
@@ -522,7 +521,7 @@ pub fn parse_traceroute_output(text: &str) -> (Vec<IpAddr>, Option<u32>) {
             if win[1].eq_ignore_ascii_case("ms") {
                 let num_str = win[0].trim_start_matches('<');
                 if let Ok(ms) = num_str.parse::<f64>() {
-                    if ms >= 0.0 && ms < 5000.0 {
+                    if (0.0..5000.0).contains(&ms) {
                         last_rtt = Some(ms.round() as u32);
                     }
                 }

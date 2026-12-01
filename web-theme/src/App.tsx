@@ -763,7 +763,7 @@ export function App() {
               {/* Search, Status Filter & Sort */}
               <div className="flex flex-wrap items-center gap-2">
                 {/* Search Input with `/` shortcut */}
-                <div className="relative flex-1 sm:w-56 sm:flex-initial">
+                <div className="relative flex-1 sm:w-60 sm:flex-initial">
                   <IconSearch className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
                   <input
                     ref={searchInputRef}
@@ -776,7 +776,7 @@ export function App() {
                         searchInputRef.current?.blur()
                       }
                     }}
-                    placeholder="搜索节点 / 线路 / 解锁 / GPU (/)"
+                    placeholder="搜索节点、线路、解锁…"
                     className="h-8 w-full rounded-lg border bg-background/70 pr-7 pl-8 text-xs text-foreground placeholder:text-muted-foreground focus:border-brand focus:outline-none"
                   />
                   {query ? (

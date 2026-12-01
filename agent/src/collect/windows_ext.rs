@@ -93,7 +93,7 @@ impl WinNvml {
         }
 
         unsafe {
-            type RawSym = unsafe extern "C" fn() -> isize;
+            type RawSym = unsafe extern "system" fn() -> isize;
             type FnInit = unsafe extern "C" fn() -> NvmlReturn;
             type FnCount = unsafe extern "C" fn(*mut c_uint) -> NvmlReturn;
             type FnHandle = unsafe extern "C" fn(c_uint, *mut NvmlDevice) -> NvmlReturn;
