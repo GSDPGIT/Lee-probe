@@ -129,14 +129,17 @@ if grep -q 'reports without' "$DIR/hub.log"; then
 	fail "the hub finds fields missing from the agent's reports"
 fi
 
-# v4.0 E2E checks: Prometheus `/api/metrics` with scoped API key + sanitized `/s/<slug>` status page.
+# v4.0 E2E checks: Prometheus `/api/metrics`, `/api/v1/fleet`, and sanitized `/s/<slug>` status page.
 API_KEY=$(curl -fsS -H "Cookie: $COOKIE" -H 'Origin: https://hub.example.com' -H 'Sec-Fetch-Site: same-origin' \
 	-H 'content-type: application/json' -d '{"name":"e2e-prom","scopes":"metrics,read"}' "$URL/api/api-keys" |
 	jq -r '.key // empty')
 [ -n "$API_KEY" ] || fail "creating a scoped API key returned no key"
 METRICS_TXT=$(curl -fsS -H "Authorization: Bearer $API_KEY" "$URL/api/metrics")
-printf '%s\n' "$METRICS_TXT" | grep -q 'lee_probe_node_online' ||
-	fail "/api/metrics missing lee_probe_node_online: $METRICS_TXT"
+printf '%s\n' "$METRICS_TXT" | grep -q 'leeprobe_node_online' ||
+	fail "/api/metrics missing leeprobe_node_online: $METRICS_TXT"
+FLEET_JSON=$(curl -fsS -H "Authorization: Bearer $API_KEY" "$URL/api/v1/fleet")
+echo "$FLEET_JSON" | jq -e '.summary.total == 1 and .summary.online == 1' >/dev/null ||
+	fail "/api/v1/fleet summary mismatch: $FLEET_JSON"
 
 curl -fsS -o /dev/null -H "Cookie: $COOKIE" -H 'Origin: https://hub.example.com' -H 'Sec-Fetch-Site: same-origin' \
 	-H 'content-type: application/json' \
