@@ -3241,17 +3241,17 @@ impl Db {
         }
         Ok(())
     }
+}
 
+pub type NodeSla = (Option<f64>, Option<[u8; 30]>);
+
+impl Db {
     // ---- 30-day SLA, latency matrix & recent ping loss ----
 
     /// Computes each node's 30-day online percentage (`0.0..=100.0`, rounded to
     /// two decimals) and 30 daily health bars (`0..=100`, or `255` before the
     /// node existed, oldest to newest) from `metric_hour` and `metric`.
-    pub fn sla_summary(
-        &self,
-        now: DateTime<Utc>,
-        hub: &Zone,
-    ) -> Result<HashMap<i64, (Option<f64>, Option<[u8; 30]>)>> {
+    pub fn sla_summary(&self, now: DateTime<Utc>, hub: &Zone) -> Result<HashMap<i64, NodeSla>> {
         let today = hub.date(now);
         let mut bounds = [0i64; 31];
         for (i, slot) in bounds.iter_mut().enumerate() {
