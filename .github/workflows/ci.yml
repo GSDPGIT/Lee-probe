@@ -43,7 +43,7 @@ jobs:
         with:
           components: clippy
 
-      - name: Rust Clippy & Workspace Unit Tests (Linux)
+      - name: Rust Clippy & Workspace Unit Tests
         run: |
           cargo clippy --workspace --all-targets --keep-going -- -D warnings
           cargo test --workspace --no-fail-fast
@@ -56,19 +56,28 @@ jobs:
           cargo build --workspace
           scripts/e2e.sh target/debug/monitor-hub target/debug/monitor-agent
 
-  agent-cross-os:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-15]
-    runs-on: ${{ matrix.os }}
+  agent-windows:
+    runs-on: windows-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-      - name: Clippy & Unit Tests for native cross-platform Agent (${{ matrix.os }})
+      - name: Clippy & Unit Tests for native Windows Agent
+        run: |
+          cargo clippy -p monitor-agent --all-targets --keep-going -- -D warnings
+          cargo test -p monitor-agent --no-fail-fast
+
+  agent-macos:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Clippy & Unit Tests for native macOS Agent
         run: |
           cargo clippy -p monitor-agent --all-targets --keep-going -- -D warnings
           cargo test -p monitor-agent --no-fail-fast

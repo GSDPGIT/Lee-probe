@@ -74,6 +74,10 @@ pub struct Collector {
     page_size: u64,
     prev_cpu: Option<UnixCpuSample>,
     net_tracker: NetRateTracker,
+    /// Cached Mach host port so `mach_host_self()` is acquired once instead of leaking send rights.
+    #[cfg(target_os = "macos")]
+    #[allow(deprecated)]
+    mach_host: libc::mach_port_t,
     /// Tracks 32-bit `if_data` byte counter wraparounds on macOS (`prev_rx32, prev_tx32, acc_rx64, acc_tx64`).
     #[cfg(target_os = "macos")]
     wrap_counters: HashMap<String, (u32, u32, u64, u64)>,
@@ -93,6 +97,9 @@ impl Collector {
         let (cpu_name, cpu_cores) = unix_cpu_info();
         let virt = unix_virt();
         let page_size = query_page_size();
+        #[cfg(target_os = "macos")]
+        #[allow(deprecated)]
+        let mach_host = unsafe { libc::mach_host_self() };
 
         Self {
             ifaces,
@@ -107,6 +114,8 @@ impl Collector {
             prev_cpu: None,
             net_tracker: NetRateTracker::default(),
             #[cfg(target_os = "macos")]
+            mach_host,
+            #[cfg(target_os = "macos")]
             wrap_counters: HashMap::new(),
         }
     }
@@ -116,6 +125,9 @@ impl Collector {
     }
 
     pub fn capacities(&self) -> [(&'static str, u64); 3] {
+        #[cfg(target_os = "macos")]
+        let (mem_total, _, _) = read_memory(self.mach_host, self.page_size);
+        #[cfg(target_os = "freebsd")]
         let (mem_total, _, _) = read_memory(self.page_size);
         let (swap_total, _) = read_swap();
         let (disk_total, _, _) = scan_bsd_mounts();
@@ -142,6 +154,9 @@ impl Collector {
         let now = Instant::now();
         let cpu = self.cpu_percent();
         let load = read_loadavg();
+        #[cfg(target_os = "macos")]
+        let (mem_total, mem_used, mem_cached) = read_memory(self.mach_host, self.page_size);
+        #[cfg(target_os = "freebsd")]
         let (mem_total, mem_used, mem_cached) = read_memory(self.page_size);
         let (swap_total, swap_used) = read_swap();
         let (disk_total, disk_used, disks) = scan_bsd_mounts();
@@ -193,7 +208,11 @@ impl Collector {
     }
 
     fn cpu_percent(&mut self) -> f32 {
-        let Some(now) = read_cpu_ticks() else {
+        #[cfg(target_os = "macos")]
+        let tick_opt = read_cpu_ticks(self.mach_host);
+        #[cfg(target_os = "freebsd")]
+        let tick_opt = read_cpu_ticks();
+        let Some(now) = tick_opt else {
             return 0.0;
         };
         let pct = match self.prev_cpu {
@@ -332,13 +351,26 @@ fn read_loadavg() -> [f32; 3] {
 }
 
 #[cfg(target_os = "macos")]
-fn read_cpu_ticks() -> Option<UnixCpuSample> {
+impl Drop for Collector {
+    #[allow(deprecated)]
+    fn drop(&mut self) {
+        if self.mach_host != 0 {
+            unsafe {
+                let _ = libc::mach_port_deallocate(libc::mach_task_self(), self.mach_host);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[allow(deprecated)]
+fn read_cpu_ticks(host_port: libc::mach_port_t) -> Option<UnixCpuSample> {
     let mut cpu_load: libc::host_cpu_load_info = unsafe { std::mem::zeroed() };
     let mut count = (std::mem::size_of::<libc::host_cpu_load_info>()
         / std::mem::size_of::<libc::integer_t>()) as libc::mach_msg_type_number_t;
     let kr = unsafe {
         libc::host_statistics(
-            libc::mach_host_self(),
+            host_port,
             libc::HOST_CPU_LOAD_INFO,
             (&raw mut cpu_load).cast::<libc::integer_t>(),
             &mut count,
@@ -378,7 +410,8 @@ fn read_cpu_ticks() -> Option<UnixCpuSample> {
 }
 
 #[cfg(target_os = "macos")]
-fn read_memory(page_size: u64) -> (u64, u64, Option<u64>) {
+#[allow(deprecated)]
+fn read_memory(host_port: libc::mach_port_t, page_size: u64) -> (u64, u64, Option<u64>) {
     let total = sysctl_u64(c"hw.memsize").unwrap_or(0);
     if total == 0 {
         return (0, 0, None);
@@ -387,7 +420,7 @@ fn read_memory(page_size: u64) -> (u64, u64, Option<u64>) {
     let mut count: libc::mach_msg_type_number_t = libc::HOST_VM_INFO64_COUNT;
     let kr = unsafe {
         libc::host_statistics64(
-            libc::mach_host_self(),
+            host_port,
             libc::HOST_VM_INFO64,
             (&raw mut vm).cast::<libc::integer_t>(),
             &mut count,
@@ -636,8 +669,11 @@ fn bsd_socket_counts() -> (u32, u32) {
 
 #[cfg(target_os = "macos")]
 fn bsd_proc_count() -> u32 {
+    extern "C" {
+        fn proc_listpids(t: u32, typeinfo: u32, buffer: *mut c_void, buffersize: c_int) -> c_int;
+    }
     // `PROC_ALL_PIDS == 1`; passing a null buffer returns the byte size needed for all `pid_t`s.
-    let bytes = unsafe { libc::proc_listpids(1, 0, std::ptr::null_mut(), 0) };
+    let bytes = unsafe { proc_listpids(1, 0, std::ptr::null_mut(), 0) };
     if bytes <= 0 {
         return 1;
     }

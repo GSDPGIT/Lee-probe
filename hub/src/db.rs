@@ -3675,11 +3675,12 @@ impl Db {
                 } else {
                     acc.samples.sort_unstable_by_key(|&(lat, _)| lat);
                     let avg = (acc.sum_ms as f64 * 10.0 / acc.answered as f64).round() / 10.0;
-                    let jitter = if acc.diff_count > 0 {
-                        Some(((acc.diff_sum + acc.diff_count / 2) / acc.diff_count) as i64)
-                    } else {
-                        task_jitter.get(&task_id).copied().flatten()
-                    };
+                    let jitter = acc
+                        .diff_sum
+                        .saturating_add(acc.diff_count / 2)
+                        .checked_div(acc.diff_count)
+                        .map(|v| v as i64)
+                        .or_else(|| task_jitter.get(&task_id).copied().flatten());
                     (
                         Some(weighted_median(&acc.samples, acc.answered)),
                         Some(weighted_percentile(&acc.samples, acc.answered, 95)),

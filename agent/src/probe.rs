@@ -283,8 +283,23 @@ pub fn parse_icmp_echo_reply(
 pub fn parse_ping_output(stdout: &str) -> Option<i32> {
     for line in stdout.lines() {
         let lower = line.to_ascii_lowercase();
-        // Match explicit `time=` / `time<` / `temps=` / `zeit=` first.
-        for marker in ["time=", "time<", "temps=", "temps<", "zeit=", "zeit<"] {
+        // Match explicit `time=` / `time<` / localized markers first (covers both IPv4 & IPv6).
+        for marker in [
+            "time=",
+            "time<",
+            "temps=",
+            "temps<",
+            "zeit=",
+            "zeit<",
+            "时间=",
+            "时间<",
+            "時間=",
+            "時間<",
+            "시간=",
+            "시간<",
+            "время=",
+            "время<",
+        ] {
             if let Some(idx) = lower.find(marker) {
                 if marker.ends_with('<') {
                     return Some(0);
@@ -294,11 +309,11 @@ pub fn parse_ping_output(stdout: &str) -> Option<i32> {
                 }
             }
         }
-        // Fallback for non-Latin locales on Windows (e.g. `字节=32 时间=14ms TTL=56` or `时间<1ms`):
-        // look for `<digits>ms` preceded by `=` or `<` (excluding `-w` / timeout banners).
-        if lower.contains("ttl=") || lower.contains("hlim=") {
+        // Fallback for any other non-Latin locale on Windows/Unix (`ttl=`, `hlim=`, or `: ` reply line):
+        // look for `<1ms` or `=<digits>ms`.
+        if lower.contains("ttl=") || lower.contains("hlim=") || lower.contains(": ") {
             for (i, b) in lower.bytes().enumerate() {
-                if b == b'<' && lower[i + 1..].starts_with("1ms") {
+                if b == b'<' && lower[i + 1..].trim_start().starts_with("1ms") {
                     return Some(0);
                 }
                 if b == b'=' {
