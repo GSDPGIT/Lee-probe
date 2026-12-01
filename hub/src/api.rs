@@ -1473,7 +1473,9 @@ pub async fn agent_register(
         return closed();
     };
     let key_ok = agent_ws::bearer(&headers).is_some_and(|provided| {
-        ring::constant_time::verify_slices_are_equal(provided.as_bytes(), key.as_bytes()).is_ok()
+        let a = <sha2::Sha256 as sha2::Digest>::digest(provided.as_bytes());
+        let b = <sha2::Sha256 as sha2::Digest>::digest(key.as_bytes());
+        a.iter().zip(b.iter()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
     });
     if !key_ok {
         // Only an incorrect key counts against the address. With the window

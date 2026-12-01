@@ -2682,9 +2682,9 @@ impl Db {
         let nodes: Vec<i64> = {
             let conn = self.conn();
             conn.execute("DELETE FROM ping_task WHERE id=?1", [id])?;
-            conn.prepare_cached("SELECT id FROM node")?
-                .query_map([], |r| r.get(0))?
-                .collect::<rusqlite::Result<_>>()?
+            let mut stmt = conn.prepare_cached("SELECT id FROM node")?;
+            let rows = stmt.query_map([], |r| r.get(0))?;
+            rows.collect::<rusqlite::Result<_>>()?
         };
         for (i, node_id) in nodes.iter().enumerate() {
             {

@@ -18,9 +18,9 @@ import {
 } from "@/lib/format"
 
 const GRID_WITH_BILLING =
-  "lg:grid-cols-[minmax(220px,1.5fr)_minmax(260px,2fr)_148px_132px_156px]"
+  "lg:grid-cols-[minmax(188px,1.4fr)_minmax(216px,1.8fr)_154px_172px_162px]"
 const GRID_NO_BILLING =
-  "lg:grid-cols-[minmax(240px,1.6fr)_minmax(280px,2.2fr)_156px_136px]"
+  "lg:grid-cols-[minmax(220px,1.5fr)_minmax(256px,2fr)_160px_176px]"
 
 export function CompactList({
   nodes,
