@@ -803,9 +803,11 @@ fn migrate(conn: &Connection, from: i64, keyring: &Keyring) -> Result<()> {
     if from < 18 {
         migrate_to_18(&tx, keyring)?;
     }
-    tx.execute_batch(
-        "CREATE INDEX IF NOT EXISTS idx_node_token_hash ON node(token_hash);",
-    )?;
+    if columns_of(&tx, "node")?.contains("token_hash") {
+        tx.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_node_token_hash ON node(token_hash);",
+        )?;
+    }
     tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
     tx.commit()?;
     Ok(())
