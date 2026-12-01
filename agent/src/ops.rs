@@ -421,7 +421,7 @@ fn windows_top_processes() -> Vec<OpsProcess> {
         }
         let _ = CloseHandle(snap);
     }
-    list.sort_by(|a, b| b.mem.cmp(&a.mem));
+    list.sort_by_key(|a| std::cmp::Reverse(a.mem));
     list.truncate(15);
     list
 }
@@ -489,7 +489,7 @@ async fn bsd_top_processes() -> Vec<OpsProcess> {
             });
         }
     }
-    list.sort_by(|a, b| b.mem.cmp(&a.mem));
+    list.sort_by_key(|a| std::cmp::Reverse(a.mem));
     list.truncate(15);
     list
 }

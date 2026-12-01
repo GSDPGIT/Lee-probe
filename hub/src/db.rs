@@ -4733,16 +4733,15 @@ impl Db {
             return Ok(false);
         }
         let want = sha256_hex(raw_key);
-        let found: Option<(i64, String, String, i64)> = {
-            let reader = self.reader();
-            let mut stmt = reader.prepare_cached(
-                "SELECT id, key_hash, scopes, last_used_at FROM api_key WHERE key_hash = ?1",
-            )?;
-            let row = stmt
-                .query_row([&want], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
-                .optional()?;
-            row
-        };
+        let reader = self.reader();
+        let mut stmt = reader.prepare_cached(
+            "SELECT id, key_hash, scopes, last_used_at FROM api_key WHERE key_hash = ?1",
+        )?;
+        let found: Option<(i64, String, String, i64)> = stmt
+            .query_row([&want], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .optional()?;
+        drop(stmt);
+        drop(reader);
         let Some((id, stored_hash, scopes, last_used)) = found else {
             return Ok(false);
         };
