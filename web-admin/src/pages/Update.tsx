@@ -7,9 +7,9 @@ import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Switch } from "@/components/ui/switch"
 
-import { Command, copy, OptionRow } from "@/components/common"
+import { Command, copy, OptionRow, Segments } from "@/components/common"
 import { api, behind, type Node, outdatedAgents } from "@/lib/api"
-import { upgradeCommand } from "@/lib/commands"
+import { type CommandPlatform, upgradeCommand } from "@/lib/commands"
 
 export type Versions = { hub: string; hub_latest: string; agent_latest: string; notice: boolean }
 
@@ -67,10 +67,11 @@ export function Update({ versions, reload, nodes, site, refusal }: {
   refusal: string
 }) {
   const [saving, setSaving] = useState(false)
+  const [platform, setPlatform] = useState<CommandPlatform>("unix")
   if (!versions) return null
   const outdated = outdatedAgents(nodes, versions.agent_latest)
   const offline = outdated.filter((n) => !n.online).length
-  const upgrade = refusal ? "" : upgradeCommand(site)
+  const upgrade = refusal ? "" : upgradeCommand(site, platform)
   const unreachable = !versions.hub_latest && !versions.agent_latest
 
   // Applied on the spot: one switch, and the navigation changes with it.
@@ -127,9 +128,22 @@ export function Update({ versions, reload, nodes, site, refusal }: {
             hub that fetches agents through the GitHub proxy cannot read tags. */}
         {(outdated.length > 0 || !versions.agent_latest) && (
           <>
-            <p className="text-xs leading-relaxed text-muted-foreground">
-              以 root 在每台机器上执行一次。不含凭证，沿用机器上已有的设置，不会新建节点。
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                {platform === "windows"
+                  ? "在管理员 PowerShell 执行一次。不含凭证，沿用已有设置。"
+                  : "以 root 在每台机器上执行一次（支持 systemd / OpenRC / procd / launchd / rc.d）。"}
+              </p>
+              <Segments
+                label="升级脚本平台"
+                value={platform}
+                onPick={setPlatform}
+                options={[
+                  { key: "unix", label: "Linux / macOS / BSD" },
+                  { key: "windows", label: "Windows" },
+                ]}
+              />
+            </div>
             {upgrade ? (
               <>
                 <Command>{upgrade}</Command>

@@ -16,9 +16,38 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { api, inGroup, type Node, type PingKind, type PingTask } from "@/lib/api"
 
 const KIND_OPTIONS: { key: PingKind; label: string }[] = [
-  { key: "tcp", label: "TCP 端口握手" },
-  { key: "http", label: "HTTP / HTTPS 服务与证书检查" },
+  { key: "tcp", label: "TCP 端口" },
+  { key: "icmp", label: "ICMP Ping" },
+  { key: "http", label: "HTTP(S) 服务与证书" },
 ]
+
+function normalizeIcmpTarget(raw: string): string {
+  const trimmed = raw.trim()
+  if (trimmed.startsWith("[")) {
+    const close = trimmed.indexOf("]")
+    return close > 1 ? trimmed.slice(1, close) : trimmed
+  }
+  const firstColon = trimmed.indexOf(":")
+  const lastColon = trimmed.lastIndexOf(":")
+  // Pure IPv6 has multiple colons; host:port has a single colon followed by digits.
+  if (firstColon > 0 && firstColon === lastColon && /^\d+$/.test(trimmed.slice(firstColon + 1))) {
+    return trimmed.slice(0, firstColon)
+  }
+  return trimmed
+}
+
+function JitterBadge({ ms }: { ms: number }) {
+  const high = ms >= 30
+  return (
+    <Badge
+      variant="outline"
+      title="近期往返延迟抖动 (RFC 3550 Jitter)"
+      className={`tnum font-normal ${high ? "border-near/40 bg-near/10 text-near" : "text-muted-foreground"}`}
+    >
+      ±{Math.round(ms)}ms
+    </Badge>
+  )
+}
 
 function CertDaysBadge({ days }: { days: number }) {
   const tone =
@@ -61,7 +90,7 @@ function PingForm({
   onSaved: () => void
 }) {
   const [form, setForm] = useState(task)
-  const kind: PingKind = form.kind === "http" ? "http" : "tcp"
+  const kind: PingKind = form.kind === "http" ? "http" : form.kind === "icmp" ? "icmp" : "tcp"
   const [every, setEvery] = useState(String(task.interval ?? 60))
   const [expectCode, setExpectCode] = useState(task.expect_code ? String(task.expect_code) : "")
   const [saving, setSaving] = useState(false)
@@ -91,7 +120,8 @@ function PingForm({
 
   async function save() {
     const name = form.name?.trim() ?? ""
-    const target = form.target?.trim() ?? ""
+    const rawTarget = form.target?.trim() ?? ""
+    const target = kind === "icmp" ? normalizeIcmpTarget(rawTarget) : rawTarget
     if (!name || !target) return toast.error("请填写名称和探测目标")
     if (kind === "http" && !/^https?:\/\/.+/i.test(target)) {
       return toast.error("HTTP / HTTPS 监控目标须以 https:// 或 http:// 开头")
@@ -153,15 +183,17 @@ function PingForm({
                   maxLength={64}
                   value={form.name ?? ""}
                   onChange={(e) => setForm({ ...form, name: e.target.value })}
-                  placeholder={kind === "http" ? "主站 HTTPS" : "上海电信"}
+                  placeholder={kind === "http" ? "主站 HTTPS" : kind === "icmp" ? "骨干网网关" : "上海电信"}
                 />
               </Field>
               <Field
-                label={kind === "http" ? "请求 URL" : "目标地址"}
+                label={kind === "http" ? "请求 URL" : kind === "icmp" ? "目标主机 (IP / 域名)" : "目标地址"}
                 hint={
                   kind === "http"
                     ? "输入 https:// 或 http:// 地址；HTTPS 自动检测 SSL 证书有效期"
-                    : "host:port，各节点独立发起 TCP 握手测速"
+                    : kind === "icmp"
+                      ? "填纯 IP 或域名（若含 :port 保存时自动剥离端口），测量真实 ICMP 往返与抖动"
+                      : "host:port，各节点独立发起 TCP 握手测速"
                 }
               >
                 <Input
@@ -169,7 +201,7 @@ function PingForm({
                   spellCheck={false}
                   value={form.target ?? ""}
                   onChange={(e) => setForm({ ...form, target: e.target.value })}
-                  placeholder={kind === "http" ? "https://example.com" : "203.0.113.1:443"}
+                  placeholder={kind === "http" ? "https://example.com" : kind === "icmp" ? "203.0.113.1" : "203.0.113.1:443"}
                 />
               </Field>
               <Field label="间隔（秒）" hint="5–3600">
@@ -476,9 +508,9 @@ export function Ping({ nodes }: { nodes: Node[] }) {
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead className="w-[20%]">名称</TableHead>
-                <TableHead className="w-[30%]">协议 / 目标</TableHead>
-                <TableHead className="w-[20%]">最新状态 / SSL 证书</TableHead>
+                <TableHead className="w-[19%]">名称</TableHead>
+                <TableHead className="w-[29%]">协议 / 目标</TableHead>
+                <TableHead className="w-[22%]">状态 / 抖动 / 证书</TableHead>
                 <TableHead className="w-[9%]">间隔</TableHead>
                 <TableHead className="w-[13%]">运行节点</TableHead>
                 <TableHead className="text-right">操作</TableHead>
@@ -487,8 +519,10 @@ export function Ping({ nodes }: { nodes: Node[] }) {
             <TableBody>
               {drag.order.map((t) => {
                 const isHttp = t.kind === "http"
+                const isIcmp = t.kind === "icmp"
                 const hasStatus = t.last_status !== undefined && t.last_status !== null
                 const hasCert = t.last_cert_days !== undefined && t.last_cert_days !== null
+                const hasJitter = t.last_jitter !== undefined && t.last_jitter !== null
                 const assertions = [
                   isHttp && (t.expect_code ?? 0) > 0 ? `期望 ${t.expect_code}` : "",
                   isHttp && t.expect_keyword ? `含「${t.expect_keyword}」` : "",
@@ -504,8 +538,13 @@ export function Ping({ nodes }: { nodes: Node[] }) {
                     </TableCell>
                     <TableCell className="whitespace-normal">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <Badge variant={isHttp ? "secondary" : "outline"} className="px-1.5 py-0 text-[11px] font-medium uppercase">
-                          {isHttp ? "HTTP" : "TCP"}
+                        <Badge
+                          variant={isHttp ? "secondary" : "outline"}
+                          className={`px-1.5 py-0 text-[11px] font-medium uppercase ${
+                            isIcmp ? "border-cyan-500/35 bg-cyan-500/10 text-cyan-700 dark:text-cyan-300" : ""
+                          }`}
+                        >
+                          {isHttp ? "HTTP" : isIcmp ? "ICMP" : "TCP"}
                         </Badge>
                         <span className="tnum text-sm break-all">{t.target}</span>
                       </div>
@@ -514,17 +553,16 @@ export function Ping({ nodes }: { nodes: Node[] }) {
                       )}
                     </TableCell>
                     <TableCell>
-                      {isHttp ? (
-                        hasStatus || hasCert ? (
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            {hasStatus && <StatusBadge code={t.last_status!} expectCode={t.expect_code} />}
-                            {hasCert && <CertDaysBadge days={t.last_cert_days!} />}
-                          </div>
-                        ) : (
-                          <span className="text-xs text-muted-foreground">等待上报</span>
-                        )
+                      {hasStatus || hasCert || hasJitter ? (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {isHttp && hasStatus && <StatusBadge code={t.last_status!} expectCode={t.expect_code} />}
+                          {isHttp && hasCert && <CertDaysBadge days={t.last_cert_days!} />}
+                          {hasJitter && <JitterBadge ms={t.last_jitter!} />}
+                        </div>
                       ) : (
-                        <span className="text-xs text-muted-foreground">TCP 握手测速</span>
+                        <span className="text-xs text-muted-foreground">
+                          {isHttp ? "等待上报" : isIcmp ? "ICMP 真 Ping" : "TCP 握手测速"}
+                        </span>
                       )}
                     </TableCell>
                     <TableCell className="tnum text-sm">{t.interval}s</TableCell>

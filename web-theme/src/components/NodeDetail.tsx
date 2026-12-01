@@ -2,15 +2,18 @@ import { memo } from "@/lib/memo"
 import { useEffect, useMemo, useState } from "preact/hooks"
 import { api, type HistoryResponse, type Node } from "@/lib/api"
 import type { TargetCurrency } from "@/lib/config"
-import { CountryFlag, RemarkPills, StatusBadge, TempBadge } from "@/components/Badges"
+import { CountryFlag, RemarkPills, StatusBadge, TempBadge, WorkloadBadges } from "@/components/Badges"
 import { LatencyChart, ResourceCharts } from "@/components/Charts"
 import {
   IconActivity,
   IconArrowLeft,
+  IconContainer,
   IconCpu,
+  IconGpu,
   IconHardDrive,
   IconRefresh,
   IconServer,
+  IconShare,
   OsIcon,
 } from "@/components/Icons"
 import { Meter, UptimeBars } from "@/components/Meter"
@@ -28,11 +31,23 @@ import {
   osName,
   pair,
   percent,
+  powerHoursText,
   rate,
   remainingValue,
   shortMoney,
 } from "@/lib/format"
 import { windows } from "@/lib/chartMath"
+
+function smartHealthBadge(health: string) {
+  const h = (health || "ok").toLowerCase()
+  if (h === "crit" || h === "critical" || h === "failed") {
+    return { label: "CRIT 严重", cls: "bg-danger/15 text-danger ring-danger/30" }
+  }
+  if (h === "warn" || h === "warning") {
+    return { label: "WARN 预警", cls: "bg-warn/16 text-warn ring-warn/35" }
+  }
+  return { label: "OK 健康", cls: "bg-online/12 text-online ring-online/25" }
+}
 
 export function NodeDetail({
   node,
@@ -40,12 +55,14 @@ export function NodeDetail({
   showBilling,
   targetCurrency,
   onBack,
+  onShare,
 }: {
   node: Node
   historyDays: number
   showBilling: boolean
   targetCurrency: TargetCurrency
   onBack: () => void
+  onShare: (node: Node) => void
 }) {
   const m = node.online ? node.metrics : null
   const base = baseOf(node)
@@ -57,9 +74,15 @@ export function NodeDetail({
   const memPct = m ? percent(m.mem_used, m.mem_total) : null
   const memCachedPct = m && m.mem_cached ? percent(m.mem_cached, m.mem_total) : null
 
+  const gpus = m?.gpus ?? []
+  const smartList = m?.smart ?? []
+  const containers = m?.containers ?? []
+  const cRunning = m?.containers_running ?? containers.filter((c) => c.state === "running").length
+  const cTotal = m?.containers_total ?? containers.length
+
   return (
     <div className="space-y-4">
-      {/* Top Identity & Navigation Bar */}
+      {/* Top Identity, Remark Pills & Share Action Bar */}
       <div className="surface flex flex-wrap items-center justify-between gap-3 p-4">
         <div className="flex min-w-0 flex-wrap items-center gap-2.5">
           <button
@@ -76,6 +99,7 @@ export function NodeDetail({
           </h1>
           <StatusBadge node={node} />
           {m?.temp && <TempBadge temp={m.temp} />}
+          <WorkloadBadges node={node} />
           {node.agent_version && (
             <span className="tnum rounded-md bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
               Agent v{node.agent_version}
@@ -83,7 +107,17 @@ export function NodeDetail({
           )}
         </div>
 
-        <RemarkPills node={node} />
+        <div className="flex flex-wrap items-center gap-2.5">
+          <RemarkPills node={node} />
+          <button
+            type="button"
+            onClick={() => onShare(node)}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-brand to-[oklch(0.62_0.17_200)] px-3 py-1.5 text-xs font-medium text-white shadow-xs transition-opacity hover:opacity-92"
+          >
+            <IconShare className="size-3.5" />
+            分享 / 出鸡海报
+          </button>
+        </div>
       </div>
 
       {/* 30-Day Interactive SLA Availability Strip */}
@@ -278,6 +312,169 @@ export function NodeDetail({
           </div>
         </div>
       </div>
+
+      {/* v3.0 Deep Hardware & Container Observability Panels (Rendered only when data is reported) */}
+      {(gpus.length > 0 || smartList.length > 0) && (
+        <div className={cn("grid gap-3.5", gpus.length > 0 && smartList.length > 0 ? "lg:grid-cols-2" : "grid-cols-1")}>
+          {/* GPU Compute Telemetry Card */}
+          {gpus.length > 0 && (
+            <div className="surface space-y-3 p-4">
+              <div className="flex items-center justify-between text-xs">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
+                  <IconGpu className="size-4 text-[oklch(0.64_0.20_300)]" />
+                  GPU 算力与显存监控 ({gpus.length} 卡)
+                </span>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                {gpus.map((g, idx) => (
+                  <div
+                    key={`${g.name}-${idx}`}
+                    className="space-y-2.5 rounded-xl border border-border/70 bg-muted/25 p-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate text-xs font-semibold text-foreground" title={g.name}>
+                        {g.name}
+                      </span>
+                      <div className="tnum flex shrink-0 items-center gap-1.5 text-[10px]">
+                        <TempBadge temp={g.temp} />
+                        {g.power_w !== undefined && g.power_w > 0 && (
+                          <span className="rounded bg-muted px-1.5 py-0.5 font-medium text-foreground/85">
+                            {Math.round(g.power_w)}W
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <Meter label="核心利用率" pct={g.util} foot="Shader / Tensor" />
+                      <Meter
+                        label="VRAM 显存"
+                        pct={percent(g.mem_used, g.mem_total)}
+                        foot={pair(g.mem_used, g.mem_total)}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Disk S.M.A.R.T. Health & Lifespan Card */}
+          {smartList.length > 0 && (
+            <div className="surface space-y-3 p-4">
+              <div className="flex items-center justify-between text-xs">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
+                  <IconHardDrive className="size-4 text-online" />
+                  物理硬盘 S.M.A.R.T. 健康寿命 ({smartList.length} 盘)
+                </span>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                {smartList.map((s) => {
+                  const hb = smartHealthBadge(s.health)
+                  const wear = s.wear_pct ?? 0
+                  return (
+                    <div
+                      key={s.device}
+                      className="space-y-2.5 rounded-xl border border-border/70 bg-muted/25 p-3"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="truncate text-xs font-semibold text-foreground" title={s.model}>
+                            {s.model || s.device}
+                          </div>
+                          <div className="tnum mt-0.5 text-[11px] text-muted-foreground">
+                            /dev/{s.device} · 通电 {powerHoursText(s.power_hours)}
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1">
+                          {s.temp !== undefined && s.temp > 0 && <TempBadge temp={s.temp} />}
+                          <span className={cn("rounded px-1.5 py-0.5 text-[10px] font-semibold ring-1 ring-inset", hb.cls)}>
+                            {hb.label}
+                          </span>
+                        </div>
+                      </div>
+                      {s.wear_pct !== undefined && (
+                        <Meter
+                          label="闪存/介质磨损度"
+                          pct={wear}
+                          foot={`已磨损 ${wear}% · 剩余寿命 ${Math.max(0, 100 - wear)}%`}
+                        />
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Docker / Podman Container Matrix */}
+      {containers.length > 0 && (
+        <div className="surface space-y-3 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
+              <IconContainer className="size-4 text-[oklch(0.68_0.14_205)]" />
+              Docker / Podman 容器状态矩阵
+            </span>
+            <span className="tnum rounded-full bg-muted px-2.5 py-0.5 text-[11px] font-medium text-foreground/85">
+              运行中 {cRunning} / 总计 {cTotal}
+            </span>
+          </div>
+
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+            {containers.map((c) => {
+              const running = c.state === "running"
+              return (
+                <div
+                  key={c.name}
+                  className={cn(
+                    "flex flex-col justify-between gap-2 rounded-xl border p-3 text-xs transition-colors",
+                    running
+                      ? "border-border/70 bg-muted/20 hover:bg-muted/35"
+                      : "border-warn/35 bg-warn/[0.04]",
+                  )}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className={cn(
+                            "size-2 shrink-0 rounded-full",
+                            running ? "bg-online dot-pulse" : "bg-warn",
+                          )}
+                        />
+                        <span className="truncate font-semibold text-foreground" title={c.name}>
+                          {c.name}
+                        </span>
+                      </div>
+                      {c.image && (
+                        <div className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground" title={c.image}>
+                          {c.image}
+                        </div>
+                      )}
+                    </div>
+                    <span
+                      className={cn(
+                        "shrink-0 rounded px-1.5 py-px text-[10px] font-medium",
+                        running ? "bg-online/12 text-online" : "bg-warn/15 text-warn",
+                      )}
+                    >
+                      {c.state}
+                    </span>
+                  </div>
+
+                  <div className="tnum flex items-center justify-between border-t border-border/50 pt-1.5 text-[11px] text-muted-foreground">
+                    <span className="truncate">{c.status || "—"}</span>
+                    <span className="shrink-0 font-medium text-foreground/90">
+                      CPU {c.cpu.toFixed(1)}% · {bytes(c.mem)}
+                    </span>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Historical Time-Series Charts Section (Memoized against 2s live ticks) */}
       <NodeHistorySection

@@ -14,12 +14,15 @@ import {
   deployed,
   fleetBilling,
   fleetParts,
+  isInMaintenance,
   money,
   monthUsage,
   monthlyCost,
+  muteRemainingText,
   osName,
   pair,
   percent,
+  powerHoursText,
   remainingValue,
   shortMoney,
   sinceSeen,
@@ -222,5 +225,29 @@ describe("api safety, fleet status & theme config validation", () => {
     const vnode = createElement(Wrapped, { label: "ok" })
     expect(typeof vnode.type).toBe("function")
     expect((vnode.type as { displayName?: string }).displayName).toBe("Memo(Inner)")
+  })
+
+  it("formats v3.0 SMART power_hours, maintenance windows, and map view config", () => {
+    expect(powerHoursText(undefined)).toBe("—")
+    expect(powerHoursText(18)).toBe("18h")
+    expect(powerHoursText(4280)).toBe("4,280h (178天)")
+    expect(powerHoursText(19500)).toBe("19,500h (2.2年)")
+
+    const now = 1_700_000_000
+    expect(isInMaintenance({ mute_until: now + 3600 }, now)).toBe(true)
+    expect(isInMaintenance({ mute_until: now - 10 }, now)).toBe(false)
+    expect(isInMaintenance({ mute_until: 0 }, now)).toBe(false)
+    expect(muteRemainingText(now + 7500, now)).toContain("计划维护中")
+
+    const parts = fleetParts(
+      [
+        { online: true, cpu_cores: 4, mem_total: 1024 },
+        { online: false, cpu_cores: 4, mem_total: 1024, mute_until: now + 1800 },
+        { online: false, cpu_cores: 2, mem_total: 1024, mute_until: 0 },
+      ],
+      now,
+    )
+    expect(parts).toEqual(["1 维护中", "1 离线"])
+    expect(normalizeConfig({ default_view: "map" }).default_view).toBe("map")
   })
 })

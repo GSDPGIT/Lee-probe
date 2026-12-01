@@ -10,6 +10,7 @@ export function SecondaryViews({
   showBilling,
   targetCurrency,
   onOpen,
+  onShare,
   onWarmDetail,
 }: {
   mode: "compact" | "table" | "matrix"
@@ -17,6 +18,7 @@ export function SecondaryViews({
   showBilling: boolean
   targetCurrency: TargetCurrency
   onOpen: (id: number) => void
+  onShare: (node: Node) => void
   onWarmDetail: () => void
 }) {
   if (mode === "compact") {
@@ -37,6 +39,7 @@ export function SecondaryViews({
         showBilling={showBilling}
         targetCurrency={targetCurrency}
         onOpen={onOpen}
+        onShare={onShare}
         onWarmDetail={onWarmDetail}
       />
     )

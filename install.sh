@@ -1,23 +1,26 @@
 #!/bin/sh
-# Installs monitor-agent as a systemd, OpenRC, or OpenWrt procd service.
+# Installs monitor-agent as a systemd, OpenRC, OpenWrt procd, macOS launchd,
+# or FreeBSD rc.d service.
 #   curl -fsSL https://hub.example.com/install.sh | sh -s -- --server URL --token TOKEN [options]
 #   curl -fsSL https://hub.example.com/install.sh | sh -s -- --server URL --register KEY [options]
 #   curl -fsSL https://hub.example.com/install.sh | sh -s -- --upgrade
 #   curl -fsSL https://hub.example.com/install.sh | sh -s -- --uninstall
 set -eu
-# useradd and rc-update reside in sbin, which a root shell entered through `su`
-# without `-` lacks on Debian: su keeps the caller's PATH unless ALWAYS_SET_PATH
-# is set, and Debian does not set it.
-PATH="$PATH:/usr/sbin:/sbin"
+# useradd, rc-update, and service/sysrc reside in sbin, which a root shell
+# entered through `su` without `-` lacks on Debian: su keeps the caller's PATH
+# unless ALWAYS_SET_PATH is set.
+PATH="$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/sbin"
 
 REPO="${LEE_PROBE_REPO:-GSDPGIT/Lee-probe}"
-# Binary and token in one directory, the same one the hub uses, giving a node a
-# single path to inspect and a single path to remove.
+# Binary and token in one directory, giving a node a single path to inspect and
+# a single path to remove.
 ROOT="/opt/monitor"
 BIN="$ROOT/monitor-agent"
 ENV_FILE="$ROOT/agent.env"
 UNIT_FILE="/etc/systemd/system/monitor-agent.service"
 RC_FILE="/etc/init.d/monitor-agent"
+PLIST_FILE="/Library/LaunchDaemons/com.leeprobe.agent.plist"
+BSD_RC_FILE="/usr/local/etc/rc.d/monitor_agent"
 LOG_FILE="/var/log/monitor-agent.log"
 SERVER=""
 TOKEN=""
@@ -49,7 +52,7 @@ check_token() {
 check_server() {
 	case "$1" in
 	"" | *[[:space:][:cntrl:]]* | *" "* | *"$TAB"* | *"$NL"* | *"$CR"* | \
-	*\'* | *\"* | *\$* | *\`* | *\;* | *\&* | *\|* | *\(* | *\)* | *\<* | *\>*)
+	*\'* | *\"* | *\$* | *\`* | *\;* | *\&* | *\|* | *\(* | *\)* | *\<* | *\>* )
 		echo "invalid server URL: must not contain whitespace, quotes, or shell metacharacters" >&2
 		exit 2
 		;;
@@ -66,9 +69,11 @@ check_iface() {
 	esac
 }
 
+xml_escape() {
+	printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g' -e "s/'/\&apos;/g"
+}
+
 while [ $# -gt 0 ]; do
-	# A flag with no argument: under set -u, `$2` aborts with the shell's own
-	# message rather than the usage below, and `shift 2` cannot proceed.
 	case "$1" in
 	--server | --token | --register | --name | --iface | --interval | --binary)
 		[ $# -ge 2 ] || { echo "$1 needs a value" >&2; exit 2; } ;;
@@ -92,10 +97,15 @@ done
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 1; }
 
 # Removes exactly what an install writes and nothing else, across all supported
-# init systems: the one present now need not be the one the install found, and
-# systemctl fails outright where systemd is not PID 1 (WSL, containers) although
-# the install left its files there. Each step therefore tolerates failure.
+# OS service managers. Each step tolerates failure.
 if [ -n "$UNINSTALL" ]; then
+	if [ -f "$PLIST_FILE" ]; then
+		launchctl bootout system "$PLIST_FILE" 2>/dev/null || launchctl unload "$PLIST_FILE" 2>/dev/null || true
+	fi
+	if [ -x "$BSD_RC_FILE" ]; then
+		service monitor_agent stop 2>/dev/null || "$BSD_RC_FILE" onestop 2>/dev/null || true
+		sysrc -x monitor_agent_enable >/dev/null 2>&1 || true
+	fi
 	if [ -f /etc/rc.common ] && [ -x "$RC_FILE" ]; then
 		"$RC_FILE" stop 2>/dev/null || true
 		"$RC_FILE" disable 2>/dev/null || true
@@ -103,11 +113,13 @@ if [ -n "$UNINSTALL" ]; then
 	rc-service monitor-agent stop 2>/dev/null || true
 	rc-update del monitor-agent default >/dev/null 2>&1 || true
 	systemctl disable --now monitor-agent 2>/dev/null || true
-	rm -f "$UNIT_FILE" "$RC_FILE" "$LOG_FILE" "$LOG_FILE.1" "$BIN" "$BIN.old" "$ENV_FILE" \
-		"$UNIT_FILE".install-* "$RC_FILE".install-*
+	rm -f "$UNIT_FILE" "$RC_FILE" "$PLIST_FILE" "$BSD_RC_FILE" \
+		"$LOG_FILE" "$LOG_FILE.1" /var/run/monitor_agent.pid \
+		"$BIN" "$BIN.old" "$ENV_FILE" \
+		"$UNIT_FILE".install-* "$RC_FILE".install-* "$PLIST_FILE".install-* "$BSD_RC_FILE".install-*
 	rm -rf "$ROOT"/.install-*
 	systemctl daemon-reload 2>/dev/null || true
-	userdel monitor-agent 2>/dev/null || deluser monitor-agent 2>/dev/null || true
+	userdel monitor-agent 2>/dev/null || deluser monitor-agent 2>/dev/null || pw userdel monitor-agent 2>/dev/null || true
 	rmdir "$ROOT" 2>/dev/null || true
 	echo "monitor-agent uninstalled"
 	exit 0
@@ -152,10 +164,13 @@ fi
 	{ echo "--name applies only with --register; rename an existing node in the panel" >&2; exit 2; }
 
 if [ -z "$INTERVAL" ]; then
-	INTERVAL=$(cat "$UNIT_FILE" "$RC_FILE" 2>/dev/null | sed -n \
-		-e 's/^ExecStart=.* --interval \([0-9][0-9]*\).*/\1/p' \
-		-e 's/^command_args="--interval \([0-9][0-9]*\).*/\1/p' \
-		-e 's/.*procd_set_param command .* --interval \([0-9][0-9]*\).*/\1/p' | tail -n 1)
+	INTERVAL=$(sed -n 's/^MONITOR_INTERVAL=//p' "$ENV_FILE" 2>/dev/null | tail -n 1)
+	if [ -z "$INTERVAL" ]; then
+		INTERVAL=$(cat "$UNIT_FILE" "$RC_FILE" "$BSD_RC_FILE" 2>/dev/null | sed -n \
+			-e 's/^ExecStart=.* --interval \([0-9][0-9]*\).*/\1/p' \
+			-e 's/^command_args="--interval \([0-9][0-9]*\).*/\1/p' \
+			-e 's/.*--interval \([0-9][0-9]*\).*/\1/p' | tail -n 1)
+	fi
 	if [ -n "$INTERVAL" ]; then echo "keeping --interval $INTERVAL from the previous install"; else INTERVAL=1; fi
 fi
 case "$INTERVAL" in "" | *[!0-9]*) echo "interval must be an integer from 1 to 3600" >&2; exit 2 ;; esac
@@ -219,24 +234,39 @@ http://*)
 	;;
 esac
 
-if [ -d /run/systemd/system ]; then
-	INIT=systemd
-elif [ -e /run/openrc/softlevel ] && command -v rc-update >/dev/null 2>&1; then
-	INIT=openrc
-elif [ -f /etc/rc.common ] && [ -x /sbin/procd ]; then
-	INIT=procd
-else
-	echo "this installer needs systemd, OpenRC, or OpenWrt procd running as the init system" >&2
-	if command -v systemctl >/dev/null 2>&1 || command -v rc-update >/dev/null 2>&1; then
-		echo "one is installed but did not boot this machine, as in WSL or a container" >&2
+OS_KERNEL=$(uname -s)
+case "$OS_KERNEL" in
+Darwin)
+	INIT=launchd
+	;;
+FreeBSD)
+	INIT=freebsd_rc
+	;;
+Linux)
+	if [ -d /run/systemd/system ]; then
+		INIT=systemd
+	elif [ -e /run/openrc/softlevel ] && command -v rc-update >/dev/null 2>&1; then
+		INIT=openrc
+	elif [ -f /etc/rc.common ] && [ -x /sbin/procd ]; then
+		INIT=procd
+	else
+		echo "this installer needs systemd, OpenRC, or OpenWrt procd running as the init system" >&2
+		if command -v systemctl >/dev/null 2>&1 || command -v rc-update >/dev/null 2>&1; then
+			echo "one is installed but did not boot this machine, as in WSL or a container" >&2
+		fi
+		exit 1
 	fi
+	;;
+*)
+	echo "unsupported operating system: $OS_KERNEL" >&2
 	exit 1
-fi
+	;;
+esac
 
-# Alpine ships BusyBox adduser rather than useradd; OpenWrt firmware typically
-# ships neither and runs procd daemons directly unless a system user exists.
 add_user() {
-	if command -v useradd >/dev/null 2>&1; then
+	if [ "$OS_KERNEL" = "FreeBSD" ] && command -v pw >/dev/null 2>&1; then
+		pw useradd monitor-agent -d /nonexistent -s /usr/sbin/nologin -c "monitor agent"
+	elif command -v useradd >/dev/null 2>&1; then
 		useradd --system --no-create-home --shell /usr/sbin/nologin monitor-agent
 	elif command -v adduser >/dev/null 2>&1; then
 		adduser -S -D -H -s /sbin/nologin monitor-agent
@@ -246,9 +276,12 @@ add_user() {
 }
 
 HAVE_USER=""
-if id -u monitor-agent >/dev/null 2>&1 || add_user; then
+if [ "$INIT" = launchd ]; then
+	# macOS LaunchDaemons run under root/system context with 0600 plist permissions.
+	HAVE_USER=""
+elif id -u monitor-agent >/dev/null 2>&1 || add_user; then
 	HAVE_USER=1
-elif [ "$INIT" != procd ]; then
+elif [ "$INIT" != procd ] && [ "$INIT" != freebsd_rc ]; then
 	echo "cannot create the system user monitor-agent" >&2
 	exit 1
 fi
@@ -259,13 +292,27 @@ aarch64 | arm64) ARCH=aarch64 ;;
 *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;;
 esac
 
-URL="${SERVER%/}/agent/$ARCH"
+case "$OS_KERNEL" in
+Darwin)
+	URL="${SERVER%/}/agent/darwin-$ARCH"
+	GH_ASSET="monitor-agent-$ARCH-apple-darwin"
+	;;
+FreeBSD)
+	URL="${SERVER%/}/agent/freebsd-$ARCH"
+	GH_ASSET="monitor-agent-$ARCH-unknown-freebsd"
+	;;
+*)
+	URL="${SERVER%/}/agent/$ARCH"
+	GH_ASSET="monitor-agent-$ARCH-unknown-linux-musl"
+	;;
+esac
+GH_FALLBACK_URL="https://github.com/$REPO/releases/latest/download/$GH_ASSET"
 
 mkdir -p "$ROOT"
 chmod 0755 "$ROOT"
 find "$ROOT" -maxdepth 1 -name '.install-*' -mmin +1440 -exec rm -rf {} \; 2>/dev/null || true
-find /etc/systemd/system /etc/init.d -maxdepth 1 -name 'monitor-agent*.install-*' -mmin +1440 \
-	-exec rm -f {} \; 2>/dev/null || true
+find /etc/systemd/system /etc/init.d /Library/LaunchDaemons /usr/local/etc/rc.d \
+	-maxdepth 1 -name '*monitor*agent*.install-*' -mmin +1440 -exec rm -f {} \; 2>/dev/null || true
 STAGE="" SERVICE_NEW=""
 trap '[ -z "$SERVICE_NEW" ] || rm -f "$SERVICE_NEW"; [ -z "$STAGE" ] || rm -rf "$STAGE"; rmdir "$ROOT" 2>/dev/null || true' EXIT
 trap 'exit 1' HUP INT TERM
@@ -276,7 +323,7 @@ if [ -n "$BINARY" ]; then
 	echo "installing $BINARY instead of downloading"
 	cp "$BINARY" "$TMP"
 else
-	echo "downloading monitor-agent ($ARCH)"
+	echo "downloading monitor-agent ($OS_KERNEL/$ARCH)"
 	TRIES=0
 	while :; do
 		RC=0 WHY=""
@@ -292,10 +339,17 @@ else
 		echo "$WHY; retrying in 5 seconds"
 		sleep 5
 	done
+	# On Darwin/FreeBSD, fall back to official GitHub release if the hub does not cache non-Linux assets.
+	if [ "$OS_KERNEL" != "Linux" ] && [ "$CODE" = "404" ]; then
+		echo "hub does not host $OS_KERNEL binary; fetching $GH_ASSET from GitHub releases"
+		RC=0
+		OUT=$(curl -sSL --max-time 300 -w '%{http_code} %{size_download}' "$GH_FALLBACK_URL" -o "$TMP") || RC=$?
+		CODE=${OUT% *}
+	fi
 	if [ "$RC" != 0 ]; then
 		case "$RC:$CODE:${WHY:+cut}" in
 		*:cut | 16:200: | 18:200: | 28:200: | 56:200: | 92:200:)
-			echo "the link to the hub did not carry the download; upload monitor-agent-$ARCH-unknown-linux-musl from https://github.com/$REPO/releases/latest to this machine and rerun with --binary FILE" >&2 ;;
+			echo "the link did not carry the download; upload $GH_ASSET from https://github.com/$REPO/releases/latest to this machine and rerun with --binary FILE" >&2 ;;
 		esac
 		exit 1
 	fi
@@ -303,21 +357,35 @@ else
 		{ printf 'download failed (HTTP %s): %s\n' "$CODE" "$(head -n 1 "$TMP" | cut -c1-500)" >&2; exit 1; }
 fi
 
-[ "$(head -c 4 "$TMP")" = "$(printf '\177ELF')" ] ||
-	{ echo "${BINARY:-the download} is not a Linux executable: $(head -n 1 "$TMP" | tr -cd '[:print:]' | cut -c1-200)" >&2; exit 1; }
-
-if command -v od >/dev/null 2>&1; then
-	EMACH=$(od -An -tu2 -j18 -N2 "$TMP" | tr -d ' ')
-elif command -v hexdump >/dev/null 2>&1; then
-	EMACH=$(hexdump -v -s 18 -n 2 -e '1/2 "%u"' "$TMP" | tr -d ' ')
-else
-	EMACH=""
-fi
-if [ -n "$EMACH" ]; then
-	case "$ARCH:$EMACH" in
-	x86_64:62 | aarch64:183) ;;
-	*) echo "${BINARY:-the download} is not built for $ARCH; use monitor-agent-$ARCH-unknown-linux-musl" >&2; exit 1 ;;
+if [ "$OS_KERNEL" = "Darwin" ]; then
+	MAGIC_HEX=""
+	if command -v od >/dev/null 2>&1; then
+		MAGIC_HEX=$(od -An -tx1 -N4 "$TMP" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+	fi
+	case "$MAGIC_HEX" in
+	cffaedfe | feedfacf | cafebabe | bebafeca) ;;
+	*)
+		echo "${BINARY:-the download} is not a macOS Mach-O executable" >&2
+		exit 1
+		;;
 	esac
+else
+	[ "$(head -c 4 "$TMP")" = "$(printf '\177ELF')" ] ||
+		{ echo "${BINARY:-the download} is not an ELF executable: $(head -n 1 "$TMP" | tr -cd '[:print:]' | cut -c1-200)" >&2; exit 1; }
+
+	if command -v od >/dev/null 2>&1; then
+		EMACH=$(od -An -tu2 -j18 -N2 "$TMP" | tr -d ' ')
+	elif command -v hexdump >/dev/null 2>&1; then
+		EMACH=$(hexdump -v -s 18 -n 2 -e '1/2 "%u"' "$TMP" | tr -d ' ')
+	else
+		EMACH=""
+	fi
+	if [ -n "$EMACH" ]; then
+		case "$ARCH:$EMACH" in
+		x86_64:62 | aarch64:183) ;;
+		*) echo "${BINARY:-the download} is not built for $ARCH; use $GH_ASSET" >&2; exit 1 ;;
+		esac
+	fi
 fi
 
 if [ -f "$BIN" ] && [ ! -f "$BIN.old" ]; then
@@ -359,12 +427,115 @@ fi
 	cat >"$STAGE/agent.env" <<ENV
 MONITOR_SERVER=$SERVER
 MONITOR_TOKEN=$TOKEN
+MONITOR_INTERVAL=$INTERVAL
 ENV
 	[ -z "$IFACE" ] || printf 'MONITOR_IFACE=%s\n' "$IFACE" >>"$STAGE/agent.env"
 	[ -z "$ALLOW_PRIVATE_PING" ] || printf 'MONITOR_ALLOW_PRIVATE_PING=1\n' >>"$STAGE/agent.env"
 )
 
-if [ "$INIT" = openrc ]; then
+if [ "$INIT" = launchd ]; then
+	mkdir -p /Library/LaunchDaemons
+	SERVICE_FILE="$PLIST_FILE"
+	SERVICE_NEW=$(mktemp "$PLIST_FILE.install-XXXXXX")
+	XML_SERVER=$(xml_escape "$SERVER")
+	XML_TOKEN=$(xml_escape "$TOKEN")
+	XML_IFACE=$(xml_escape "$IFACE")
+	INSECURE_XML=""
+	[ -z "$INSECURE" ] || INSECURE_XML="		<string>--insecure</string>
+"
+	PRIV_ARG_XML=""
+	PRIV_ENV_XML=""
+	if [ -n "$ALLOW_PRIVATE_PING" ]; then
+		PRIV_ARG_XML="		<string>--allow-private-ping</string>
+"
+		PRIV_ENV_XML="		<key>MONITOR_ALLOW_PRIVATE_PING</key>
+		<string>1</string>
+"
+	fi
+	IFACE_ENV_XML=""
+	if [ -n "$IFACE" ]; then
+		IFACE_ENV_XML="		<key>MONITOR_IFACE</key>
+		<string>$XML_IFACE</string>
+"
+	fi
+	cat >"$SERVICE_NEW" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.leeprobe.agent</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>$BIN</string>
+		<string>--interval</string>
+		<string>$INTERVAL</string>
+${INSECURE_XML}${PRIV_ARG_XML}	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>MONITOR_SERVER</key>
+		<string>$XML_SERVER</string>
+		<key>MONITOR_TOKEN</key>
+		<string>$XML_TOKEN</string>
+${IFACE_ENV_XML}${PRIV_ENV_XML}	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>5</integer>
+	<key>StandardOutPath</key>
+	<string>$LOG_FILE</string>
+	<key>StandardErrorPath</key>
+	<string>$LOG_FILE</string>
+</dict>
+</plist>
+PLIST
+	chown root:wheel "$SERVICE_NEW" 2>/dev/null || true
+	chmod 0600 "$SERVICE_NEW"
+elif [ "$INIT" = freebsd_rc ]; then
+	mkdir -p /usr/local/etc/rc.d
+	SERVICE_FILE="$BSD_RC_FILE"
+	SERVICE_NEW=$(mktemp "$BSD_RC_FILE.install-XXXXXX")
+	BSD_USER_OPT=""
+	if [ -n "$HAVE_USER" ]; then
+		BSD_USER_OPT="-u monitor-agent "
+	fi
+	cat >"$SERVICE_NEW" <<BSDRC
+#!/bin/sh
+# PROVIDE: monitor_agent
+# REQUIRE: LOGIN NETWORKING
+# KEYWORD: shutdown
+
+. /etc/rc.subr
+
+name="monitor_agent"
+rcvar="monitor_agent_enable"
+pidfile="/var/run/\${name}.pid"
+procname="$BIN"
+command="/usr/sbin/daemon"
+command_args="-f -r -P \${pidfile} -o $LOG_FILE ${BSD_USER_OPT}$BIN --interval $INTERVAL${INSECURE:+ --insecure}${ALLOW_PRIVATE_PING:+ --allow-private-ping}"
+start_precmd="\${name}_prestart"
+
+monitor_agent_prestart() {
+	install -m 0600 ${HAVE_USER:+-o monitor-agent }/dev/null "$LOG_FILE" 2>/dev/null || true
+	if [ -f "$ENV_FILE" ]; then
+		while IFS='=' read -r k v || [ -n "\$k" ]; do
+			case "\$k" in
+			MONITOR_SERVER | MONITOR_TOKEN | MONITOR_IFACE | MONITOR_ALLOW_PRIVATE_PING)
+				v=\$(sed -n "s/^\$k=//p" "$ENV_FILE" | tail -n 1)
+				export "\$k=\$v"
+				;;
+			esac
+		done <"$ENV_FILE"
+	fi
+}
+
+load_rc_config \$name
+: \${monitor_agent_enable:="NO"}
+run_rc_command "\$1"
+BSDRC
+elif [ "$INIT" = openrc ]; then
 	SERVICE_FILE="$RC_FILE"
 	SERVICE_NEW=$(mktemp "$RC_FILE.install-XXXXXX")
 	cat >"$SERVICE_NEW" <<RC
@@ -478,7 +649,11 @@ fi
 
 trap '' HUP INT QUIT TERM TSTP PIPE
 set +e
-if [ "$INIT" = openrc ]; then
+if [ "$INIT" = launchd ]; then
+	launchctl bootout system "$PLIST_FILE" 2>/dev/null || launchctl unload "$PLIST_FILE" 2>/dev/null || true
+elif [ "$INIT" = freebsd_rc ]; then
+	[ ! -x "$BSD_RC_FILE" ] || service monitor_agent stop 2>/dev/null || "$BSD_RC_FILE" onestop 2>/dev/null || true
+elif [ "$INIT" = openrc ]; then
 	rc-service monitor-agent stop 2>/dev/null || true
 elif [ "$INIT" = procd ]; then
 	[ ! -x "$RC_FILE" ] || "$RC_FILE" stop 2>/dev/null || true
@@ -494,7 +669,11 @@ fi
 not_started() {
 	if [ -f "$BIN.old" ]; then
 		mv -f "$BIN.old" "$BIN"
-		if [ "$INIT" = openrc ]; then
+		if [ "$INIT" = launchd ]; then
+			launchctl bootstrap system "$PLIST_FILE" >/dev/null 2>&1 || launchctl load -w "$PLIST_FILE" >/dev/null 2>&1
+		elif [ "$INIT" = freebsd_rc ]; then
+			service monitor_agent restart >/dev/null 2>&1
+		elif [ "$INIT" = openrc ]; then
 			rc-service monitor-agent restart >/dev/null 2>&1
 		elif [ "$INIT" = procd ]; then
 			"$RC_FILE" restart >/dev/null 2>&1
@@ -515,6 +694,33 @@ if ! { { [ ! -f "$STAGE/old" ] || mv -f "$STAGE/old" "$BIN.old"; } &&
 	mv -f "$SERVICE_NEW" "$SERVICE_FILE"; }; then
 	echo "the new files could not be renamed into place" >&2
 	not_started "the message above"
+fi
+
+if [ "$INIT" = launchd ]; then
+	touch "$LOG_FILE"
+	chmod 0600 "$LOG_FILE"
+	launchctl bootstrap system "$PLIST_FILE" 2>/dev/null || launchctl load -w "$PLIST_FILE"
+	launchctl kickstart -k system/com.leeprobe.agent 2>/dev/null || true
+	sleep 3
+	pgrep -f "$BIN" >/dev/null 2>&1 || not_started "$LOG_FILE"
+	rm -f "$BIN.old"
+	echo "monitor-agent installed; follow it with: tail -f $LOG_FILE"
+	exit 0
+fi
+
+if [ "$INIT" = freebsd_rc ]; then
+	chmod 0755 "$BSD_RC_FILE"
+	if command -v sysrc >/dev/null 2>&1; then
+		sysrc monitor_agent_enable="YES" >/dev/null
+	elif ! grep -q '^monitor_agent_enable=' /etc/rc.conf 2>/dev/null; then
+		printf 'monitor_agent_enable="YES"\n' >>/etc/rc.conf
+	fi
+	service monitor_agent restart
+	sleep 3
+	pgrep -f "$BIN" >/dev/null 2>&1 || not_started "$LOG_FILE"
+	rm -f "$BIN.old"
+	echo "monitor-agent installed; follow it with: tail -f $LOG_FILE"
+	exit 0
 fi
 
 if [ "$INIT" = openrc ]; then

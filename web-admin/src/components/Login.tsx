@@ -1,14 +1,15 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
+import { Fingerprint, KeyRound, ShieldCheck } from "lucide-react"
 
+import type { Me } from "@/App"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Separator } from "@/components/ui/separator"
-import { api } from "@/lib/api"
+import { api, ApiError } from "@/lib/api"
+import { loginWithPasskey } from "@/lib/webauthn"
 
-/** lucide removed brand marks in v1, and the GitHub logo is what makes this
- *  button recognisable at a glance. */
 function GithubMark() {
   return (
     <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden className="size-4">
@@ -17,14 +18,6 @@ function GithubMark() {
   )
 }
 
-// The hub redirects a failed GitHub sign-in back here with the reason in a
-// short-lived cookie, so it is readable in context rather than as a bare 401
-// page. A cookie rather than the query string: any link could carry a query
-// string, but a site on another domain cannot set a cookie for this one.
-// Read and deleted as the panel loads, whether or not the sign-in page then
-// shows: a reason left in the browser would surface on a later, unrelated
-// sign-in page, or expire while a failed /api/me is being retried. The Path
-// below must match the one the hub sets (`failure_cookie` in auth.rs).
 const FAILURE_COOKIE = "monitor_login_error"
 let pendingError = callbackError()
 
@@ -40,24 +33,60 @@ function callbackError(): string {
   }
 }
 
-export function Login({ github, onDone }: { github: boolean; onDone: () => void }) {
+export function Login({ me, onDone }: { me: Me; onDone: () => void }) {
+  const githubEnabled = !!(me.github_enabled ?? me.github)
+  const oidcEnabled = !!me.oidc_enabled
+  const passkeyEnabled = !!me.passkey_enabled
+  const hasQuickAuth = passkeyEnabled || oidcEnabled || githubEnabled
+
   const [password, setPassword] = useState("")
+  const [totpStep, setTotpStep] = useState(!!me.totp_enabled)
+  const [totpCode, setTotpCode] = useState("")
+  const [totpPrompt, setTotpPrompt] = useState("")
   const [error, setError] = useState(pendingError)
-  // Shown by this sign-in page only, not by one mounted after signing out.
+  const [busy, setBusy] = useState(false)
+  const [passkeyBusy, setPasskeyBusy] = useState(false)
+  const totpInputRef = useRef<HTMLInputElement>(null)
+
   useEffect(() => {
     pendingError = ""
   }, [])
-  const [busy, setBusy] = useState(false)
+
+  async function handlePasskey() {
+    setPasskeyBusy(true)
+    setError("")
+    try {
+      await loginWithPasskey()
+      onDone()
+    } catch (err) {
+      setError((err as Error).message)
+    } finally {
+      setPasskeyBusy(false)
+    }
+  }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
     setBusy(true)
     setError("")
     try {
-      await api("/auth/login", { method: "POST", body: JSON.stringify({ password }) })
+      const code = totpCode.trim()
+      await api("/auth/login", {
+        method: "POST",
+        body: JSON.stringify({
+          password,
+          ...(code ? { totp_code: code } : {}),
+        }),
+      })
       onDone()
     } catch (err) {
-      setError((err as Error).message)
+      if (err instanceof ApiError && (err.status === 428 || err.data?.totp_required === true)) {
+        setTotpStep(true)
+        setTotpPrompt(err.message || "密码验证通过，请输入 6 位动态口令或一次性恢复码")
+        setTimeout(() => totpInputRef.current?.focus(), 20)
+      } else {
+        setError((err as Error).message)
+      }
     } finally {
       setBusy(false)
     }
@@ -66,19 +95,49 @@ export function Login({ github, onDone }: { github: boolean; onDone: () => void 
   return (
     <div className="grid min-h-svh place-items-center p-6">
       <Card className="w-full max-w-sm gap-5 p-6">
-        <h1 className="text-lg font-semibold">登录后台</h1>
+        <div className="space-y-1">
+          <h1 className="text-lg font-semibold">登录后台</h1>
+          {me.site_name && <p className="text-xs text-muted-foreground">{me.site_name}</p>}
+        </div>
 
         {error && (
-          <p className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p>
+          <p role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
+            {error}
+          </p>
         )}
 
-        {github && (
+        {hasQuickAuth && (
           <>
-            <Button asChild variant="outline" className="w-full">
-              <a href="/api/auth/github">
-                <GithubMark /> 使用 GitHub 登录
-              </a>
-            </Button>
+            <div className="space-y-2.5">
+              {passkeyEnabled && (
+                <Button
+                  type="button"
+                  className="w-full"
+                  disabled={passkeyBusy || busy}
+                  onClick={handlePasskey}
+                >
+                  <Fingerprint className="size-4" />
+                  {passkeyBusy ? "正在验证 Passkey…" : "🔑 使用 Passkey 面容 / 指纹登录"}
+                </Button>
+              )}
+
+              {oidcEnabled && (
+                <Button asChild variant={passkeyEnabled ? "outline" : "default"} className="w-full">
+                  <a href="/api/auth/oidc">
+                    <ShieldCheck className="size-4" /> 使用 {me.oidc_name?.trim() || "SSO"} 单点登录
+                  </a>
+                </Button>
+              )}
+
+              {githubEnabled && (
+                <Button asChild variant="outline" className="w-full">
+                  <a href="/api/auth/github">
+                    <GithubMark /> 使用 GitHub 登录
+                  </a>
+                </Button>
+              )}
+            </div>
+
             <div className="relative">
               <Separator />
               <span className="absolute inset-0 -top-2 mx-auto w-fit bg-card px-2 text-xs text-muted-foreground">
@@ -90,18 +149,48 @@ export function Login({ github, onDone }: { github: boolean; onDone: () => void 
 
         <form onSubmit={submit} className="space-y-3">
           <div className="space-y-1.5">
-            <Label htmlFor="password" className="text-xs">应急密码</Label>
+            <Label htmlFor="password" className="text-xs">
+              应急密码
+            </Label>
             <Input
               id="password"
               type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               autoComplete="current-password"
-              autoFocus={!github}
+              autoFocus={!hasQuickAuth}
             />
           </div>
-          <Button type="submit" className="w-full" disabled={busy || !password}>
-            登录
+
+          {(totpStep || me.totp_enabled) && (
+            <div className="space-y-1.5 animate-in fade-in slide-in-from-top-1 duration-150">
+              <Label htmlFor="totp-code" className="flex items-center gap-1 text-xs">
+                <KeyRound className="size-3 text-muted-foreground" /> 两步验证口令 / 恢复码
+              </Label>
+              <Input
+                ref={totpInputRef}
+                id="totp-code"
+                type="text"
+                inputMode="text"
+                autoComplete="one-time-code"
+                spellCheck={false}
+                maxLength={16}
+                placeholder="6 位数字动态码 或 XXXX-XXXX 恢复码"
+                className="tnum tracking-wider"
+                value={totpCode}
+                onChange={(e) => setTotpCode(e.target.value)}
+              />
+              {totpPrompt && <p className="text-xs text-muted-foreground">{totpPrompt}</p>}
+            </div>
+          )}
+
+          <Button
+            type="submit"
+            variant={passkeyEnabled ? "secondary" : "default"}
+            className="w-full"
+            disabled={busy || passkeyBusy || !password || (totpStep && !totpCode.trim())}
+          >
+            {busy ? "验证中…" : totpStep || me.totp_enabled ? "验证并登录" : "登录"}
           </Button>
         </form>
       </Card>

@@ -7,6 +7,33 @@ export type DiskMount = {
   used: number
 }
 
+export type ContainerInfo = {
+  name: string
+  image?: string
+  state: string
+  status?: string
+  cpu: number
+  mem: number
+}
+
+export type GpuInfo = {
+  name: string
+  util: number
+  mem_used: number
+  mem_total: number
+  temp: number
+  power_w?: number
+}
+
+export type SmartInfo = {
+  device: string
+  model: string
+  health: "ok" | "warn" | "crit" | string
+  temp?: number
+  wear_pct?: number
+  power_hours?: number
+}
+
 export type Metrics = {
   uptime: number
   cpu: number
@@ -33,6 +60,11 @@ export type Metrics = {
   udp: number
   procs: number
   temp?: number
+  containers_running?: number
+  containers_total?: number
+  containers?: ContainerInfo[]
+  gpus?: GpuInfo[]
+  smart?: SmartInfo[]
 }
 
 export type Node = {
@@ -45,6 +77,7 @@ export type Node = {
   group?: string
   public_remark?: string
   remark?: string
+  mute_until?: number
   sla_30d?: number | null
   uptime_bars?: number[] | null
   last_seen: number
@@ -119,15 +152,17 @@ export type HistoryResponse = {
 export type MatrixTask = {
   id: number
   name: string
-  kind: "tcp" | "http"
+  kind: "tcp" | "http" | "icmp"
   cert_days: number | null
   last_status: number | null
+  last_jitter?: number | null
 }
 
 export type MatrixCell = {
   latest: number | null
   avg: number | null
   loss: number
+  jitter?: number | null
 }
 
 export type LatencyMatrixResponse = {
@@ -145,6 +180,10 @@ export type MeResponse = {
   site_name: string
   public_page: boolean
   history_days?: number
+  totp_enabled?: boolean
+  passkey_enabled?: boolean
+  oidc_enabled?: boolean
+  oidc_name?: string
 }
 
 export function groupsOf(nodes: Pick<Node, "group">[]): string[] {

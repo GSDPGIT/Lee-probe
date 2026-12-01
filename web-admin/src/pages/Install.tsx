@@ -7,11 +7,21 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 
-import { Command, ConfirmDialog, copy, Field, OptionRow } from "@/components/common"
+import { Command, ConfirmDialog, copy, Field, OptionRow, Segments } from "@/components/common"
 import { nameText } from "@/components/pickers"
 import { api, badIfaceName, currentIface, type IfaceChoice, ifaceChoice, ifaceSpec, type Node } from "@/lib/api"
-import { installCommand, registerCommand } from "@/lib/commands"
+import { type CommandPlatform, installCommand, registerCommand } from "@/lib/commands"
 import type { Settings } from "@/lib/settings"
+
+const PLATFORM_TABS: { key: CommandPlatform; label: string }[] = [
+  { key: "unix", label: "Linux / macOS / BSD" },
+  { key: "windows", label: "Windows (PowerShell)" },
+]
+
+const PLATFORM_HINT: Record<CommandPlatform, string> = {
+  unix: "自动适配 Linux (systemd / Alpine OpenRC / OpenWrt procd)、macOS (launchd) 与 FreeBSD (rc.d)，以 root 执行",
+  windows: "在管理员权限的 PowerShell 中执行，自动下载安装并注册 Windows 系统服务",
+}
 
 // The window lives on the hub; this reads it back and counts down, which is also
 // what makes an expired one disappear from the panel without interaction. The hub
@@ -109,9 +119,10 @@ export function RegisterDialog({ site, reg, onClose }: {
   reg: ReturnType<typeof useRegisterWindow>
   onClose: () => void
 }) {
+  const [platform, setPlatform] = useState<CommandPlatform>("unix")
   const iface = useIfaceOption(undefined)
   const interval = useIntervalOption()
-  const command = reg.left > 0 && iface.valid ? registerCommand(site, reg.key, interval.flag, iface.flag) : ""
+  const command = reg.left > 0 && iface.valid ? registerCommand(site, reg.key, interval.flag, iface.flag, platform) : ""
   const clock = `${Math.floor(reg.left / 60)}:${String(reg.left % 60).padStart(2, "0")}`
 
   return (
@@ -132,8 +143,12 @@ export function RegisterDialog({ site, reg, onClose }: {
             <IfaceOption option={iface} batch />
           </section>
           {reg.left > 0 ? (
-            <section className="space-y-2 border-t pt-5">
-              <h3 className="text-sm font-medium">安装命令</h3>
+            <section className="space-y-2.5 border-t pt-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-medium">安装命令</h3>
+                <Segments label="目标平台" options={PLATFORM_TABS} value={platform} onPick={setPlatform} />
+              </div>
+              <p className="text-xs text-muted-foreground">{PLATFORM_HINT[platform]}</p>
               <Command className={`max-h-40 min-h-24 ${command ? "" : "text-muted-foreground"}`}>
                 {command || "网卡名有误，改正后显示命令"}
               </Command>
@@ -273,6 +288,9 @@ export function InstallDialog({ node, site, onClose, onRotated }: {
   onClose: () => void
   onRotated: () => void
 }) {
+  const [platform, setPlatform] = useState<CommandPlatform>(() =>
+    /windows/i.test(node.os) ? "windows" : "unix",
+  )
   const [token, setToken] = useState("")
   const [unread, setUnread] = useState("")
   const [rotating, setRotating] = useState(false)
@@ -291,7 +309,7 @@ export function InstallDialog({ node, site, onClose, onRotated }: {
     return () => { live = false }
   }, [node.id])
 
-  const command = token && iface.valid ? installCommand(site, token, interval.flag, iface.flag) : ""
+  const command = token && iface.valid ? installCommand(site, token, interval.flag, iface.flag, platform) : ""
   const placeholder = token ? "网卡名有误，改正后显示命令" : unread ? `读取凭证失败：${unread}` : "正在读取凭证…"
 
   async function rotate() {
@@ -328,8 +346,12 @@ export function InstallDialog({ node, site, onClose, onRotated }: {
             <IntervalOption option={interval} />
             <IfaceOption option={iface} />
           </section>
-          <section className="space-y-2 border-t pt-5">
-            <h3 className="text-sm font-medium">安装命令</h3>
+          <section className="space-y-2.5 border-t pt-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-medium">安装命令</h3>
+              <Segments label="目标平台" options={PLATFORM_TABS} value={platform} onPick={setPlatform} />
+            </div>
+            <p className="text-xs text-muted-foreground">{PLATFORM_HINT[platform]}</p>
             <Command className={`max-h-40 min-h-24 ${command ? "" : "text-muted-foreground"}`}>
               {command || placeholder}
             </Command>

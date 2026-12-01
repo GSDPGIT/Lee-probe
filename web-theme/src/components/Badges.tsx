@@ -7,6 +7,8 @@ import {
   deployed,
   expiresIn,
   FOREVER,
+  isInMaintenance,
+  muteRemainingText,
   remainingValue,
   shortMoney,
   sinceSeen,
@@ -39,9 +41,22 @@ export function CountryFlag({ code, className }: { code?: string; className?: st
 }
 
 export function StatusBadge({ node, compact = false }: { node: Node; compact?: boolean }) {
+  const inMaint = isInMaintenance(node)
   const isUp = node.online
   const isDep = deployed(node)
   const downSec = sinceSeen(node)
+
+  if (inMaint) {
+    return (
+      <span
+        title={muteRemainingText(node.mute_until)}
+        className="tnum inline-flex shrink-0 items-center gap-1 rounded-full bg-maint/14 px-2 py-0.5 text-[11px] font-medium text-maint ring-1 ring-inset ring-maint/30"
+      >
+        <span className="text-[10px] leading-none">🛠️</span>
+        <span>维护中</span>
+      </span>
+    )
+  }
 
   const text = isUp
     ? compact
@@ -93,6 +108,52 @@ export function TempBadge({ temp }: { temp?: number }) {
     >
       {Math.round(temp)}°C
     </span>
+  )
+}
+
+/** Compact purple GPU & cyan Docker container micro-badges for cards and list rows. */
+export function WorkloadBadges({ node, compact = false }: { node: Node; compact?: boolean }) {
+  const m = node.online ? node.metrics : null
+  if (!m) return null
+  const gpus = m.gpus
+  const hasGpu = !!(gpus && gpus.length > 0)
+  const cTotal = m.containers_total ?? m.containers?.length ?? 0
+  const cRun = m.containers_running ?? m.containers?.filter((c) => c.state === "running").length ?? 0
+  const hasContainers = cTotal > 0 || m.containers_running !== undefined
+
+  if (!hasGpu && !hasContainers) return null
+
+  const maxGpuUtil = hasGpu ? Math.round(Math.max(...gpus!.map((g) => g.util))) : 0
+  const gpuTitle = hasGpu
+    ? gpus!.map((g) => `${g.name}: ${g.util.toFixed(1)}% · ${Math.round(g.temp)}°C`).join("\n")
+    : undefined
+
+  return (
+    <>
+      {hasGpu && (
+        <span
+          title={gpuTitle}
+          className="tnum inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium bg-[oklch(0.62_0.20_300/0.13)] text-[oklch(0.48_0.19_300)] ring-1 ring-inset ring-[oklch(0.62_0.20_300/0.28)] dark:text-[oklch(0.78_0.16_300)]"
+        >
+          <span>{gpus!.length > 1 && !compact ? `${gpus!.length}×GPU` : "GPU"}</span>
+          <span>{maxGpuUtil}%</span>
+        </span>
+      )}
+      {hasContainers && (
+        <span
+          title={`容器运行中 ${cRun} / 总计 ${cTotal || cRun}`}
+          className={cn(
+            "tnum inline-flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium ring-1 ring-inset",
+            cTotal > 0 && cRun < cTotal
+              ? "bg-warn/14 text-warn ring-warn/30"
+              : "bg-[oklch(0.68_0.14_205/0.13)] text-[oklch(0.46_0.13_210)] ring-[oklch(0.68_0.14_205/0.28)] dark:text-[oklch(0.78_0.13_205)]",
+          )}
+        >
+          <span className="text-[9px] leading-none">🐳</span>
+          <span>{cTotal > 0 ? `${cRun}/${cTotal}` : cRun}</span>
+        </span>
+      )}
+    </>
   )
 }
 

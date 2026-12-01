@@ -1,9 +1,11 @@
 /// <reference types="node" />
 import assert from "node:assert/strict"
-import { badIfaceName, batchNodes, behind, byName, changes, configFields, configForm, configOverrides, configSections, configValues, currentIface, fits, GIB, gbOf, groupsOf, ifaceChoice, ifaceSpec, inGroup, keepOrder, loopbackOrigin, outdatedAgents, provisioningSite, provisionRefusal, shortAddress, staticNodeKey, trafficCorrection, upload, CHUNK } from "./api.ts"
+import { api, ApiError, badIfaceName, batchNodes, behind, byName, changes, configFields, configForm, configOverrides, configSections, configValues, currentIface, fits, GIB, gbOf, groupsOf, ifaceChoice, ifaceSpec, inGroup, keepOrder, loopbackOrigin, outdatedAgents, provisioningSite, provisionRefusal, shortAddress, staticNodeKey, trafficCorrection, upload, CHUNK } from "./api.ts"
 import { addMonths, bytes, clockSeconds, clockTime, cycleLabel, estimateMonthlySpend, hubZoneName, rate, utcOffset, zoneOffset } from "./format.ts"
 import { installCommand, registerCommand, uninstallCommand, upgradeCommand } from "./commands.ts"
+import { encodeQr, qrSvgPath } from "./qr.ts"
 import { NOTIFY_BASE_RULES, NOTIFY_RESOURCE_RULES, normalizeNotifyPatch } from "./settings.ts"
+import { fromBase64Url, toBase64Url } from "./webauthn.ts"
 
 // The same results as the hub's roll-over, which uses chrono's checked_add_months.
 assert.equal(addMonths("2026-11-20", 1), "2026-12-20")
@@ -365,4 +367,95 @@ assert.equal(upgradeCommand("https://probe.example.com"), "curl -fsSL https://pr
 assert.equal(uninstallCommand("https://probe.example.com"), "curl -fsSL https://probe.example.com/install.sh | sh -s -- --uninstall")
 assert.equal(installCommand("http://127.0.0.1:9911", "tok123", undefined, undefined), "")
 
-console.log("batch API, stream keys, spend estimation, alert thresholds and theme contract checks passed")
+// v3.0: Windows PowerShell install / register / upgrade / uninstall commands.
+assert.equal(
+  installCommand("https://probe.example.com", "tok123", 5, "Ethernet", "windows"),
+  "powershell -ExecutionPolicy Bypass -Command \"& ([scriptblock]::Create((irm 'https://probe.example.com/install.ps1'))) --server 'https://probe.example.com' --token 'tok123' --interval 5 --iface 'Ethernet'\"",
+)
+assert.equal(
+  registerCommand("https://probe.example.com", "reg789", undefined, undefined, "windows"),
+  "powershell -ExecutionPolicy Bypass -Command \"& ([scriptblock]::Create((irm 'https://probe.example.com/install.ps1'))) --server 'https://probe.example.com' --register 'reg789'\"",
+)
+assert.ok(upgradeCommand("https://probe.example.com", "windows").includes("install.ps1')"))
+assert.ok(uninstallCommand("https://probe.example.com", "windows").includes("--uninstall"))
+
+// v3.0: Batch maintenance mute window & staticNodeKey mute tracking.
+{
+  const sent: unknown[] = []
+  globalThis.fetch = async (_: RequestInfo | URL, init?: RequestInit) => {
+    sent.push(JSON.parse(String(init?.body)))
+    return new Response("{}", { headers: { "content-type": "application/json" } })
+  }
+  await batchNodes({ ids: [1, 5], action: "set_mute", mute_until: 1800000000 })
+  assert.deepEqual(sent, [{ ids: [1, 5], action: "set_mute", mute_until: 1800000000 }])
+
+  const nodeBase = {
+    id: 1,
+    name: "SG-01",
+    public: true,
+    online: true,
+    agent_version: "3.0.0",
+    group: "亚太",
+    country: "SG",
+    ip: "198.51.100.2",
+    ipv4: "198.51.100.2",
+    ipv6: "",
+    ipv4_pin: "",
+    ipv6_pin: "",
+    notify: true,
+    mute_until: 0,
+  }
+  assert.notEqual(staticNodeKey(nodeBase), staticNodeKey({ ...nodeBase, mute_until: 1800000000 }))
+}
+
+// v3.0: HTTP 428 JSON TOTP challenge parsing in ApiError.
+{
+  globalThis.fetch = async () =>
+    new Response(JSON.stringify({ totp_required: true, error: "请输入两步验证动态口令" }), {
+      status: 428,
+      headers: { "content-type": "application/json" },
+    })
+  await assert.rejects(
+    () => api("/auth/login", { method: "POST", body: JSON.stringify({ password: "secret" }) }),
+    (err: unknown) => {
+      assert.ok(err instanceof ApiError)
+      assert.equal(err.status, 428)
+      assert.equal(err.message, "请输入两步验证动态口令")
+      assert.equal(err.data?.totp_required, true)
+      return true
+    },
+  )
+}
+
+// v3.0: WebAuthn Base64URL codec round-trips across padding boundaries and 0xfb..0xff bytes.
+for (const sample of [
+  new Uint8Array([251, 255, 254, 62, 63, 0, 1]),
+  new Uint8Array([1, 2]),
+  new Uint8Array([9, 8, 7]),
+  new Uint8Array(32).map((_, i) => (i * 37) & 0xff),
+]) {
+  const encoded = toBase64Url(sample)
+  assert.ok(!/[+/=]/.test(encoded), `must be strict base64url: ${encoded}`)
+  assert.deepEqual(fromBase64Url(encoded), sample)
+}
+
+// v3.0: Dependency-free ISO 18004 QR Code matrix & finder pattern verification.
+{
+  const m1 = encodeQr("HELLO")
+  assert.equal(m1.length, 21)
+  // Top-left, top-right, bottom-left 7x7 finder corners and centers must be dark.
+  for (const [r0, c0] of [[0, 0], [0, 14], [14, 0]] as const) {
+    assert.equal(m1[r0][c0], true)
+    assert.equal(m1[r0 + 6][c0 + 6], true)
+    assert.equal(m1[r0 + 3][c0 + 3], true)
+    assert.equal(m1[r0 + 1][c0 + 1], false)
+  }
+  const otpUri = "otpauth://totp/Lee-probe:admin?secret=JBSWY3DPEHPK3PXP&issuer=Lee-probe&digits=6&period=30"
+  const mOtp = encodeQr(otpUri)
+  assert.ok(mOtp.length >= 33 && (mOtp.length - 17) % 4 === 0)
+  const svg = qrSvgPath(mOtp, 2)
+  assert.equal(svg.size, mOtp.length + 4)
+  assert.ok(svg.d.startsWith("M"))
+}
+
+console.log("batch API, stream keys, spend estimation, alert thresholds, WebAuthn, QR & v3.0 contract checks passed")

@@ -1,9 +1,24 @@
 import { useCallback, useEffect, useId, useMemo, useState } from "react"
-import { Activity, Cpu, HardDrive, Lock, MemoryStick, Network, RefreshCw, Thermometer, XIcon } from "lucide-react"
+import {
+  Activity,
+  Box,
+  Copy,
+  Cpu,
+  Disc,
+  Gauge,
+  HardDrive,
+  Lock,
+  MemoryStick,
+  Network,
+  RefreshCw,
+  Share2,
+  Thermometer,
+  XIcon,
+} from "lucide-react"
 import { Dialog as DialogPrimitive } from "radix-ui"
 import { toast } from "sonner"
 
-import { Field, Segments } from "@/components/common"
+import { copy, Field, Segments } from "@/components/common"
 import { CountryBadge } from "@/components/Flag"
 import { nameText } from "@/components/pickers"
 import { Badge } from "@/components/ui/badge"
@@ -14,12 +29,15 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import {
   api,
   batchNodes,
+  type ContainerInfo,
   type DiskMount,
+  type GpuInfo,
   type LatencyMatrixResponse,
   type MetricPoint,
   type Node,
   type NodeMetricsResponse,
   type PingSeries,
+  type SmartInfo,
 } from "@/lib/api"
 import { bytes, rate, uptime } from "@/lib/format"
 import { GroupInput } from "@/pages/NodeDialogs"
@@ -64,9 +82,6 @@ type SeriesSpec = {
   values: (number | null)[]
 }
 
-/**
- * Lightweight, dependency-free SVG trend chart with gap breaking and pointer crosshair.
- */
 function SvgTrendChart({
   title,
   subtitle,
@@ -351,6 +366,219 @@ function DiskList({ disks, totalUsed, totalSize }: { disks?: DiskMount[]; totalU
   )
 }
 
+function GpuSection({ gpus }: { gpus?: GpuInfo[] }) {
+  if (!gpus?.length) return null
+  return (
+    <section className="space-y-2.5">
+      <h3 className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+        <Gauge className="size-3.5" /> GPU 算力与显存状态 ({gpus.length})
+      </h3>
+      <div className="grid gap-2.5 sm:grid-cols-2">
+        {gpus.map((g, i) => {
+          const vramPct = g.mem_total > 0 ? Math.min(100, (g.mem_used / g.mem_total) * 100) : 0
+          return (
+            <div key={`${g.name}-${i}`} className="space-y-2 rounded-lg border bg-muted/20 p-3 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="truncate font-medium" title={g.name}>
+                  {g.name}
+                </span>
+                <div className="tnum flex shrink-0 items-center gap-2 text-[11px] text-muted-foreground">
+                  {g.temp !== undefined && g.temp > 0 && (
+                    <span className={pctTone(g.temp, 78, 88)}>{g.temp.toFixed(0)}°C</span>
+                  )}
+                  {g.power_w !== undefined && g.power_w > 0 && <span>{g.power_w.toFixed(0)}W</span>}
+                </div>
+              </div>
+              <div className="space-y-1">
+                <div className="tnum flex justify-between text-[11px]">
+                  <span className="text-muted-foreground">核心利用率</span>
+                  <span className={`font-medium ${pctTone(g.util, 85, 95)}`}>{g.util.toFixed(1)}%</span>
+                </div>
+                <div className="h-1.5 overflow-hidden rounded-full bg-muted">
+                  <div className={`h-full rounded-full transition-all ${barTone(g.util, 85, 95)}`} style={{ width: `${Math.min(100, g.util)}%` }} />
+                </div>
+              </div>
+              {g.mem_total > 0 && (
+                <div className="space-y-1">
+                  <div className="tnum flex justify-between text-[11px]">
+                    <span className="text-muted-foreground">显存 {bytes(g.mem_used)} / {bytes(g.mem_total)}</span>
+                    <span className={`font-medium ${pctTone(vramPct, 85, 95)}`}>{vramPct.toFixed(1)}%</span>
+                  </div>
+                  <div className="h-1.5 overflow-hidden rounded-full bg-muted">
+                    <div className={`h-full rounded-full transition-all ${barTone(vramPct, 85, 95)}`} style={{ width: `${vramPct}%` }} />
+                  </div>
+                </div>
+              )}
+            </div>
+          )
+        })}
+      </div>
+    </section>
+  )
+}
+
+function SmartSection({ smart }: { smart?: SmartInfo[] }) {
+  if (!smart?.length) return null
+  return (
+    <section className="space-y-2.5">
+      <h3 className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+        <Disc className="size-3.5" /> 硬盘 S.M.A.R.T. 健康与磨损寿命 ({smart.length})
+      </h3>
+      <div className="grid gap-2 sm:grid-cols-2">
+        {smart.map((s) => {
+          const healthTone =
+            s.health === "crit"
+              ? "border-over/40 bg-over/10 text-over"
+              : s.health === "warn"
+                ? "border-near/40 bg-near/10 text-near"
+                : "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+          const healthLabel = s.health === "crit" ? "危险" : s.health === "warn" ? "预警" : "健康"
+          const lifeLeft = s.wear_pct !== undefined ? Math.max(0, 100 - s.wear_pct) : null
+          return (
+            <div key={s.device} className="space-y-1.5 rounded-lg border bg-muted/20 px-3 py-2.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <code className="font-mono font-medium">{s.device}</code>
+                  {s.model && <span className="ml-1.5 truncate text-muted-foreground">{s.model}</span>}
+                </div>
+                <Badge variant="outline" className={`shrink-0 px-1.5 py-0 text-[10px] font-normal ${healthTone}`}>
+                  {healthLabel}
+                </Badge>
+              </div>
+              <div className="tnum flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground">
+                {s.temp !== undefined && s.temp > 0 && (
+                  <span className={pctTone(s.temp, 55, 65)}>温度 {s.temp.toFixed(0)}°C</span>
+                )}
+                {s.wear_pct !== undefined && (
+                  <span className={pctTone(s.wear_pct, 80, 92)}>已磨损 {s.wear_pct}%（寿命 {lifeLeft}%）</span>
+                )}
+                {s.power_hours !== undefined && <span>通电 {s.power_hours.toLocaleString()} h</span>}
+              </div>
+              {lifeLeft !== null && (
+                <div className="h-1.5 overflow-hidden rounded-full bg-muted">
+                  <div
+                    className={`h-full rounded-full ${s.wear_pct! >= 90 ? "bg-over" : s.wear_pct! >= 75 ? "bg-near" : "bg-emerald-500"}`}
+                    style={{ width: `${lifeLeft}%` }}
+                  />
+                </div>
+              )}
+            </div>
+          )
+        })}
+      </div>
+    </section>
+  )
+}
+
+function ContainersSection({
+  containers,
+  running,
+  total,
+}: {
+  containers?: ContainerInfo[]
+  running?: number
+  total?: number
+}) {
+  const list = containers ?? []
+  const totalCount = total ?? list.length
+  const runningCount = running ?? list.filter((c) => c.state === "running").length
+  if (!list.length && !totalCount) return null
+
+  return (
+    <section className="space-y-2.5">
+      <div className="flex items-center justify-between">
+        <h3 className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+          <Box className="size-3.5" /> Docker / Podman 容器
+        </h3>
+        <span className="tnum text-xs text-muted-foreground">
+          运行中 <span className="font-medium text-foreground">{runningCount}</span> / {totalCount}
+        </span>
+      </div>
+      {list.length > 0 && (
+        <div className="max-h-56 divide-y overflow-y-auto rounded-lg border bg-muted/20 px-3 [scrollbar-gutter:stable]">
+          {list.map((c) => {
+            const isRunning = c.state === "running"
+            const stateTone = isRunning
+              ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+              : c.state === "paused"
+                ? "border-near/40 bg-near/10 text-near"
+                : "border-over/40 bg-over/10 text-over"
+            return (
+              <div key={c.name} className="flex items-center justify-between gap-2 py-2 text-xs">
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex items-center gap-1.5">
+                    <Badge variant="outline" className={`px-1.5 py-0 text-[10px] font-normal ${stateTone}`}>
+                      {c.state}
+                    </Badge>
+                    <code className="truncate font-mono font-medium">{c.name}</code>
+                  </div>
+                  {(c.image || c.status) && (
+                    <div className="truncate text-[11px] text-muted-foreground">
+                      {[c.image, c.status].filter(Boolean).join(" · ")}
+                    </div>
+                  )}
+                </div>
+                <div className="tnum shrink-0 text-right text-[11px] text-muted-foreground">
+                  {c.cpu !== undefined && <div>CPU {c.cpu.toFixed(1)}%</div>}
+                  {c.mem !== undefined && c.mem > 0 && <div>{bytes(c.mem)}</div>}
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </section>
+  )
+}
+
+function NodeBadgeSection({ node, site }: { node: Node; site: string }) {
+  const [badgeTheme, setBadgeTheme] = useState<"dark" | "light">("dark")
+  const origin = site.replace(/\/$/, "")
+  const svgUrl = `${origin}/api/badge/node/${node.id}.svg?theme=${badgeTheme}`
+  const mdCode = `![${node.name}](${svgUrl})`
+
+  return (
+    <section className="space-y-2.5 rounded-xl border bg-muted/20 p-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="flex items-center gap-1.5 text-xs font-medium">
+          <Share2 className="size-3.5 text-muted-foreground" /> 单节点公开状态 SVG 徽章
+        </span>
+        {node.public && (
+          <Segments
+            label="徽章配色"
+            value={badgeTheme}
+            onPick={setBadgeTheme}
+            options={[
+              { key: "dark", label: "暗色" },
+              { key: "light", label: "亮色" },
+            ]}
+          />
+        )}
+      </div>
+
+      {node.public ? (
+        <div className="space-y-2.5">
+          <div className="overflow-x-auto rounded-lg border bg-background/60 p-2.5">
+            <img src={`/api/badge/node/${node.id}.svg?theme=${badgeTheme}`} alt={`${node.name} 状态徽章`} className="h-5" />
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button size="xs" variant="outline" onClick={() => copy(mdCode, "已复制 Markdown 徽章代码")}>
+              <Copy className="size-3" /> 复制 Markdown
+            </Button>
+            <Button size="xs" variant="ghost" onClick={() => copy(svgUrl, "已复制 SVG 徽章直链")}>
+              复制 SVG 链接
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <p className="text-xs text-muted-foreground">
+          当前为私有节点（外部访问返回 404）。将节点设为「公开显示」并开放公开页后，可在此一键复制实时 SVG 状态徽章嵌入 README 或监控页。
+        </p>
+      )}
+    </section>
+  )
+}
+
 function UptimeStrip({ sla, bars }: { sla?: number | null; bars?: number[] | null }) {
   if ((sla === undefined || sla === null) && !bars?.length) return null
   return (
@@ -383,30 +611,30 @@ function UptimeStrip({ sla, bars }: { sla?: number | null; bars?: number[] | nul
   )
 }
 
-/**
- * Slide-over real-time telemetry & historical trends drawer for any node,
- * including non-public (private) nodes that do not appear on the status page.
- */
 export function NodeMonitorDrawer({
   nodeId,
   initialNode,
   nodes,
+  site,
   onClose,
 }: {
   nodeId: number
   initialNode: Node
   nodes: Node[]
+  site: string
   onClose: () => void
 }) {
   const node = nodes.find((n) => n.id === nodeId) ?? initialNode
   const m = node.metrics
+  const nowSec = Math.floor(Date.now() / 1000)
+  const mutedLeft = (node.mute_until ?? 0) > nowSec ? (node.mute_until ?? 0) - nowSec : 0
+
   const [range, setRange] = useState<RangeKey>("24h")
   const [history, setHistory] = useState<MetricPoint[]>([])
   const [pingSeries, setPingSeries] = useState<PingSeries[]>([])
   const [matrix, setMatrix] = useState<LatencyMatrixResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [err, setErr] = useState("")
-
   const [reloadSeq, setReloadSeq] = useState(0)
 
   const currentRange = RANGES.find((r) => r.key === range) ?? RANGES[2]
@@ -464,7 +692,6 @@ export function NodeMonitorDrawer({
   const nodeMatrixRow = matrix?.nodes.find((r) => r.node_id === node.id)
   const matrixTasks = (matrix?.tasks ?? []).filter((t) => nodeMatrixRow?.cells[String(t.id)] !== undefined)
 
-  // Align optional ping series onto a unified timestamp grid when the hub includes them.
   const pingChart = useMemo(() => {
     if (!pingSeries.length) return null
     const allTs = new Set<number>()
@@ -508,6 +735,14 @@ export function NodeMonitorDrawer({
                 <Badge variant={node.online ? "default" : "secondary"} className="font-normal">
                   {node.online ? "在线" : "离线"}
                 </Badge>
+                {mutedLeft > 0 && (
+                  <Badge
+                    variant="outline"
+                    className="tnum border-cyan-500/40 bg-cyan-500/10 font-normal text-cyan-700 dark:text-cyan-300"
+                  >
+                    维护中 · 剩 {uptime(mutedLeft)}
+                  </Badge>
+                )}
                 {!node.public && (
                   <Badge variant="outline" className="font-normal">
                     私有节点
@@ -637,11 +872,7 @@ export function NodeMonitorDrawer({
                   <span className="flex items-center gap-1.5 font-medium text-muted-foreground">
                     <Activity className="size-3.5" /> 连接数与磁盘吞吐
                   </span>
-                  {m && (
-                    <span className="tnum text-xs font-medium">
-                      进程 {m.procs}
-                    </span>
-                  )}
+                  {m && <span className="tnum text-xs font-medium">进程 {m.procs}</span>}
                 </div>
                 <div className="tnum text-xs text-muted-foreground">
                   {m ? `活跃连接：TCP ${m.tcp} · UDP ${m.udp}` : "节点当前离线"}
@@ -654,11 +885,23 @@ export function NodeMonitorDrawer({
               </div>
             </section>
 
+            <GpuSection gpus={m?.gpus} />
+
             <DiskList
               disks={m?.disks}
               totalUsed={m?.disk_used ?? 0}
               totalSize={m?.disk_total || node.disk_total || 0}
             />
+
+            <SmartSection smart={m?.smart} />
+
+            <ContainersSection
+              containers={m?.containers}
+              running={m?.containers_running}
+              total={m?.containers_total}
+            />
+
+            <NodeBadgeSection node={node} site={site} />
 
             {/* Historical charts */}
             <section className="space-y-3 border-t pt-5">
@@ -781,6 +1024,7 @@ export function NodeMonitorDrawer({
                         const cell = nodeMatrixRow!.cells[String(t.id)]
                         const lossHigh = cell.loss >= 10
                         const lossWarn = cell.loss > 0 && cell.loss < 10
+                        const jitter = cell.jitter ?? t.last_jitter ?? null
                         return (
                           <div key={t.id} className="flex items-center justify-between gap-2 rounded-lg border bg-background/60 px-3 py-2 text-xs">
                             <div className="min-w-0 space-y-0.5">
@@ -805,6 +1049,11 @@ export function NodeMonitorDrawer({
                             <div className="tnum shrink-0 text-right">
                               <div className="font-medium">
                                 {cell.latest !== null && cell.latest >= 0 ? `${Math.round(cell.latest)} ms` : "超时"}
+                                {jitter !== null && jitter >= 0 && (
+                                  <span className="ml-1 text-[11px] font-normal text-muted-foreground">
+                                    ±{Math.round(jitter)}ms
+                                  </span>
+                                )}
                               </div>
                               <div className="text-[11px] text-muted-foreground">
                                 均 {cell.avg !== null ? `${Math.round(cell.avg)}ms` : "—"} ·{" "}

@@ -15,8 +15,10 @@ import {
   Pencil,
   Plus,
   Server,
+  Share2,
   Trash2,
   Wallet,
+  Wrench,
   X,
 } from "lucide-react"
 import { toast } from "sonner"
@@ -29,10 +31,11 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Label } from "@/components/ui/label"
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { api, batchNodes, byName, groupsOf, inGroup, keepOrder, type Node, shortAddress, type Source } from "@/lib/api"
-import { uninstallCommand } from "@/lib/commands"
+import { type CommandPlatform, uninstallCommand } from "@/lib/commands"
 import { bytes, cycleLabel, estimateMonthlySpend, FOREVER, money, rate, uptime } from "@/lib/format"
 import { useSettings } from "@/lib/settings"
 import { InstallDialog, RegisterDialog, useRegisterWindow } from "@/pages/Install"
@@ -45,6 +48,13 @@ const SOURCES: Record<Source, string> = {
   exit: "hub 看到的出口，不在节点网卡上（NAT 或代理）",
   connection: "hub 看到的连接地址",
 }
+
+const MUTE_OPTIONS: [hours: number, label: string][] = [
+  [1, "维护 1 小时"],
+  [4, "维护 4 小时"],
+  [24, "维护 24 小时"],
+  [0, "取消维护"],
+]
 
 const Addresses = memo(
   function Addresses({ list }: { list: NonNullable<Node["addresses"]> }) {
@@ -96,11 +106,7 @@ function highLoad(n: Node, cpuWarn: number, memWarn: number, diskWarn: number): 
   const m = n.metrics
   const memPct = m.mem_total > 0 ? (m.mem_used / m.mem_total) * 100 : 0
   const diskPct = maxDiskPct(n)
-  return (
-    m.cpu >= (cpuWarn || 90)
-    || memPct >= (memWarn || 90)
-    || diskPct >= (diskWarn || 90)
-  )
+  return m.cpu >= (cpuWarn || 90) || memPct >= (memWarn || 90) || diskPct >= (diskWarn || 90)
 }
 
 type Thresholds = {
@@ -109,10 +115,12 @@ type Thresholds = {
   cpuWarn: number
   memWarn: number
   diskWarn: number
+  nowSec: number
 }
 
 const ATTENTION: [key: string, label: string, test: (n: Node, t: Thresholds) => boolean][] = [
   ["offline", "离线", (n) => !n.online],
+  ["muted", "维护中", (n, t) => (n.mute_until ?? 0) > t.nowSec],
   ["load", "高负载", (n, t) => highLoad(n, t.cpuWarn, t.memWarn, t.diskWarn)],
   ["traffic", "流量预警", (n, t) => trafficTone(n, t.warnAt) !== ""],
   ["expiring", "即将到期", (n, t) => n.expires_in !== null && n.expires_in <= t.expiryDays],
@@ -131,11 +139,46 @@ function metricTone(val: number, warn = 80, crit = 92) {
   return ""
 }
 
+function RowMuteMenu({ id, muted, onSetMute }: { id: number; muted: boolean; onSetMute: (id: number, hours: number) => void }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button
+          variant="ghost"
+          size="icon"
+          title={muted ? "维护静默中（点击调整或取消）" : "设置计划维护静默窗口"}
+          aria-label="设置计划维护静默窗口"
+          className={muted ? "text-cyan-600 dark:text-cyan-400" : ""}
+        >
+          <Wrench />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-36 p-1">
+        {MUTE_OPTIONS.filter(([hrs]) => hrs > 0 || muted).map(([hrs, label]) => (
+          <button
+            key={hrs}
+            type="button"
+            onClick={() => {
+              setOpen(false)
+              onSetMute(id, hrs)
+            }}
+            className="flex w-full items-center rounded-sm px-2.5 py-1.5 text-left text-xs hover:bg-accent"
+          >
+            {label}
+          </button>
+        ))}
+      </PopoverContent>
+    </Popover>
+  )
+}
+
 type RowAction = "monitor" | "install" | "edit" | "delete"
 type RowEvents = {
   handle: (id: number) => Pick<React.ComponentProps<"button">, "onPointerDown" | "onKeyDown">
   open: (action: RowAction, id: number) => void
   toggleSelect: (id: number, checked: boolean, shiftKey: boolean) => void
+  setMute: (id: number, hours: number) => void
 }
 type RowProps = {
   id: number
@@ -148,6 +191,7 @@ type RowProps = {
   online: boolean
   isPublic: boolean
   notifyOn: boolean
+  mutedFor: string
   silentFor: string
   hasMetrics: boolean
   cpuPct: number
@@ -156,6 +200,10 @@ type RowProps = {
   tempText: string
   tempTone: string
   stealWarn: boolean
+  gpuBadge: string
+  containerBadge: string
+  containerWarn: boolean
+  smartWarn: string
   txRate: string
   rxRate: string
   used: string
@@ -223,22 +271,38 @@ const NodeRow = memo(
         </TableCell>
         <TableCell>
           <div className="flex w-fit min-w-14 flex-col items-center gap-1">
-            <Badge variant={p.online ? "default" : "secondary"} className="font-normal">
-              {p.online ? "在线" : "离线"}
-            </Badge>
+            {p.mutedFor ? (
+              <Badge
+                variant="outline"
+                title={`计划维护中，剩余 ${p.mutedFor}`}
+                className="border-cyan-500/40 bg-cyan-500/10 font-normal text-cyan-700 dark:text-cyan-300"
+              >
+                维护中
+              </Badge>
+            ) : (
+              <Badge variant={p.online ? "default" : "secondary"} className="font-normal">
+                {p.online ? "在线" : "离线"}
+              </Badge>
+            )}
             {!p.isPublic && (
               <Badge variant="outline" className="font-normal">
                 不公开
               </Badge>
             )}
-            {p.silentFor && (
+            {(p.mutedFor || p.silentFor) && (
               <div className="flex w-14 justify-center">
-                <span className="tnum text-xs whitespace-nowrap text-muted-foreground">{p.silentFor}</span>
+                <span
+                  className={`tnum text-xs whitespace-nowrap ${
+                    p.mutedFor ? "text-cyan-700 dark:text-cyan-300" : "text-muted-foreground"
+                  }`}
+                >
+                  {p.mutedFor || p.silentFor}
+                </span>
               </div>
             )}
           </div>
         </TableCell>
-        {/* Real-time load & throughput column (works for private nodes as well) */}
+        {/* Real-time load, throughput, GPU, containers & SMART summary */}
         <TableCell className="tnum">
           {p.online && p.hasMetrics ? (
             <div className="space-y-1">
@@ -262,9 +326,31 @@ const NodeRow = memo(
                   </span>
                 )}
               </div>
-              <div className="flex items-center gap-2 text-[11px] whitespace-nowrap text-muted-foreground">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] whitespace-nowrap text-muted-foreground">
                 <span>↑ {p.txRate}</span>
                 <span>↓ {p.rxRate}</span>
+                {p.gpuBadge && (
+                  <span className="rounded bg-violet-500/10 px-1 text-[10px] text-violet-700 dark:text-violet-300">
+                    {p.gpuBadge}
+                  </span>
+                )}
+                {p.containerBadge && (
+                  <span
+                    className={`rounded px-1 text-[10px] ${
+                      p.containerWarn
+                        ? "bg-near/15 text-near font-medium"
+                        : "bg-muted text-muted-foreground"
+                    }`}
+                    title="运行中容器 / 总容器数"
+                  >
+                    🐳 {p.containerBadge}
+                  </span>
+                )}
+                {p.smartWarn && (
+                  <span className="rounded bg-over/15 px-1 text-[10px] font-medium text-over">
+                    {p.smartWarn}
+                  </span>
+                )}
               </div>
             </div>
           ) : (
@@ -287,11 +373,12 @@ const NodeRow = memo(
             variant="ghost"
             size="icon"
             onClick={() => p.events.open("monitor", p.id)}
-            title="实时监控与历史曲线"
-            aria-label="实时监控与历史曲线"
+            title="实时监控与硬件/容器抽屉"
+            aria-label="实时监控与硬件/容器抽屉"
           >
             <Activity />
           </Button>
+          <RowMuteMenu id={p.id} muted={!!p.mutedFor} onSetMute={p.events.setMute} />
           <Button
             variant="ghost"
             size="icon"
@@ -332,12 +419,14 @@ const NodeRow = memo(
 
 export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refresh: () => void; site: string; refusal: string }) {
   const settings = useSettings(true).s
+  const nowSec = Math.floor(Date.now() / 1000)
   const thresholds: Thresholds = {
     warnAt: Number(settings?.notify_traffic) || 80,
     expiryDays: Number(settings?.notify_expiry) || 7,
     cpuWarn: Number(settings?.notify_cpu) || 90,
     memWarn: Number(settings?.notify_mem) || 90,
     diskWarn: Number(settings?.notify_disk) || 90,
+    nowSec,
   }
 
   const [creating, setCreating] = useState(false)
@@ -348,10 +437,12 @@ export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refres
   const reg = useRegisterWindow()
   const [deleting, setDeleting] = useState<Node | null>(null)
   const [removing, setRemoving] = useState(false)
+  const [uninstallPlat, setUninstallPlat] = useState<CommandPlatform>("unix")
 
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const lastClickedId = useRef<number | null>(null)
   const [batchModal, setBatchModal] = useState<"group" | "billing" | "delete" | null>(null)
+  const [batchMuteOpen, setBatchMuteOpen] = useState(false)
   const [batchBusy, setBatchBusy] = useState(false)
 
   const [query, setQuery] = useState("")
@@ -390,7 +481,6 @@ export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refres
     }))
   const visible = picked?.rows ?? found
 
-  // Keep selection pruned to existing nodes.
   const nodeIdSet = useMemo(() => new Set(nodes.map((n) => n.id)), [nodes])
   const selectedIds = useMemo(() => [...selected].filter((id) => nodeIdSet.has(id)), [selected, nodeIdSet])
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds])
@@ -406,10 +496,10 @@ export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refres
     }
   }, [someVisibleSelected])
 
-  // Fleet-wide summary metrics
   const summary = useMemo(() => {
     let onlineCount = 0
     let publicCount = 0
+    let mutedCount = 0
     let totalRx = 0
     let totalTx = 0
     let monthRx = 0
@@ -426,12 +516,15 @@ export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refres
         }
       }
       if (n.public) publicCount++
+      const isMuted = (n.mute_until ?? 0) > nowSec
+      if (isMuted) mutedCount++
       monthRx += n.month_rx
       monthTx += n.month_tx
       const isAlert =
-        !n.online
-        || trafficTone(n, thresholds.warnAt) !== ""
-        || highLoad(n, thresholds.cpuWarn, thresholds.memWarn, thresholds.diskWarn)
+        !isMuted
+        && (!n.online
+          || trafficTone(n, thresholds.warnAt) !== ""
+          || highLoad(n, thresholds.cpuWarn, thresholds.memWarn, thresholds.diskWarn))
       if (isAlert) alertCount++
       if (n.expires_in !== null && n.expires_in <= thresholds.expiryDays) expiringCount++
     }
@@ -441,6 +534,7 @@ export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refres
       onlineCount,
       publicCount,
       privateCount: nodes.length - publicCount,
+      mutedCount,
       totalRx,
       totalTx,
       monthRx,
@@ -449,7 +543,7 @@ export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refres
       expiringCount,
       spend,
     }
-  }, [nodes, thresholds.warnAt, thresholds.expiryDays, thresholds.cpuWarn, thresholds.memWarn, thresholds.diskWarn])
+  }, [nodes, nowSec, thresholds.warnAt, thresholds.expiryDays, thresholds.cpuWarn, thresholds.memWarn, thresholds.diskWarn])
 
   useEffect(() => {
     if (!reveal.current) return
@@ -483,7 +577,7 @@ export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refres
     return () => removeEventListener("resize", thaw)
   }, [frozen])
   const col = (i: number) => (frozen?.shares[i] ? { width: `${frozen.shares[i] * 100}%` } : undefined)
-  const uninstall = refusal ? "" : uninstallCommand(site)
+  const uninstall = refusal ? "" : uninstallCommand(site, uninstallPlat)
 
   const locked = {
     onPointerDown: (e: React.PointerEvent) => e.button === 0 && hintLocked(),
@@ -494,9 +588,20 @@ export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refres
     },
   }
 
-  const live = useRef({ drag, searching, locked, nodes, visibleIds })
+  const setSingleMute = async (id: number, hours: number) => {
+    const mute_until = hours > 0 ? Math.floor(Date.now() / 1000) + hours * 3600 : 0
+    try {
+      await api(`/nodes/${id}`, { method: "PUT", body: JSON.stringify({ mute_until }) })
+      toast.success(hours > 0 ? `已开启 ${hours} 小时计划维护静默` : "已取消维护窗口")
+      refresh()
+    } catch (e) {
+      toast.error((e as Error).message)
+    }
+  }
+
+  const live = useRef({ drag, searching, locked, nodes, visibleIds, setSingleMute })
   useLayoutEffect(() => {
-    live.current = { drag, searching, locked, nodes, visibleIds }
+    live.current = { drag, searching, locked, nodes, visibleIds, setSingleMute }
   })
 
   const [events] = useState<RowEvents>(() => {
@@ -511,6 +616,7 @@ export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refres
         const node = live.current.nodes.find((n) => n.id === id)
         if (node) open[action](node)
       },
+      setMute: (id, hours) => live.current.setSingleMute(id, hours),
       toggleSelect: (id, checked, shiftKey) => {
         setSelected((prev) => {
           const next = new Set(prev)
@@ -608,6 +714,8 @@ export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refres
     return `${names.slice(0, 4).join("、")} 等 ${names.length} 台`
   }, [nodes, selectedSet])
 
+  const summaryBadgeMd = `![Fleet Status](${site.replace(/\/$/, "")}/api/badge/summary.svg)`
+
   return (
     <div className={`space-y-4 ${selectedIds.length > 0 ? "pb-20" : ""}`}>
       {refusal && <p className="text-sm text-muted-foreground">{refusal}</p>}
@@ -617,23 +725,21 @@ export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refres
         <Card className="gap-1.5 px-4 py-3.5">
           <div className="flex items-center justify-between text-xs text-muted-foreground">
             <span>在线节点</span>
-            <span
-              className={`size-2 rounded-full ${
-                nodes.length === 0
-                  ? "bg-muted-foreground/40"
-                  : summary.onlineCount === nodes.length
-                    ? "bg-emerald-500"
-                    : summary.onlineCount > 0
-                      ? "bg-amber-500"
-                      : "bg-rose-500"
-              }`}
-            />
+            <button
+              type="button"
+              onClick={() => copy(summaryBadgeMd, "已复制全站状态 SVG 徽章 Markdown")}
+              title="复制全站状态 SVG 徽章 Markdown"
+              className="inline-flex items-center gap-1 rounded px-1 py-0.5 text-[11px] hover:bg-muted hover:text-foreground"
+            >
+              <Share2 className="size-3" /> 徽章
+            </button>
           </div>
           <div className="tnum text-lg font-semibold tracking-tight">
             {summary.onlineCount} <span className="text-sm font-normal text-muted-foreground">/ {nodes.length}</span>
           </div>
           <div className="tnum text-xs text-muted-foreground">
             公开 {summary.publicCount} · 私有 {summary.privateCount}
+            {summary.mutedCount > 0 && <span className="text-cyan-600 dark:text-cyan-400"> · 维护 {summary.mutedCount}</span>}
           </div>
         </Card>
 
@@ -742,7 +848,7 @@ export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refres
                   className="size-3.5 rounded accent-primary align-middle"
                 />
               </TableHead>
-              <TableHead className="w-[21%]" style={col(1)}>
+              <TableHead className="w-[20%]" style={col(1)}>
                 {nodes.length > 1 ? (
                   <button
                     type="button"
@@ -762,8 +868,8 @@ export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refres
               </TableHead>
               <TableHead className="w-[14%]" style={col(2)}>IP</TableHead>
               <TableHead className="w-[9%]" style={col(3)}>状态</TableHead>
-              <TableHead className="w-[21%]" style={col(4)}>实时负载 / 网速</TableHead>
-              <TableHead className="w-[13%]" style={col(5)}>流量</TableHead>
+              <TableHead className="w-[22%]" style={col(4)}>实时负载 / 容器 / GPU</TableHead>
+              <TableHead className="w-[12%]" style={col(5)}>流量</TableHead>
               <TableHead className="w-[11%]" style={col(6)}>价格 / 到期</TableHead>
               <TableHead className="text-right" style={col(7)}>操作</TableHead>
             </TableRow>
@@ -777,6 +883,21 @@ export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refres
               const memPct = m && memTotal > 0 ? Math.round((m.mem_used / memTotal) * 100) : 0
               const diskPct = Math.round(maxDiskPct(n))
               const tempVal = m?.temp && m.temp > 0 ? Math.round(m.temp) : 0
+              const mutedLeft = (n.mute_until ?? 0) > nowSec ? (n.mute_until ?? 0) - nowSec : 0
+
+              const gpus = m?.gpus ?? []
+              const gpuBadge = gpus.length
+                ? `GPU ${Math.round(Math.max(...gpus.map((g) => g.util)))}%`
+                : ""
+
+              const cTotal = m?.containers_total ?? m?.containers?.length ?? 0
+              const cRun = m?.containers_running ?? (m?.containers ? m.containers.filter((c) => c.state === "running").length : 0)
+              const containerBadge = cTotal > 0 ? `${cRun}/${cTotal}` : ""
+              const containerWarn = cTotal > 0 && cRun < cTotal
+
+              const smartBad = m?.smart?.find((s) => s.health === "crit" || s.health === "warn")
+              const smartWarn = smartBad ? (smartBad.health === "crit" ? "SMART 危险" : "SMART 预警") : ""
+
               const expiryTone =
                 n.expires_in !== null
                   ? n.expires_in <= 0
@@ -804,6 +925,7 @@ export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refres
                   online={n.online}
                   isPublic={n.public}
                   notifyOn={!!n.notify}
+                  mutedFor={mutedLeft > 0 ? uptime(mutedLeft) : ""}
                   silentFor={!n.online && n.last_seen_ago !== null && n.last_seen_ago >= 60 ? uptime(n.last_seen_ago) : ""}
                   hasMetrics={!!m}
                   cpuPct={cpuPct}
@@ -812,6 +934,10 @@ export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refres
                   tempText={tempVal > 0 ? `${tempVal}°C` : ""}
                   tempTone={tempVal >= 85 ? "text-over font-medium" : tempVal >= 72 ? "text-near" : ""}
                   stealWarn={(m?.cpu_steal ?? 0) >= 15}
+                  gpuBadge={gpuBadge}
+                  containerBadge={containerBadge}
+                  containerWarn={containerWarn}
+                  smartWarn={smartWarn}
                   txRate={m ? rate(m.net_tx) : "0 B/s"}
                   rxRate={m ? rate(m.net_rx) : "0 B/s"}
                   used={bytes(n.month_used, undefined, n.traffic_base)}
@@ -915,6 +1041,36 @@ export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refres
           >
             <BellOff className="size-3.5" /> 关告警
           </Button>
+
+          <Popover open={batchMuteOpen} onOpenChange={setBatchMuteOpen}>
+            <PopoverTrigger asChild>
+              <Button size="xs" variant="outline" disabled={batchBusy}>
+                <Wrench className="size-3.5" /> 维护静默
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent align="center" side="top" className="w-40 p-1">
+              {MUTE_OPTIONS.map(([hrs, label]) => (
+                <button
+                  key={hrs}
+                  type="button"
+                  onClick={() => {
+                    setBatchMuteOpen(false)
+                    const mute_until = hrs > 0 ? Math.floor(Date.now() / 1000) + hrs * 3600 : 0
+                    runQuickBatch(
+                      { ids: selectedIds, action: "set_mute", mute_until },
+                      hrs > 0
+                        ? `已为 ${selectedIds.length} 台节点开启 ${hrs} 小时维护静默`
+                        : `已取消 ${selectedIds.length} 台节点的维护窗口`,
+                    )
+                  }}
+                  className="flex w-full items-center rounded-sm px-2.5 py-1.5 text-left text-xs hover:bg-accent"
+                >
+                  {label}
+                </button>
+              ))}
+            </PopoverContent>
+          </Popover>
+
           <Button size="xs" variant="outline" disabled={batchBusy} onClick={() => setBatchModal("billing")}>
             <CreditCard className="size-3.5" /> 计费/币种
           </Button>
@@ -930,6 +1086,7 @@ export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refres
           nodeId={monitoring.id}
           initialNode={monitoring}
           nodes={nodes}
+          site={site}
           onClose={() => setMonitoring(null)}
         />
       )}
@@ -974,11 +1131,22 @@ export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refres
         >
           {uninstall && (
             <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <Label className="text-sm font-medium">卸载各机器上的 agent</Label>
-                <Button variant="ghost" size="sm" onClick={() => copy(uninstall)}>
-                  <Copy className="size-4" /> 复制
-                </Button>
+                <div className="flex items-center gap-1.5">
+                  <Segments
+                    label="卸载平台"
+                    value={uninstallPlat}
+                    onPick={setUninstallPlat}
+                    options={[
+                      { key: "unix", label: "Linux/BSD" },
+                      { key: "windows", label: "Windows" },
+                    ]}
+                  />
+                  <Button variant="ghost" size="sm" onClick={() => copy(uninstall)}>
+                    <Copy className="size-4" /> 复制
+                  </Button>
+                </div>
               </div>
               <Command>{uninstall}</Command>
             </div>
@@ -1034,15 +1202,28 @@ export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refres
         >
           {uninstall && (
             <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <Label className="text-sm font-medium">卸载 agent</Label>
-                <Button variant="ghost" size="sm" onClick={() => copy(uninstall)}>
-                  <Copy className="size-4" /> 复制
-                </Button>
+                <div className="flex items-center gap-1.5">
+                  <Segments
+                    label="卸载平台"
+                    value={uninstallPlat}
+                    onPick={setUninstallPlat}
+                    options={[
+                      { key: "unix", label: "Linux/BSD" },
+                      { key: "windows", label: "Windows" },
+                    ]}
+                  />
+                  <Button variant="ghost" size="sm" onClick={() => copy(uninstall)}>
+                    <Copy className="size-4" /> 复制
+                  </Button>
+                </div>
               </div>
               <Command>{uninstall}</Command>
               <p className="text-xs text-muted-foreground">
-                在这台机器上以 root 执行，停止 agent，删除二进制、env 文件和服务文件。
+                {uninstallPlat === "windows"
+                  ? "在管理员 PowerShell 执行，停止并移除 Windows 服务与二进制文件。"
+                  : "在这台机器上以 root 执行，停止 agent，删除二进制、env 文件和服务文件。"}
               </p>
             </div>
           )}

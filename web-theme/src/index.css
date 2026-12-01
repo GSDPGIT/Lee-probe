@@ -23,6 +23,7 @@
   --ring: oklch(0.58 0.17 258);
   --brand: oklch(0.56 0.18 258);
   --online: oklch(0.62 0.175 152);
+  --maint: oklch(0.58 0.145 220);
   --offline: oklch(0.55 0.012 265);
   --warn: oklch(0.66 0.165 65);
   --danger: oklch(0.58 0.21 25);
@@ -48,6 +49,7 @@
   --ring: oklch(0.66 0.18 258);
   --brand: oklch(0.66 0.18 258);
   --online: oklch(0.72 0.18 152);
+  --maint: oklch(0.74 0.145 215);
   --offline: oklch(0.52 0.014 265);
   --warn: oklch(0.76 0.16 72);
   --danger: oklch(0.66 0.20 25);
@@ -76,6 +78,7 @@
   --color-ring: var(--ring);
   --color-brand: var(--brand);
   --color-online: var(--online);
+  --color-maint: var(--maint);
   --color-offline: var(--offline);
   --color-warn: var(--warn);
   --color-danger: var(--danger);
@@ -140,6 +143,15 @@
 
 .dot-pulse {
   animation: pulse-dot 2.6s ease-in-out infinite;
+}
+
+@keyframes map-flow {
+  from { stroke-dashoffset: 36; }
+  to { stroke-dashoffset: 0; }
+}
+
+.map-arc-flow {
+  animation: map-flow 1.8s linear infinite;
 }
 
 /* Smooth View Transitions for theme switch */

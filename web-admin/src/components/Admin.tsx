@@ -63,12 +63,14 @@ export function Admin({
   go,
   site,
   refusal,
+  totpEnabled,
   reloadMe,
 }: {
   path: string
   go: (to: string) => void
   site: string
   refusal: string
+  totpEnabled: boolean
   reloadMe: () => void
 }) {
   const { versions, reload } = useVersions()
@@ -116,7 +118,7 @@ export function Admin({
         ) : path === "/admin/themes" ? (
           <Themes />
         ) : path === "/admin/security" ? (
-          <Security site={site} />
+          <Security site={site} totpEnabled={totpEnabled} reloadMe={reloadMe} />
         ) : path === "/admin/settings" ? (
           <SettingsTab onSaved={reloadMe} />
         ) : path === "/admin/update" ? (

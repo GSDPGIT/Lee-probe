@@ -1,16 +1,650 @@
-import { useState } from "react"
-import { ChevronRight, Send } from "lucide-react"
+import { useCallback, useEffect, useState } from "react"
+import { ChevronRight, Pencil, Plus, Route, Send, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 
-import { Field, TEXTAREA } from "@/components/common"
+import { ConfirmDialog, Field, OptionRow, TEXTAREA } from "@/components/common"
 import { NodePicker } from "@/components/pickers"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
-import { api, batchNodes, type Node, useStaticNodes } from "@/lib/api"
+import {
+  api,
+  batchNodes,
+  groupsOf,
+  type Node,
+  type NotifyChannel,
+  type NotifyChannelKind,
+  type NotifyChannelPayload,
+  useStaticNodes,
+} from "@/lib/api"
 import { NOTIFY_BASE_RULES, NOTIFY_RESOURCE_RULES, normalizeNotifyPatch, useSettings } from "@/lib/settings"
+
+type PlatformMeta = {
+  label: string
+  badgeClass: string
+  targetLabel: string
+  targetPlaceholder: string
+  targetHint: string
+  secretMode: "none" | "line" | "multiline"
+  secretRequired?: boolean
+  secretLabel?: string
+  secretPlaceholder?: string
+  secretHint?: string
+}
+
+const CHANNEL_PLATFORMS: Record<NotifyChannelKind, PlatformMeta> = {
+  telegram: {
+    label: "Telegram",
+    badgeClass: "border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300",
+    targetLabel: "Chat ID",
+    targetPlaceholder: "-1001234567890 或 @channel_name",
+    targetHint: "个人/群组数字 ID（群组含负号）或公开频道 @用户名",
+    secretMode: "line",
+    secretRequired: true,
+    secretLabel: "Bot Token",
+    secretPlaceholder: "123456789:ABCdefGHIjklMNO...",
+    secretHint: "由 @BotFather 颁发的机器人凭证",
+  },
+  bark: {
+    label: "Bark (iOS 推送)",
+    badgeClass: "border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300",
+    targetLabel: "Bark 推送地址",
+    targetPlaceholder: "https://api.day.app/YOUR_DEVICE_KEY",
+    targetHint: "填入包含设备 Key 的完整 Bark 服务 URL（支持自建 Bark Server）",
+    secretMode: "line",
+    secretLabel: "请求签名 / 令牌（可选）",
+    secretPlaceholder: "留空直接推送",
+    secretHint: "若自建网关要求 Bearer 认证可在此填写",
+  },
+  feishu: {
+    label: "飞书机器人",
+    badgeClass: "border-indigo-500/30 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300",
+    targetLabel: "飞书自定义机器人 Webhook",
+    targetPlaceholder: "https://open.feishu.cn/open-apis/bot/v2/hook/...",
+    targetHint: "飞书群设置 → 群机器人 → 自定义机器人 Webhook 地址",
+    secretMode: "line",
+    secretLabel: "签名校验密钥（可选）",
+    secretPlaceholder: "开启签名校验时填入密钥",
+    secretHint: "若机器人在飞书后台勾选了「签名校验」，请填写对应密钥",
+  },
+  dingtalk: {
+    label: "钉钉机器人",
+    badgeClass: "border-blue-500/30 bg-blue-500/10 text-blue-700 dark:text-blue-300",
+    targetLabel: "钉钉自定义机器人 Webhook",
+    targetPlaceholder: "https://oapi.dingtalk.com/robot/send?access_token=...",
+    targetHint: "钉钉群设置 → 智能群助手 → 自定义机器人 Webhook 地址",
+    secretMode: "line",
+    secretLabel: "加签密钥（可选）",
+    secretPlaceholder: "SEC...",
+    secretHint: "若安全设置勾选了「加签」，填入 SEC 开头的密钥自动计算 timestamp & sign",
+  },
+  wecom: {
+    label: "企业微信机器人",
+    badgeClass: "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+    targetLabel: "企微群机器人 Webhook",
+    targetPlaceholder: "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...",
+    targetHint: "企业微信群聊 → 添加群机器人后获取的完整 Webhook 地址",
+    secretMode: "none",
+  },
+  discord: {
+    label: "Discord (Embed 卡片)",
+    badgeClass: "border-violet-500/30 bg-violet-500/10 text-violet-700 dark:text-violet-300",
+    targetLabel: "Discord Webhook URL",
+    targetPlaceholder: "https://discord.com/api/webhooks/...",
+    targetHint: "频道设置 → 整合 → Webhook，自动渲染彩色状态 Embed 卡片",
+    secretMode: "none",
+  },
+  webhook: {
+    label: "自定义 Webhook",
+    badgeClass: "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300",
+    targetLabel: "HTTP POST 接收地址",
+    targetPlaceholder: "https://example.com/api/probe-webhook",
+    targetHint: "以 JSON 发送结构化事件载荷（title, message, node, event, site, time）",
+    secretMode: "multiline",
+    secretLabel: "自定义请求头（可选）",
+    secretPlaceholder: "Authorization: Bearer xxx\nX-Custom-Source: lee-probe",
+    secretHint: "一行一个 Header: Value",
+  },
+}
+
+const EVENT_CATEGORIES: { key: string; label: string }[] = [
+  { key: "offline", label: "离线恢复" },
+  { key: "traffic", label: "流量预警" },
+  { key: "expiry", label: "账单到期" },
+  { key: "load", label: "资源与丢包超限" },
+  { key: "cert", label: "SSL 证书" },
+  { key: "hardware", label: "容器与硬盘健康" },
+  { key: "login", label: "面板登录" },
+]
+
+function parseCsv(raw: string): string[] {
+  return raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean)
+}
+
+function ChannelFormDialog({
+  initial,
+  knownGroups,
+  onClose,
+  onSaved,
+}: {
+  initial: Partial<NotifyChannel>
+  knownGroups: string[]
+  onClose: () => void
+  onSaved: () => void
+}) {
+  const isEdit = typeof initial.id === "number"
+  const [name, setName] = useState(initial.name ?? "")
+  const [kind, setKind] = useState<NotifyChannelKind>(initial.kind ?? "feishu")
+  const [target, setTarget] = useState(initial.target ?? "")
+  const [secret, setSecret] = useState("")
+  const [clearSecret, setClearSecret] = useState(false)
+  const [enabled, setEnabled] = useState(initial.enabled ?? true)
+  const [selectedGroups, setSelectedGroups] = useState<string[]>(() => parseCsv(initial.groups ?? ""))
+  const [customGroup, setCustomGroup] = useState("")
+  const [selectedEvents, setSelectedEvents] = useState<string[]>(() => parseCsv(initial.events ?? ""))
+  const [saving, setSaving] = useState(false)
+
+  const meta = CHANNEL_PLATFORMS[kind]
+  const allGroups = [...new Set([...knownGroups, ...selectedGroups])]
+
+  function toggleGroup(g: string) {
+    setSelectedGroups((prev) => (prev.includes(g) ? prev.filter((x) => x !== g) : [...prev, g]))
+  }
+
+  function addCustomGroup() {
+    const g = customGroup.trim()
+    if (!g) return
+    if (!selectedGroups.includes(g)) setSelectedGroups((prev) => [...prev, g])
+    setCustomGroup("")
+  }
+
+  function toggleEvent(ev: string) {
+    setSelectedEvents((prev) => {
+      const next = prev.includes(ev) ? prev.filter((x) => x !== ev) : [...prev, ev]
+      return next.length === EVENT_CATEGORIES.length ? [] : next
+    })
+  }
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault()
+    if (!name.trim()) return toast.error("请填写通知通道名称")
+    if (!target.trim()) return toast.error(`请填写 ${meta.targetLabel}`)
+    if (meta.secretRequired && !isEdit && !secret.trim()) {
+      return toast.error(`请填写 ${meta.secretLabel || "密钥"}`)
+    }
+    if (meta.secretRequired && isEdit && !initial.secret_set && !secret.trim()) {
+      return toast.error(`请填写 ${meta.secretLabel || "密钥"}`)
+    }
+
+    const payload: NotifyChannelPayload = {
+      name: name.trim(),
+      kind,
+      target: target.trim(),
+      groups: selectedGroups.join(","),
+      events: selectedEvents.length === EVENT_CATEGORIES.length ? "" : selectedEvents.join(","),
+      enabled,
+      ...(secret.trim() ? { secret: secret.trim() } : {}),
+      ...(isEdit && clearSecret && !secret.trim() ? { clear_secret: true } : {}),
+    }
+
+    setSaving(true)
+    try {
+      if (isEdit) {
+        await api(`/notify-channels/${initial.id}`, { method: "PUT", body: JSON.stringify(payload) })
+        toast.success(`通道「${payload.name}」已更新`)
+      } else {
+        await api("/notify-channels", { method: "POST", body: JSON.stringify(payload) })
+        toast.success(`通道「${payload.name}」已创建`)
+      }
+      onClose()
+      onSaved()
+    } catch (err) {
+      toast.error((err as Error).message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent
+        onOpenAutoFocus={(e) => e.preventDefault()}
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-2xl"
+      >
+        <DialogHeader>
+          <DialogTitle>{isEdit ? "编辑通知通道" : "添加命名通知通道"}</DialogTitle>
+          <DialogDescription>
+            支持按节点分组与告警类别精准分流，例如将「亚太主力」的硬件/离线告警推至运维飞书群，账单提醒推至个人 Bark。
+          </DialogDescription>
+        </DialogHeader>
+
+        <form noValidate onSubmit={submit} className="space-y-4">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="通道名称" hint="便于识别用途，例如：运维主力飞书群">
+              <Input
+                autoFocus={!isEdit}
+                maxLength={48}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="运维主力飞书群"
+              />
+            </Field>
+
+            <Field label="推送平台">
+              <Select
+                value={kind}
+                onValueChange={(v) => {
+                  setKind(v as NotifyChannelKind)
+                  setClearSecret(false)
+                }}
+              >
+                <SelectTrigger className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent position="popper">
+                  {(Object.keys(CHANNEL_PLATFORMS) as NotifyChannelKind[]).map((k) => (
+                    <SelectItem key={k} value={k}>
+                      {CHANNEL_PLATFORMS[k].label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
+          </div>
+
+          <Field label={meta.targetLabel} hint={meta.targetHint}>
+            <Input
+              spellCheck={false}
+              value={target}
+              onChange={(e) => setTarget(e.target.value)}
+              placeholder={meta.targetPlaceholder}
+            />
+          </Field>
+
+          {meta.secretMode !== "none" && (
+            <Field
+              label={meta.secretLabel || "密钥"}
+              hint={
+                isEdit && initial.secret_set
+                  ? clearSecret
+                    ? "保存后将清除已存密钥"
+                    : "已设置，留空保持不变"
+                  : meta.secretHint
+              }
+              action={
+                isEdit && initial.secret_set && !meta.secretRequired ? (
+                  <button
+                    type="button"
+                    onClick={() => setClearSecret((v) => !v)}
+                    className="text-xs text-muted-foreground hover:text-foreground hover:underline"
+                  >
+                    {clearSecret ? "取消清除" : "清除已存密钥"}
+                  </button>
+                ) : undefined
+              }
+            >
+              {meta.secretMode === "multiline" ? (
+                <textarea
+                  rows={2}
+                  className={TEXTAREA}
+                  placeholder={isEdit && initial.secret_set && !clearSecret ? "••••••••" : meta.secretPlaceholder}
+                  value={secret}
+                  onChange={(e) => {
+                    setSecret(e.target.value)
+                    if (e.target.value) setClearSecret(false)
+                  }}
+                />
+              ) : (
+                <Input
+                  type="password"
+                  autoComplete="off"
+                  placeholder={isEdit && initial.secret_set && !clearSecret ? "••••••••" : meta.secretPlaceholder}
+                  value={secret}
+                  onChange={(e) => {
+                    setSecret(e.target.value)
+                    if (e.target.value) setClearSecret(false)
+                  }}
+                />
+              )}
+            </Field>
+          )}
+
+          {/* Group Routing Capsules */}
+          <Field
+            label="绑定节点分组"
+            hint={
+              selectedGroups.length === 0
+                ? "当前匹配：全站所有节点（含未分组节点）"
+                : `仅接收以下 ${selectedGroups.length} 个分组的节点告警`
+            }
+          >
+            <div className="space-y-2 rounded-xl border bg-muted/20 p-3">
+              <div className="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setSelectedGroups([])}
+                  className={`rounded-full border px-2.5 py-1 text-xs transition-colors ${
+                    selectedGroups.length === 0
+                      ? "border-primary bg-primary text-primary-foreground font-medium"
+                      : "border-border bg-background text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  全站所有节点
+                </button>
+                {allGroups.map((g) => {
+                  const active = selectedGroups.includes(g)
+                  return (
+                    <button
+                      key={g}
+                      type="button"
+                      onClick={() => toggleGroup(g)}
+                      className={`rounded-full border px-2.5 py-1 text-xs transition-colors ${
+                        active
+                          ? "border-primary bg-primary text-primary-foreground font-medium"
+                          : "border-border bg-background text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {g}
+                    </button>
+                  )
+                })}
+              </div>
+              <div className="flex items-center gap-2 pt-1">
+                <Input
+                  maxLength={13}
+                  value={customGroup}
+                  onChange={(e) => setCustomGroup(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault()
+                      addCustomGroup()
+                    }
+                  }}
+                  placeholder="输入新分组名按回车预绑定…"
+                  className="h-7 bg-background text-xs"
+                />
+                <Button type="button" size="xs" variant="outline" disabled={!customGroup.trim()} onClick={addCustomGroup}>
+                  添加分组
+                </Button>
+              </div>
+            </div>
+          </Field>
+
+          {/* Event Category Multi-select */}
+          <Field
+            label="订阅事件类别"
+            hint={
+              selectedEvents.length === 0
+                ? "当前订阅：全部 7 类告警与安全事件"
+                : `仅推送已选的 ${selectedEvents.length} 类事件`
+            }
+          >
+            <div className="flex flex-wrap gap-1.5 rounded-xl border bg-muted/20 p-3">
+              <button
+                type="button"
+                onClick={() => setSelectedEvents([])}
+                className={`rounded-full border px-2.5 py-1 text-xs transition-colors ${
+                  selectedEvents.length === 0
+                    ? "border-primary bg-primary text-primary-foreground font-medium"
+                    : "border-border bg-background text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                全部事件
+              </button>
+              {EVENT_CATEGORIES.map((ev) => {
+                const active = selectedEvents.includes(ev.key)
+                return (
+                  <button
+                    key={ev.key}
+                    type="button"
+                    onClick={() => toggleEvent(ev.key)}
+                    className={`rounded-full border px-2.5 py-1 text-xs transition-colors ${
+                      active
+                        ? "border-primary bg-primary text-primary-foreground font-medium"
+                        : "border-border bg-background text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {ev.label}
+                  </button>
+                )
+              })}
+            </div>
+          </Field>
+
+          <OptionRow title="启用此通道" hint="关闭后暂停向该通道投递消息，配置予以保留" toggle>
+            <Switch checked={enabled} onCheckedChange={setEnabled} />
+          </OptionRow>
+
+          <DialogFooter className="border-t pt-4">
+            <Button type="button" variant="ghost" onClick={onClose}>
+              取消
+            </Button>
+            <Button type="submit" disabled={saving}>
+              {saving ? "保存中…" : "保存通道"}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function MultiChannelMatrix() {
+  const { nodes } = useStaticNodes()
+  const knownGroups = groupsOf(nodes)
+  const [channels, setChannels] = useState<NotifyChannel[] | null>(null)
+  const [editing, setEditing] = useState<Partial<NotifyChannel> | null>(null)
+  const [deleting, setDeleting] = useState<NotifyChannel | null>(null)
+  const [testingId, setTestingId] = useState<number | null>(null)
+  const [busyId, setBusyId] = useState<number | null>(null)
+
+  const load = useCallback(() => {
+    api<{ channels: NotifyChannel[] }>("/notify-channels")
+      .then((d) => setChannels(Array.isArray(d.channels) ? d.channels : []))
+      .catch((e: Error) => {
+        toast.error(e.message)
+        setChannels((prev) => prev ?? [])
+      })
+  }, [])
+
+  useEffect(() => {
+    load()
+  }, [load])
+
+  async function toggleEnabled(ch: NotifyChannel, enabled: boolean) {
+    setBusyId(ch.id)
+    try {
+      await api(`/notify-channels/${ch.id}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          name: ch.name,
+          kind: ch.kind,
+          target: ch.target,
+          groups: ch.groups,
+          events: ch.events,
+          enabled,
+        }),
+      })
+      setChannels((prev) => prev?.map((item) => (item.id === ch.id ? { ...item, enabled } : item)) ?? null)
+    } catch (err) {
+      toast.error((err as Error).message)
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  async function testChannel(ch: NotifyChannel) {
+    setTestingId(ch.id)
+    try {
+      await api(`/notify-channels/${ch.id}/test`, { method: "POST", body: "{}" })
+      toast.success(`测试通知已发往「${ch.name}」`)
+    } catch (err) {
+      toast.error((err as Error).message)
+    } finally {
+      setTestingId(null)
+    }
+  }
+
+  async function confirmRemove() {
+    if (!deleting) return
+    setBusyId(deleting.id)
+    try {
+      await api(`/notify-channels/${deleting.id}`, { method: "DELETE" })
+      toast.success(`已删除通道「${deleting.name}」`)
+      setDeleting(null)
+      load()
+    } catch (err) {
+      toast.error((err as Error).message)
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  return (
+    <Card className="gap-4 p-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <Route className="size-4 text-muted-foreground" />
+            <h3 className="text-sm font-medium">多通道分组告警路由</h3>
+            {channels && channels.length > 0 && (
+              <Badge variant="secondary" className="tnum font-normal">
+                {channels.filter((c) => c.enabled).length} / {channels.length} 启用
+              </Badge>
+            )}
+          </div>
+          <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+            支持同时配置多个独立命名的 Telegram、Bark、飞书、钉钉、企微、Discord 或 Webhook 通道，并按「节点分组 × 事件类型」智能路由。
+          </p>
+        </div>
+        <Button size="sm" onClick={() => setEditing({ kind: "feishu", groups: "", events: "", enabled: true })}>
+          <Plus className="size-4" /> 添加通道
+        </Button>
+      </div>
+
+      {channels && channels.length > 0 ? (
+        <div className="grid gap-3 sm:grid-cols-2">
+          {channels.map((ch) => {
+            const meta = CHANNEL_PLATFORMS[ch.kind] ?? CHANNEL_PLATFORMS.webhook
+            const groups = parseCsv(ch.groups)
+            const events = parseCsv(ch.events)
+            const eventNames = events.map((k) => EVENT_CATEGORIES.find((e) => e.key === k)?.label ?? k)
+            return (
+              <div
+                key={ch.id}
+                className={`flex flex-col justify-between gap-3 rounded-xl border p-4 transition-opacity ${
+                  ch.enabled ? "bg-muted/15" : "bg-muted/5 opacity-65"
+                }`}
+              >
+                <div className="space-y-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge variant="outline" className={`font-normal ${meta.badgeClass}`}>
+                          {meta.label}
+                        </Badge>
+                        <span className="truncate text-sm font-medium">{ch.name}</span>
+                      </div>
+                      <p className="tnum truncate font-mono text-[11px] text-muted-foreground" title={ch.target}>
+                        {ch.target}
+                      </p>
+                    </div>
+                    <Switch
+                      checked={ch.enabled}
+                      disabled={busyId === ch.id}
+                      aria-label={`启用 ${ch.name}`}
+                      onCheckedChange={(v) => toggleEnabled(ch, v)}
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap gap-1 text-[11px]">
+                    {groups.length === 0 ? (
+                      <Badge variant="secondary" className="font-normal">
+                        全站节点
+                      </Badge>
+                    ) : (
+                      groups.map((g) => (
+                        <Badge key={g} variant="secondary" className="font-normal">
+                          分组: {g}
+                        </Badge>
+                      ))
+                    )}
+                    {eventNames.length === 0 ? (
+                      <Badge variant="outline" className="font-normal text-muted-foreground">
+                        全部事件
+                      </Badge>
+                    ) : (
+                      eventNames.map((ev) => (
+                        <Badge key={ev} variant="outline" className="font-normal text-muted-foreground">
+                          {ev}
+                        </Badge>
+                      ))
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-end gap-1 border-t pt-2.5">
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    disabled={testingId === ch.id}
+                    onClick={() => testChannel(ch)}
+                  >
+                    <Send className="size-3" /> {testingId === ch.id ? "发送中…" : "测试"}
+                  </Button>
+                  <Button size="xs" variant="ghost" onClick={() => setEditing(ch)}>
+                    <Pencil className="size-3" /> 编辑
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    className="text-destructive hover:text-destructive"
+                    onClick={() => setDeleting(ch)}
+                  >
+                    <Trash2 className="size-3" /> 删除
+                  </Button>
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      ) : (
+        channels && (
+          <div className="rounded-xl border border-dashed py-7 text-center text-xs text-muted-foreground">
+            暂未添加多命名路由通道。点击右上角「添加通道」可创建飞书、钉钉、Bark、Discord、企微或分组专属 TG 机器人。
+          </div>
+        )
+      )}
+
+      {editing && (
+        <ChannelFormDialog
+          initial={editing}
+          knownGroups={knownGroups}
+          onClose={() => setEditing(null)}
+          onSaved={load}
+        />
+      )}
+
+      {deleting && (
+        <ConfirmDialog
+          title={`删除通知通道「${deleting.name}」？`}
+          description="删除后该通道将不再接收任何告警通知。"
+          confirmLabel="确认删除"
+          busy={busyId === deleting.id}
+          onClose={() => setDeleting(null)}
+          onConfirm={confirmRemove}
+        />
+      )}
+    </Card>
+  )
+}
 
 const KEYS = ["title", "message", "node", "event", "site", "time"] as const
 
@@ -49,7 +683,7 @@ function TemplatePreview({ template, site, json = false }: { template: string; s
   )
 }
 
-function ChannelCard({ title, configured, children }: { title: string; configured: boolean; children: React.ReactNode }) {
+function LegacyChannelCard({ title, configured, children }: { title: string; configured: boolean; children: React.ReactNode }) {
   return (
     <Card className="p-5">
       <details className="group">
@@ -66,10 +700,6 @@ function ChannelCard({ title, configured, children }: { title: string; configure
   )
 }
 
-/**
- * Isolated sub-component subscribing to `useStaticNodes()` so routine 2s metric pushes
- * never re-render the surrounding notification settings forms.
- */
 function AlertNodesCard() {
   const { nodes, refresh } = useStaticNodes()
   const [draft, setDraft] = useState<Map<number, boolean>>(new Map())
@@ -110,7 +740,7 @@ function AlertNodesCard() {
       <div>
         <h3 className="text-sm font-medium">启用告警的节点</h3>
         <p className="tnum mt-1 text-xs text-muted-foreground">
-          离线通知及系统资源（CPU / 内存 / 磁盘）高负载告警按节点启用，默认关闭。已开启{" "}
+          离线通知、系统资源超限、容器异常退出与硬盘健康告警按节点启用（处于维护静默期的节点自动抑制告警）。已开启{" "}
           {nodes.filter((n) => n.notify).length} / {nodes.length} 台
           {pending.length > 0 && <span className="text-foreground">，待保存：{pending.join("、")}</span>}
         </p>
@@ -137,11 +767,11 @@ export function Notify() {
     Object.fromEntries(keys.filter((k) => typeof s[k] === "string" && s[k] !== "").map((k) => [k, text(k)]))
   const secretHint = (k: string) => (s[`${k}_set`] ? "已设置，留空不变" : "未设置")
 
-  async function test() {
+  async function testAll() {
     setTesting(true)
     try {
       const { sent } = await api<{ sent: string[] }>("/notify/test", { method: "POST" })
-      toast.success(`测试通知已发送：${sent.join("、")}`)
+      toast.success(`全站测试通知已发送：${sent.join("、")}`)
     } catch (e) {
       toast.error((e as Error).message)
     } finally {
@@ -152,143 +782,34 @@ export function Notify() {
   function saveBaseRules() {
     const res = normalizeNotifyPatch(NOTIFY_BASE_RULES, (k) => text(k))
     if (!res.ok) return toast.error(res.error)
-    save({
-      ...res.patch,
-      notify_login: s?.notify_login === "off" ? "off" : "on",
-    }, "基础提醒规则已保存")
+    save(
+      {
+        ...res.patch,
+        notify_login: s?.notify_login === "off" ? "off" : "on",
+      },
+      "基础提醒规则已保存",
+    )
   }
 
-  function saveResourceRules() {
+  function saveResourceAndHardwareRules() {
     const res = normalizeNotifyPatch(NOTIFY_RESOURCE_RULES, (k) => {
       const rule = NOTIFY_RESOURCE_RULES.find((r) => r.key === k)!
       return s?.[k] === undefined ? rule.fallback : text(k)
     })
     if (!res.ok) return toast.error(res.error)
-    save(res.patch, "系统负载与网络质量阈值已保存")
+    save(
+      {
+        ...res.patch,
+        notify_container: s?.notify_container === "on" ? "on" : "off",
+        notify_smart: s?.notify_smart === "off" ? "off" : "on",
+      },
+      "负载、证书与容器/硬件健康规则已保存",
+    )
   }
 
   return (
     <div className="space-y-4">
-      <Card className="gap-4 p-5">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0 flex-1">
-            <h3 className="text-sm font-medium">通知渠道</h3>
-            <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-              Telegram 和 Webhook 配了哪个就发哪个，也可以同时启用。离线与资源负载通知按节点开启；流量、账单到期与 HTTPS 证书预警对配置了相应监控的目标自动生效。
-            </p>
-          </div>
-          <Button size="sm" variant="secondary" disabled={testing} onClick={test}>
-            <Send /> {testing ? "发送中…" : "发送测试"}
-          </Button>
-        </div>
-      </Card>
-
-      <ChannelCard title="Telegram" configured={!!s.notify_telegram_token_set && text("notify_telegram_chat") !== ""}>
-        <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Bot Token" hint={secretHint("notify_telegram_token")}>
-            <Input
-              type="password"
-              autoComplete="off"
-              placeholder={s.notify_telegram_token_set ? "••••••••" : "123456:ABC-DEF…"}
-              value={text("notify_telegram_token")}
-              onChange={(e) => set("notify_telegram_token", e.target.value)}
-            />
-          </Field>
-          <Field label="Chat ID" hint="数字 ID，群组是负数；公开频道可填 @频道名">
-            <Input
-              value={text("notify_telegram_chat")}
-              onChange={(e) => set("notify_telegram_chat", e.target.value)}
-              placeholder="-1001234567890"
-            />
-          </Field>
-        </div>
-        <Field label="消息模板" hint={`纯文本。占位符 ${PLACEHOLDERS}`}>
-          <textarea
-            rows={3}
-            className={TEXTAREA}
-            value={text("notify_telegram_text")}
-            onChange={(e) => set("notify_telegram_text", e.target.value)}
-          />
-        </Field>
-        <TemplatePreview template={text("notify_telegram_text")} site={text("site_name") || "Lee-probe"} />
-        <div className="flex gap-2">
-          <Button
-            size="sm"
-            onClick={() =>
-              save({
-                notify_telegram_chat: text("notify_telegram_chat"),
-                notify_telegram_text: text("notify_telegram_text"),
-                ...typed("notify_telegram_token"),
-              })
-            }
-          >
-            保存 Telegram
-          </Button>
-          {s.notify_telegram_token_set && (
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => save({ notify_telegram_token: "", notify_telegram_chat: "" }, "已清除 Telegram")}
-            >
-              清除
-            </Button>
-          )}
-        </div>
-      </ChannelCard>
-
-      <ChannelCard title="Webhook" configured={!!s.notify_webhook_url_set}>
-        <Field label="URL" hint={secretHint("notify_webhook_url")}>
-          <Input
-            type="password"
-            autoComplete="off"
-            placeholder={s.notify_webhook_url_set ? "••••••••" : "https://…"}
-            value={text("notify_webhook_url")}
-            onChange={(e) => set("notify_webhook_url", e.target.value)}
-          />
-        </Field>
-        <Field label="请求头" hint={`可选，一行一个。${s.notify_webhook_headers_set ? "已设置，留空不变" : ""}`}>
-          <textarea
-            rows={2}
-            className={TEXTAREA}
-            placeholder={s.notify_webhook_headers_set ? "••••••••" : "Authorization: Bearer xxx"}
-            value={text("notify_webhook_headers")}
-            onChange={(e) => set("notify_webhook_headers", e.target.value)}
-          />
-        </Field>
-        <Field label="请求体" hint={`以 POST 发送，Content-Type 为 application/json。占位符 ${PLACEHOLDERS}，须写在引号内`}>
-          <textarea
-            rows={4}
-            className={TEXTAREA}
-            value={text("notify_webhook_body")}
-            onChange={(e) => set("notify_webhook_body", e.target.value)}
-          />
-        </Field>
-        <TemplatePreview template={text("notify_webhook_body")} site={text("site_name") || "Lee-probe"} json />
-        <div className="flex gap-2">
-          <Button
-            size="sm"
-            onClick={() =>
-              save({ notify_webhook_body: text("notify_webhook_body"), ...typed("notify_webhook_url", "notify_webhook_headers") })
-            }
-          >
-            保存 Webhook
-          </Button>
-          {s.notify_webhook_headers_set && (
-            <Button size="sm" variant="ghost" onClick={() => save({ notify_webhook_headers: "" }, "已清除请求头")}>
-              清除请求头
-            </Button>
-          )}
-          {s.notify_webhook_url_set && (
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => save({ notify_webhook_url: "", notify_webhook_headers: "" }, "已清除 Webhook")}
-            >
-              清除
-            </Button>
-          )}
-        </div>
-      </ChannelCard>
+      <MultiChannelMatrix />
 
       <AlertNodesCard />
 
@@ -347,12 +868,12 @@ export function Notify() {
         </div>
       </Card>
 
-      {/* Card Group 2: Multi-dimensional System Resource, Packet Loss & SSL Cert Thresholds */}
+      {/* Card Group 2: Multi-dimensional System Resource, Loss, SSL Cert, Container & SMART */}
       <Card className="gap-4 p-5">
         <div>
-          <h3 className="text-sm font-medium">系统负载与网络质量阈值告警</h3>
+          <h3 className="text-sm font-medium">系统负载、网络质量与容器 / 硬盘健康告警</h3>
           <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-            填 <code>0</code> 关闭对应项。当节点资源使用率或探测丢包持续超过阈值时推送告警，恢复正常后自动通知；HTTPS 证书预警在剩余有效天数不足设定值时提醒。
+            数值项填 <code>0</code> 关闭。当资源占用、探测丢包持续超阈值，或容器意外退出、物理盘 S.M.A.R.T. 寿命告警时推送通知。
           </p>
         </div>
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -389,7 +910,7 @@ export function Notify() {
               placeholder="0"
             />
           </Field>
-          <Field label="探测丢包率阈值（%）" hint="0–100，TCP / HTTP 拨测丢包率达到该比例告警，填 0 关闭">
+          <Field label="探测丢包率阈值（%）" hint="0–100，TCP / ICMP / HTTP 拨测丢包率超限告警，填 0 关闭">
             <Input
               type="number"
               min={0}
@@ -412,12 +933,155 @@ export function Notify() {
             />
           </Field>
         </div>
+
+        <div className="grid gap-3 pt-1 sm:grid-cols-2">
+          <OptionRow
+            title="Docker / Podman 容器异常退出告警"
+            hint="节点上原本运行中的容器变为 exited / dead 异常状态时告警"
+            toggle
+          >
+            <Switch
+              checked={s.notify_container === "on"}
+              onCheckedChange={(v) => set("notify_container", v ? "on" : "off")}
+            />
+          </OptionRow>
+          <OptionRow
+            title="硬盘 S.M.A.R.T. 寿命临界预警"
+            hint="物理硬盘健康状态变为 warn / crit 或磨损度临界时立即告警"
+            toggle
+          >
+            <Switch
+              checked={s.notify_smart !== "off"}
+              onCheckedChange={(v) => set("notify_smart", v ? "on" : "off")}
+            />
+          </OptionRow>
+        </div>
+
         <div>
-          <Button size="sm" onClick={saveResourceRules}>
-            保存阈值告警
+          <Button size="sm" onClick={saveResourceAndHardwareRules}>
+            保存负载与硬件规则
           </Button>
         </div>
       </Card>
+
+      {/* Legacy Built-in Default Channels (100% Backward Compatible) */}
+      <div className="space-y-3 pt-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+          <span className="text-xs font-medium text-muted-foreground">
+            全局默认兼容渠道（支持自定义消息模板，接收全站全类别事件）
+          </span>
+          <Button size="xs" variant="outline" disabled={testing} onClick={testAll}>
+            <Send className="size-3" /> {testing ? "发送中…" : "测试全部生效渠道"}
+          </Button>
+        </div>
+
+        <LegacyChannelCard title="默认 Telegram（模板自定义）" configured={!!s.notify_telegram_token_set && text("notify_telegram_chat") !== ""}>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Bot Token" hint={secretHint("notify_telegram_token")}>
+              <Input
+                type="password"
+                autoComplete="off"
+                placeholder={s.notify_telegram_token_set ? "••••••••" : "123456:ABC-DEF…"}
+                value={text("notify_telegram_token")}
+                onChange={(e) => set("notify_telegram_token", e.target.value)}
+              />
+            </Field>
+            <Field label="Chat ID" hint="数字 ID，群组是负数；公开频道可填 @频道名">
+              <Input
+                value={text("notify_telegram_chat")}
+                onChange={(e) => set("notify_telegram_chat", e.target.value)}
+                placeholder="-1001234567890"
+              />
+            </Field>
+          </div>
+          <Field label="消息模板" hint={`纯文本。占位符 ${PLACEHOLDERS}`}>
+            <textarea
+              rows={3}
+              className={TEXTAREA}
+              value={text("notify_telegram_text")}
+              onChange={(e) => set("notify_telegram_text", e.target.value)}
+            />
+          </Field>
+          <TemplatePreview template={text("notify_telegram_text")} site={text("site_name") || "Lee-probe"} />
+          <div className="flex gap-2">
+            <Button
+              size="sm"
+              onClick={() =>
+                save({
+                  notify_telegram_chat: text("notify_telegram_chat"),
+                  notify_telegram_text: text("notify_telegram_text"),
+                  ...typed("notify_telegram_token"),
+                })
+              }
+            >
+              保存默认 Telegram
+            </Button>
+            {s.notify_telegram_token_set && (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => save({ notify_telegram_token: "", notify_telegram_chat: "" }, "已清除默认 Telegram")}
+              >
+                清除
+              </Button>
+            )}
+          </div>
+        </LegacyChannelCard>
+
+        <LegacyChannelCard title="默认 Webhook（JSON 模板自定义）" configured={!!s.notify_webhook_url_set}>
+          <Field label="URL" hint={secretHint("notify_webhook_url")}>
+            <Input
+              type="password"
+              autoComplete="off"
+              placeholder={s.notify_webhook_url_set ? "••••••••" : "https://…"}
+              value={text("notify_webhook_url")}
+              onChange={(e) => set("notify_webhook_url", e.target.value)}
+            />
+          </Field>
+          <Field label="请求头" hint={`可选，一行一个。${s.notify_webhook_headers_set ? "已设置，留空不变" : ""}`}>
+            <textarea
+              rows={2}
+              className={TEXTAREA}
+              placeholder={s.notify_webhook_headers_set ? "••••••••" : "Authorization: Bearer xxx"}
+              value={text("notify_webhook_headers")}
+              onChange={(e) => set("notify_webhook_headers", e.target.value)}
+            />
+          </Field>
+          <Field label="请求体" hint={`以 POST 发送，Content-Type 为 application/json。占位符 ${PLACEHOLDERS}，须写在引号内`}>
+            <textarea
+              rows={4}
+              className={TEXTAREA}
+              value={text("notify_webhook_body")}
+              onChange={(e) => set("notify_webhook_body", e.target.value)}
+            />
+          </Field>
+          <TemplatePreview template={text("notify_webhook_body")} site={text("site_name") || "Lee-probe"} json />
+          <div className="flex gap-2">
+            <Button
+              size="sm"
+              onClick={() =>
+                save({ notify_webhook_body: text("notify_webhook_body"), ...typed("notify_webhook_url", "notify_webhook_headers") })
+              }
+            >
+              保存默认 Webhook
+            </Button>
+            {s.notify_webhook_headers_set && (
+              <Button size="sm" variant="ghost" onClick={() => save({ notify_webhook_headers: "" }, "已清除请求头")}>
+                清除请求头
+              </Button>
+            )}
+            {s.notify_webhook_url_set && (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => save({ notify_webhook_url: "", notify_webhook_headers: "" }, "已清除默认 Webhook")}
+              >
+                清除
+              </Button>
+            )}
+          </div>
+        </LegacyChannelCard>
+      </div>
     </div>
   )
 }

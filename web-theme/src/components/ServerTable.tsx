@@ -2,8 +2,8 @@ import { memo } from "@/lib/memo"
 import { useMemo, useState } from "preact/hooks"
 import type { Node } from "@/lib/api"
 import type { TargetCurrency } from "@/lib/config"
-import { BillingBadges, CountryFlag, RemarkPills, TempBadge } from "@/components/Badges"
-import { IconChevronDown, IconChevronRight, IconSort, OsIcon } from "@/components/Icons"
+import { BillingBadges, CountryFlag, RemarkPills, TempBadge, WorkloadBadges } from "@/components/Badges"
+import { IconChevronDown, IconChevronRight, IconShare, IconSort, OsIcon } from "@/components/Icons"
 import { MiniBar } from "@/components/Meter"
 import { cn } from "@/lib/cn"
 import {
@@ -17,6 +17,7 @@ import {
   distroShort,
   expiresIn,
   FOREVER,
+  isInMaintenance,
   money,
   monthUsage,
   osName,
@@ -37,12 +38,14 @@ export function ServerTable({
   showBilling,
   targetCurrency,
   onOpen,
+  onShare,
   onWarmDetail,
 }: {
   nodes: Node[]
   showBilling: boolean
   targetCurrency: TargetCurrency
   onOpen: (id: number) => void
+  onShare: (node: Node) => void
   onWarmDetail: () => void
 }) {
   const [sortBy, setSortBy] = useState<SortField>("default")
@@ -136,6 +139,7 @@ export function ServerTable({
               showBilling={showBilling}
               targetCurrency={targetCurrency}
               onOpen={onOpen}
+              onShare={onShare}
               onWarmDetail={onWarmDetail}
             />
           ))}
@@ -151,6 +155,7 @@ const TableRowItem = memo(function TableRowItem({
   showBilling,
   targetCurrency,
   onOpen,
+  onShare,
   onWarmDetail,
 }: {
   node: Node
@@ -158,11 +163,13 @@ const TableRowItem = memo(function TableRowItem({
   showBilling: boolean
   targetCurrency: TargetCurrency
   onOpen: (id: number) => void
+  onShare: (node: Node) => void
   onWarmDetail: () => void
 }) {
   const [expanded, setExpanded] = useState(false)
   const m = node.online ? node.metrics : null
   const isDep = deployed(node)
+  const inMaint = isInMaintenance(node)
   const base = baseOf(node)
   const mUsed = monthUsage(node)
   const memPct = m ? percent(m.mem_used, m.mem_total) : null
@@ -178,7 +185,7 @@ const TableRowItem = memo(function TableRowItem({
         onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), setExpanded((v) => !v))}
         className={cn(
           "cursor-pointer transition-colors hover:bg-accent/55",
-          !node.online && isDep && "bg-danger/[0.03]",
+          !node.online && isDep && (inMaint ? "bg-maint/[0.03]" : "bg-danger/[0.03]"),
           expanded && "bg-accent/40",
         )}
       >
@@ -191,13 +198,20 @@ const TableRowItem = memo(function TableRowItem({
             <span
               className={cn(
                 "size-2 shrink-0 rounded-full",
-                node.online ? "bg-online dot-pulse" : isDep ? "bg-danger" : "bg-muted-foreground/40",
+                inMaint
+                  ? "bg-maint"
+                  : node.online
+                    ? "bg-online dot-pulse"
+                    : isDep
+                      ? "bg-danger"
+                      : "bg-muted-foreground/40",
               )}
             />
             <CountryFlag code={node.country} />
             <span className="max-w-44 truncate font-medium text-foreground" title={node.name}>
               {node.name}
             </span>
+            <WorkloadBadges node={node} compact />
             {m?.temp && <TempBadge temp={m.temp} />}
           </div>
         </td>
@@ -212,7 +226,13 @@ const TableRowItem = memo(function TableRowItem({
 
         {/* Uptime */}
         <td className="tnum px-2.5 py-2 text-muted-foreground max-md:hidden">
-          {node.online ? (m ? shortUptime(m.uptime) : "—") : <span className="text-danger">离线</span>}
+          {inMaint ? (
+            <span className="font-medium text-maint">维护中</span>
+          ) : node.online ? (
+            m ? shortUptime(m.uptime) : "—"
+          ) : (
+            <span className="text-danger">离线</span>
+          )}
         </td>
 
         {/* Load */}
@@ -292,6 +312,7 @@ const TableRowItem = memo(function TableRowItem({
               showBilling={showBilling}
               targetCurrency={targetCurrency}
               onOpen={() => onOpen(node.id)}
+              onShare={() => onShare(node)}
             />
           </td>
         </tr>
@@ -305,11 +326,13 @@ function InlineNodeSummary({
   showBilling,
   targetCurrency,
   onOpen,
+  onShare,
 }: {
   node: Node
   showBilling: boolean
   targetCurrency: TargetCurrency
   onOpen: () => void
+  onShare: () => void
 }) {
   const m = node.online ? node.metrics : null
   const base = baseOf(node)
@@ -330,16 +353,29 @@ function InlineNodeSummary({
           </span>
           <RemarkPills node={node} />
         </div>
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation()
-            onOpen()
-          }}
-          className="inline-flex items-center gap-1 rounded-lg bg-primary px-3 py-1 text-xs font-medium text-primary-foreground shadow-2xs transition-opacity hover:opacity-90"
-        >
-          进入完整监控页 →
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation()
+              onShare()
+            }}
+            className="inline-flex items-center gap-1 rounded-lg border bg-card px-2.5 py-1 text-xs font-medium text-foreground shadow-2xs transition-colors hover:bg-accent"
+          >
+            <IconShare className="size-3.5 text-brand" />
+            分享 / 出鸡卡
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation()
+              onOpen()
+            }}
+            className="inline-flex items-center gap-1 rounded-lg bg-primary px-3 py-1 text-xs font-medium text-primary-foreground shadow-2xs transition-opacity hover:opacity-90"
+          >
+            进入完整监控页 →
+          </button>
+        </div>
       </div>
 
       <div className="tnum grid gap-x-6 gap-y-1.5 sm:grid-cols-2 lg:grid-cols-4">

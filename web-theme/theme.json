@@ -1,8 +1,8 @@
 {
   "name": "Aurora Flagship",
   "short": "default",
-  "description": "新一代极致轻量、高颜值、四视图合一旗舰默认状态监控主题",
-  "version": "2.0.0",
+  "description": "新一代极致轻量、高颜值、五视图合一旗舰默认状态监控主题 (v3.0)",
+  "version": "3.0.0",
   "author": "Lee-probe",
   "url": "https://github.com/Lee-probe/Lee-probe",
   "config": [
@@ -23,7 +23,8 @@
         { "value": "grid", "label": "灵动卡片 (Grid)" },
         { "value": "compact", "label": "紧凑横条 (Compact)" },
         { "value": "table", "label": "极客表格 (Table)" },
-        { "value": "matrix", "label": "三网延迟矩阵 (Matrix)" }
+        { "value": "matrix", "label": "三网延迟矩阵 (Matrix)" },
+        { "value": "map", "label": "全球脉冲地图 (Map)" }
       ]
     },
     {

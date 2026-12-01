@@ -780,11 +780,27 @@ export function LatencyChart({
         const smoothedLat = despike(rawPoints.map((p) => p.latency), win)
         const loSmoothed = despike(rawPoints.map((p) => p.band?.[0] ?? p.latency), win)
         const hiSmoothed = despike(rawPoints.map((p) => p.band?.[1] ?? p.latency), win)
+        // Compute mean RFC-style consecutive round-trip jitter (ms)
+        let jitterSum = 0
+        let jitterCount = 0
+        let prevValid: number | null = null
+        for (const p of rawPoints) {
+          if (p.latency !== null && p.latency >= 0) {
+            if (prevValid !== null) {
+              jitterSum += Math.abs(p.latency - prevValid)
+              jitterCount++
+            }
+            prevValid = p.latency
+          }
+        }
+        const avgJitter = jitterCount > 0 ? jitterSum / jitterCount : null
+
         return {
           id,
           name,
           color: probeColor(name, index),
           windowLoss: loss?.[id] ?? 0,
+          avgJitter,
           points: rawPoints.map((p, i) => ({
             ts: p.ts * 1000,
             raw: p.latency,
@@ -1156,6 +1172,11 @@ export function LatencyChart({
                 }}
               />
               <span className="font-medium">{s.name}</span>
+              {s.avgJitter !== null && (
+                <span className="tnum text-[10px] text-muted-foreground" title="窗口平均往返抖动 (Jitter)">
+                  ±{Math.round(s.avgJitter)}ms
+                </span>
+              )}
               {s.windowLoss > 0 && (
                 <span className="tnum rounded bg-danger/12 px-1 py-px text-[10px] font-medium text-danger">
                   丢 {s.windowLoss < 1 ? "<1" : s.windowLoss.toFixed(1)}%

@@ -209,6 +209,55 @@ export const IconRefresh = (p: IconProps) => (
   </Svg>
 )
 
+export const IconGlobe = (p: IconProps) => (
+  <Svg {...p}>
+    <circle cx="12" cy="12" r="9" />
+    <path d="M3.6 9h16.8M3.6 15h16.8M12 3a14.5 14.5 0 0 0 0 18M12 3a14.5 14.5 0 0 1 0 18" />
+  </Svg>
+)
+
+export const IconShare = (p: IconProps) => (
+  <Svg {...p}>
+    <rect x="3" y="4" width="18" height="16" rx="2.5" />
+    <path d="M7.5 9.5h5M7.5 14h3.5M15.5 14.5l2-2-2-2" />
+  </Svg>
+)
+
+export const IconCopy = (p: IconProps) => (
+  <Svg {...p}>
+    <rect x="9" y="9" width="11" height="11" rx="2" />
+    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+  </Svg>
+)
+
+export const IconCheck = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="m5 12.5 4.5 4.5L19 7.5" />
+  </Svg>
+)
+
+export const IconDownload = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M12 3v12m0 0-4.5-4.5M12 15l4.5-4.5M4 19.5h16" />
+  </Svg>
+)
+
+export const IconContainer = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z" />
+    <path d="m3.3 7 8.7 5 8.7-5M12 22V12" />
+  </Svg>
+)
+
+export const IconGpu = (p: IconProps) => (
+  <Svg {...p}>
+    <rect x="2.5" y="6" width="19" height="11" rx="2" />
+    <circle cx="8.5" cy="11.5" r="2.5" />
+    <circle cx="15.5" cy="11.5" r="2.5" />
+    <path d="M6 17v2.5M10 17v2.5M18 6V3.5" />
+  </Svg>
+)
+
 type DistroDef = { key: string; hex: string; path: string }
 
 /** Hand-tuned crisp vector brand marks for common VPS operating systems (< 2.2 KB total). */

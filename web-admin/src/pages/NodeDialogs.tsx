@@ -11,7 +11,7 @@ import { Field, OptionRow, Segments } from "@/components/common"
 import { CountryPicker, nameText, NodePicker } from "@/components/pickers"
 import { SuggestInput, ZoneInput } from "@/components/suggest"
 import { api, batchNodes, changes, gbOf, type Node, trafficCorrection } from "@/lib/api"
-import { addMonths, clockSeconds, clockTime, cycleMonths, utcOffset } from "@/lib/format"
+import { addMonths, clockSeconds, clockTime, cycleMonths, uptime, utcOffset } from "@/lib/format"
 import { unresolvedOf, useSettings, zonesOf } from "@/lib/settings"
 
 // Counters the panel can correct after migration or an accounting error.
@@ -286,6 +286,7 @@ export function NodeForm({ node, nodes, onClose, onSaved }: {
       billing_cycle: cycleMonths(cycle) === months ? node.billing_cycle : cycle,
       expires_at: form.expires_at || null,
       notify: !!form.notify,
+      mute_until: form.mute_until ?? 0,
       ipv4_pin: (form.ipv4_pin ?? "").trim(),
       ipv6_pin: (form.ipv6_pin ?? "").trim(),
       country_pin: (form.country_pin ?? "").trim().toUpperCase(),
@@ -409,9 +410,48 @@ export function NodeForm({ node, nodes, onClose, onSaved }: {
                   <OptionRow title="公开显示" hint="关闭后只在管理后台可见" toggle>
                     <Switch checked={form.public} onCheckedChange={(v) => set("public", v)} />
                   </OptionRow>
-                  <OptionRow title="离线通知" hint="掉线超过宽限期、恢复时各推一条" toggle>
+                  <OptionRow title="离线与负载告警" hint="掉线、高负载或硬件异常时推送通知" toggle>
                     <Switch checked={!!form.notify} onCheckedChange={(v) => set("notify", v)} />
                   </OptionRow>
+                </div>
+                <div className="space-y-2 rounded-lg border bg-muted/30 px-3 py-2.5 text-sm">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="font-medium">计划维护静默窗口</div>
+                      <div className="tnum text-xs text-muted-foreground">
+                        {(form.mute_until ?? 0) > Math.floor(Date.now() / 1000)
+                          ? `维护静默中（剩余 ${uptime((form.mute_until ?? 0) - Math.floor(Date.now() / 1000))}），期间抑制所有告警`
+                          : "未开启维护窗口；变更系统或重启机器前可临时静默告警"}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {[
+                      [1, "维护 1 小时"],
+                      [4, "维护 4 小时"],
+                      [24, "维护 24 小时"],
+                    ].map(([hrs, label]) => (
+                      <Button
+                        key={hrs}
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        onClick={() => set("mute_until", Math.floor(Date.now() / 1000) + Number(hrs) * 3600)}
+                      >
+                        {label}
+                      </Button>
+                    ))}
+                    {(form.mute_until ?? 0) > Math.floor(Date.now() / 1000) && (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => set("mute_until", 0)}
+                      >
+                        取消维护
+                      </Button>
+                    )}
+                  </div>
                 </div>
               </div>
             )}

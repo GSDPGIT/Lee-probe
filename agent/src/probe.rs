@@ -1,14 +1,18 @@
-//! TCP, HTTP, and HTTPS service probing plus zero-dependency ASN.1 DER X.509
-//! certificate `notAfter` expiration inspection.
+//! TCP, ICMP, HTTP, and HTTPS service probing, RFC 3550 interarrival jitter
+//! estimation, and zero-dependency ASN.1 DER X.509 `notAfter` inspection.
 
 use std::net::{IpAddr, SocketAddr};
+use std::process::Stdio;
 use std::sync::Arc;
+#[cfg(target_os = "linux")]
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rustls::pki_types::ServerName;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::process::Command;
 use tokio_rustls::TlsConnector;
 
 use crate::collect;
@@ -18,6 +22,13 @@ pub const MAX_PING_TASKS: usize = 64;
 
 /// Deadline for a single TCP SYN handshake, strictly below Linux's 1 s initial RTO.
 pub const HANDSHAKE_DEADLINE: Duration = Duration::from_millis(900);
+
+/// Deadline for a single ICMP Echo round-trip.
+#[cfg(target_os = "linux")]
+const ICMP_DEADLINE: Duration = Duration::from_millis(1000);
+
+/// Outer deadline for OS `ping` CLI fallback subprocesses.
+const PING_CLI_DEADLINE: Duration = Duration::from_millis(1200);
 
 /// Deadline for DNS resolution on HTTP/HTTPS probes before dropping the sample.
 const HTTP_DNS_DEADLINE: Duration = Duration::from_secs(3);
@@ -33,6 +44,13 @@ const MAX_HEADER_BYTES: usize = 8 * 1024;
 
 /// Maximum HTTP response body bytes inspected when matching `expect_keyword`.
 const MAX_BODY_BYTES: usize = 16 * 1024;
+
+/// Signature payload carried inside 16-byte ICMP Echo Request packets.
+#[cfg(any(target_os = "linux", test))]
+const ICMP_ECHO_MAGIC: [u8; 8] = *b"LEEPROBE";
+
+#[cfg(target_os = "linux")]
+static ICMP_SEQ: AtomicU16 = AtomicU16::new(1);
 
 fn default_kind() -> String {
     "tcp".to_owned()
@@ -56,6 +74,8 @@ pub struct PingResult {
     pub task_id: i64,
     pub latency_ms: i32,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub jitter_ms: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub status_code: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cert_days: Option<i64>,
@@ -63,12 +83,37 @@ pub struct PingResult {
 
 impl PingResult {
     fn failed(task_id: i64) -> Self {
-        Self { task_id, latency_ms: -1, status_code: None, cert_days: None }
+        Self { task_id, latency_ms: -1, jitter_ms: None, status_code: None, cert_days: None }
     }
 }
 
-/// Runs one probe round (`tcp` or `http`), returning `None` only when DNS name
-/// resolution overruns its deadline so slow resolvers omit samples instead of
+/// Per-task RFC 3550 smoothed interarrival jitter estimator (`J += (|D| - J) / 16.0`).
+#[derive(Default, Clone, Debug)]
+pub struct JitterEstimator {
+    prev_latency_ms: Option<i32>,
+    jitter: f64,
+}
+
+impl JitterEstimator {
+    pub fn update(&mut self, latency_ms: i32) -> Option<i32> {
+        if latency_ms < 0 {
+            return None;
+        }
+        let out = match self.prev_latency_ms {
+            Some(prev) => {
+                let diff = f64::from(latency_ms.abs_diff(prev));
+                self.jitter += (diff - self.jitter) / 16.0;
+                Some((self.jitter.round() as i32).max(0))
+            }
+            None => None,
+        };
+        self.prev_latency_ms = Some(latency_ms);
+        out
+    }
+}
+
+/// Runs one probe round (`tcp`, `icmp`, or `http`), returning `None` only when DNS
+/// name resolution overruns its deadline so slow resolvers omit samples instead of
 /// recording artificial packet loss.
 pub async fn execute_probe(
     task: &PingTask,
@@ -77,9 +122,24 @@ pub async fn execute_probe(
 ) -> Option<PingResult> {
     if task.kind.eq_ignore_ascii_case("http") || task.kind.eq_ignore_ascii_case("https") {
         http_probe(task, allow_private, tls_cfg).await
+    } else if task.kind.eq_ignore_ascii_case("icmp") {
+        let latency = icmp_ping(&task.target, allow_private).await?;
+        Some(PingResult {
+            task_id: task.id,
+            latency_ms: latency,
+            jitter_ms: None,
+            status_code: None,
+            cert_days: None,
+        })
     } else {
         let latency = tcp_ping(&task.target, allow_private).await?;
-        Some(PingResult { task_id: task.id, latency_ms: latency, status_code: None, cert_days: None })
+        Some(PingResult {
+            task_id: task.id,
+            latency_ms: latency,
+            jitter_ms: None,
+            status_code: None,
+            cert_days: None,
+        })
     }
 }
 
@@ -114,6 +174,329 @@ pub async fn handshake(addresses: impl Iterator<Item = SocketAddr>) -> i32 {
     -1
 }
 
+// ---- Unprivileged ICMP Echo Probing + Cross-Platform `ping` Fallback ----
+
+/// Strips optional scheme, `:port`, or `[IPv6]:port` brackets so `icmp` targets
+/// accept bare IPs (`203.0.113.1`, `2001:4860:4860::8888`), `host:port`, or domain names.
+pub fn extract_icmp_host(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace() || b == b'@')
+    {
+        return None;
+    }
+    let no_scheme = match trimmed.split_once("://") {
+        Some((_, rest)) => rest,
+        None => trimmed,
+    };
+    let authority = no_scheme.split('/').next().unwrap_or(no_scheme);
+    if authority.is_empty() {
+        return None;
+    }
+    if authority.parse::<IpAddr>().is_ok() {
+        return Some(authority);
+    }
+    if let Some(after_open) = authority.strip_prefix('[') {
+        let (v6, tail) = after_open.split_once(']')?;
+        if v6.is_empty() {
+            return None;
+        }
+        if !tail.is_empty() {
+            let port_str = tail.strip_prefix(':')?;
+            let _ = port_str.parse::<u16>().ok().filter(|&p| p > 0)?;
+        }
+        return Some(v6);
+    }
+    if let Some((host, port_str)) = authority.rsplit_once(':') {
+        if !host.is_empty() && !host.contains(':') && port_str.parse::<u16>().is_ok() {
+            return Some(host);
+        }
+    }
+    if authority.contains(':') {
+        return None;
+    }
+    Some(authority)
+}
+
+/// Computes RFC 1071 ones'-complement Internet checksum.
+#[cfg(any(target_os = "linux", test))]
+pub fn icmp_checksum(data: &[u8]) -> u16 {
+    let mut sum = 0u32;
+    let mut chunks = data.chunks_exact(2);
+    for pair in &mut chunks {
+        sum += u32::from(u16::from_be_bytes([pair[0], pair[1]]));
+    }
+    if let &[rem] = chunks.remainder() {
+        sum += u32::from(u16::from_be_bytes([rem, 0]));
+    }
+    while (sum >> 16) != 0 {
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    !(sum as u16)
+}
+
+/// Builds a 16-byte ICMP (type 8) or ICMPv6 (type 128) Echo Request packet.
+#[cfg(any(target_os = "linux", test))]
+pub fn build_icmp_echo_request(is_ipv6: bool, ident: u16, seq: u16, payload: &[u8; 8]) -> [u8; 16] {
+    let mut pkt = [0u8; 16];
+    pkt[0] = if is_ipv6 { 128 } else { 8 };
+    pkt[1] = 0;
+    pkt[4..6].copy_from_slice(&ident.to_be_bytes());
+    pkt[6..8].copy_from_slice(&seq.to_be_bytes());
+    pkt[8..16].copy_from_slice(payload);
+    let csum = icmp_checksum(&pkt);
+    pkt[2..4].copy_from_slice(&csum.to_be_bytes());
+    pkt
+}
+
+/// Validates an incoming ICMP (type 0) or ICMPv6 (type 129) Echo Reply packet,
+/// handling both bare `SOCK_DGRAM` ICMP frames and IPv4-header-prefixed frames.
+#[cfg(any(target_os = "linux", test))]
+pub fn parse_icmp_echo_reply(
+    is_ipv6: bool,
+    raw: &[u8],
+    expected_seq: u16,
+    expected_payload: &[u8; 8],
+) -> bool {
+    let icmp = if !is_ipv6 && raw.len() >= 20 && (raw[0] >> 4) == 4 && raw[0] != 0 {
+        let ihl = usize::from(raw[0] & 0x0f) * 4;
+        if ihl < 20 || raw.len() < ihl + 16 {
+            return false;
+        }
+        &raw[ihl..]
+    } else {
+        raw
+    };
+    if icmp.len() < 16 {
+        return false;
+    }
+    let expected_type = if is_ipv6 { 129 } else { 0 };
+    if icmp[0] != expected_type || icmp[1] != 0 {
+        return false;
+    }
+    let seq = u16::from_be_bytes([icmp[6], icmp[7]]);
+    seq == expected_seq && &icmp[8..16] == expected_payload
+}
+
+/// Extracts integer millisecond RTT from cross-platform `ping` stdout (`Linux`, `macOS`,
+/// `FreeBSD`, and localized `Windows` output such as `time=12.4 ms`, `time<1ms`, `时间=8ms`).
+pub fn parse_ping_output(stdout: &str) -> Option<i32> {
+    for line in stdout.lines() {
+        let lower = line.to_ascii_lowercase();
+        // Match explicit `time=` / `time<` / `temps=` / `zeit=` first.
+        for marker in ["time=", "time<", "temps=", "temps<", "zeit=", "zeit<"] {
+            if let Some(idx) = lower.find(marker) {
+                if marker.ends_with('<') {
+                    return Some(0);
+                }
+                if let Some(ms) = parse_ms_number(&lower[idx + marker.len()..]) {
+                    return Some(ms);
+                }
+            }
+        }
+        // Fallback for non-Latin locales on Windows (e.g. `字节=32 时间=14ms TTL=56` or `时间<1ms`):
+        // look for `<digits>ms` preceded by `=` or `<` (excluding `-w` / timeout banners).
+        if lower.contains("ttl=") || lower.contains("hlim=") {
+            for (i, b) in lower.bytes().enumerate() {
+                if b == b'<' && lower[i + 1..].starts_with("1ms") {
+                    return Some(0);
+                }
+                if b == b'=' {
+                    if let Some((ms, unit_after)) = parse_ms_with_unit(&lower[i + 1..]) {
+                        if unit_after {
+                            return Some(ms);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_ms_number(s: &str) -> Option<i32> {
+    let trimmed = s.trim_start();
+    let len = trimmed.bytes().take_while(|b| b.is_ascii_digit() || *b == b'.').count();
+    if len == 0 {
+        return None;
+    }
+    let val = trimmed[..len].parse::<f64>().ok()?;
+    if !val.is_finite() || val < 0.0 {
+        return None;
+    }
+    Some((val.round() as i64).min(i64::from(i32::MAX)) as i32)
+}
+
+fn parse_ms_with_unit(s: &str) -> Option<(i32, bool)> {
+    let trimmed = s.trim_start();
+    let len = trimmed.bytes().take_while(|b| b.is_ascii_digit() || *b == b'.').count();
+    if len == 0 {
+        return None;
+    }
+    let val = trimmed[..len].parse::<f64>().ok()?;
+    let rest = trimmed[len..].trim_start();
+    let has_ms = rest.starts_with("ms");
+    Some(((val.round() as i64).min(i64::from(i32::MAX)) as i32, has_ms))
+}
+
+pub async fn icmp_ping(target: &str, allow_private: bool) -> Option<i32> {
+    let Some(host) = extract_icmp_host(target) else {
+        return Some(-1);
+    };
+
+    let mut ips: Vec<IpAddr> = Vec::with_capacity(MAX_PING_ADDRS);
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        if !allow_private && !collect::is_public(ip) {
+            return Some(-1);
+        }
+        ips.push(ip);
+    } else {
+        let Ok(resolved) =
+            tokio::time::timeout(HANDSHAKE_DEADLINE, tokio::net::lookup_host((host, 0))).await
+        else {
+            return None;
+        };
+        let Ok(addrs) = resolved else {
+            return Some(-1);
+        };
+        for addr in addrs {
+            let ip = addr.ip();
+            if (allow_private || collect::is_public(ip)) && !ips.contains(&ip) {
+                ips.push(ip);
+                if ips.len() >= MAX_PING_ADDRS {
+                    break;
+                }
+            }
+        }
+    }
+
+    if ips.is_empty() {
+        return Some(-1);
+    }
+    for ip in ips {
+        let rtt = icmp_single(ip).await;
+        if rtt >= 0 {
+            return Some(rtt);
+        }
+    }
+    Some(-1)
+}
+
+async fn icmp_single(ip: IpAddr) -> i32 {
+    #[cfg(target_os = "linux")]
+    {
+        let seq = ICMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        if let Ok(rtt) = linux_dgram_icmp(ip, seq).await {
+            return rtt;
+        }
+    }
+    ping_cli_rtt(ip).await
+}
+
+#[cfg(target_os = "linux")]
+async fn linux_dgram_icmp(ip: IpAddr, seq: u16) -> Result<i32, ()> {
+    use rustix::net::{ipproto, socket_with, AddressFamily, SocketFlags, SocketType};
+
+    let (domain, proto, is_v6) = match ip {
+        IpAddr::V4(_) => (AddressFamily::INET, ipproto::ICMP, false),
+        IpAddr::V6(_) => (AddressFamily::INET6, ipproto::ICMPV6, true),
+    };
+    let fd = socket_with(
+        domain,
+        SocketType::DGRAM,
+        SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+        Some(proto),
+    )
+    .map_err(|_| ())?;
+
+    let std_sock = std::net::UdpSocket::from(fd);
+    let sock = tokio::net::UdpSocket::from_std(std_sock).map_err(|_| ())?;
+    sock.connect(SocketAddr::new(ip, 0)).await.map_err(|_| ())?;
+
+    let pkt = build_icmp_echo_request(is_v6, 0, seq, &ICMP_ECHO_MAGIC);
+    let started = std::time::Instant::now();
+    sock.send(&pkt).await.map_err(|_| ())?;
+
+    let recv_fut = async {
+        let mut buf = [0u8; 128];
+        loop {
+            let n = sock.recv(&mut buf).await.map_err(|_| ())?;
+            if parse_icmp_echo_reply(is_v6, &buf[..n], seq, &ICMP_ECHO_MAGIC) {
+                return Ok(started.elapsed().as_millis().min(i32::MAX as u128) as i32);
+            }
+        }
+    };
+
+    match tokio::time::timeout(ICMP_DEADLINE, recv_fut).await {
+        Ok(Ok(rtt)) => Ok(rtt),
+        Ok(Err(())) | Err(_) => Ok(-1),
+    }
+}
+
+async fn ping_cli_rtt(ip: IpAddr) -> i32 {
+    let ip_str = ip.to_string();
+    let mut cmd = build_ping_command(ip, &ip_str);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+
+    let started = std::time::Instant::now();
+    let Ok(Ok(out)) = tokio::time::timeout(PING_CLI_DEADLINE, cmd.output()).await else {
+        return -1;
+    };
+    if !out.status.success() {
+        return -1;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    parse_ping_output(&text)
+        .unwrap_or_else(|| started.elapsed().as_millis().min(i32::MAX as u128) as i32)
+}
+
+#[cfg(target_os = "linux")]
+fn build_ping_command(_ip: IpAddr, ip_str: &str) -> Command {
+    let mut cmd = Command::new("ping");
+    cmd.args(["-n", "-c", "1", "-W", "1", ip_str]);
+    cmd
+}
+
+#[cfg(target_os = "macos")]
+fn build_ping_command(ip: IpAddr, ip_str: &str) -> Command {
+    if ip.is_ipv4() {
+        let mut cmd = Command::new("ping");
+        cmd.args(["-n", "-c", "1", "-W", "1000", ip_str]);
+        cmd
+    } else {
+        let mut cmd = Command::new("ping6");
+        cmd.args(["-n", "-c", "1", ip_str]);
+        cmd
+    }
+}
+
+#[cfg(target_os = "freebsd")]
+fn build_ping_command(ip: IpAddr, ip_str: &str) -> Command {
+    if ip.is_ipv4() {
+        let mut cmd = Command::new("ping");
+        cmd.args(["-n", "-c", "1", "-W", "1000", ip_str]);
+        cmd
+    } else {
+        let mut cmd = Command::new("ping6");
+        cmd.args(["-n", "-c", "1", "-x", "1000", ip_str]);
+        cmd
+    }
+}
+
+#[cfg(windows)]
+fn build_ping_command(_ip: IpAddr, ip_str: &str) -> Command {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut cmd = Command::new("ping");
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd.args(["-n", "1", "-w", "1000", ip_str]);
+    cmd
+}
+
+// ---- HTTP / HTTPS Probing + X.509 Expiration Scanner ----
+
 #[derive(Debug, PartialEq, Eq)]
 struct ParsedHttpUrl {
     tls: bool,
@@ -136,7 +519,6 @@ fn parse_http_url(raw: &str) -> Option<ParsedHttpUrl> {
     } else {
         return None;
     };
-    // Strip optional URL fragment before splitting authority and request-target.
     let without_frag = rest.split('#').next().unwrap_or(rest);
     let (authority, path) = match without_frag.find(['/', '?']) {
         Some(idx) => {
@@ -212,7 +594,7 @@ async fn http_probe(
     }
 
     let req_bytes = format!(
-        "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: Lee-Probe/2.0\r\nAccept: */*\r\nConnection: close\r\n\r\n",
+        "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: Lee-Probe/3.0\r\nAccept: */*\r\nConnection: close\r\n\r\n",
         parsed.path, parsed.host_header
     )
     .into_bytes();
@@ -230,9 +612,6 @@ async fn http_probe(
     Some(last_result)
 }
 
-/// Returns `Some(PingResult)` once the TCP connection (or further) produced an
-/// outcome; returns `None` if the initial TCP connect itself failed so the
-/// caller can fall back to the next resolved address.
 async fn http_attempt(
     task: &PingTask,
     parsed: &ParsedHttpUrl,
@@ -272,7 +651,13 @@ async fn exchange_http<S: AsyncRead + AsyncWrite + Unpin>(
     task: &PingTask,
     cert_days: Option<i64>,
 ) -> PingResult {
-    let fail_with = |status_code| PingResult { task_id: task.id, latency_ms: -1, status_code, cert_days };
+    let fail_with = |status_code| PingResult {
+        task_id: task.id,
+        latency_ms: -1,
+        jitter_ms: None,
+        status_code,
+        cert_days,
+    };
 
     if stream.write_all(req_bytes).await.is_err() || stream.flush().await.is_err() {
         return fail_with(None);
@@ -285,7 +670,6 @@ async fn exchange_http<S: AsyncRead + AsyncWrite + Unpin>(
             return fail_with(None);
         };
         if n == 0 {
-            // EOF before `\r\n\r\n`: check if a bare status line arrived anyway.
             break buf.len();
         }
         buf.extend_from_slice(&chunk[..n]);
@@ -335,12 +719,12 @@ async fn exchange_http<S: AsyncRead + AsyncWrite + Unpin>(
     PingResult {
         task_id: task.id,
         latency_ms: if code_ok && kw_ok { header_latency } else { -1 },
+        jitter_ms: None,
         status_code: Some(status),
         cert_days,
     }
 }
 
-/// Returns the byte offset immediately after `\r\n\r\n` (or `\n\n`).
 fn find_header_end(buf: &[u8]) -> Option<usize> {
     if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
         return Some(pos + 4);
@@ -348,7 +732,6 @@ fn find_header_end(buf: &[u8]) -> Option<usize> {
     buf.windows(2).position(|w| w == b"\n\n").map(|pos| pos + 2)
 }
 
-/// Extracts the 3-digit HTTP status code from the response status line.
 pub fn parse_http_status(header: &[u8]) -> Option<u16> {
     let line_end = header.iter().position(|&b| b == b'\r' || b == b'\n').unwrap_or(header.len());
     let line = std::str::from_utf8(header.get(..line_end)?).ok()?;
@@ -391,8 +774,6 @@ fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty() && haystack.len() >= needle.len() && haystack.windows(needle.len()).any(|w| w == needle)
 }
 
-/// Best-effort HTTP/1.1 chunked body assembler so keywords split across chunk
-/// boundaries still match cleanly.
 fn decode_chunked_prefix(mut input: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(input.len());
     while !input.is_empty() {
@@ -430,9 +811,6 @@ pub fn cert_days_at(der: &[u8], now_unix: i64) -> Option<i64> {
     Some(not_after.saturating_sub(now_unix).div_euclid(86_400))
 }
 
-/// Parses an X.509 DER `Certificate -> TBSCertificate -> Validity -> notAfter`
-/// (supporting both `UTCTime` `0x17` and `GeneralizedTime` `0x18`) into a UTC
-/// Unix timestamp in seconds. Zero `unwrap` or slice panics on malformed bytes.
 pub fn cert_not_after_unix(der: &[u8]) -> Option<i64> {
     let (tag_cert, cert_seq, _) = read_der_tlv(der)?;
     if tag_cert != 0x30 {
@@ -443,7 +821,6 @@ pub fn cert_not_after_unix(der: &[u8]) -> Option<i64> {
         return None;
     }
 
-    // Optional `[0] EXPLICIT Version` (tag 0xA0) precedes `serialNumber` (tag 0x02) in v2/v3 certs.
     let (first_tag, _, after_first) = read_der_tlv(tbs_seq)?;
     let cursor = if first_tag == 0xa0 { after_first } else { tbs_seq };
 
@@ -498,7 +875,6 @@ fn read_der_tlv(input: &[u8]) -> Option<(u8, &[u8], &[u8])> {
 
 fn parse_asn1_time(tag: u8, bytes: &[u8]) -> Option<i64> {
     let body = bytes.strip_suffix(b"Z")?;
-    // Strip optional fractional seconds (`.fff`) allowed in GeneralizedTime.
     let digits = match body.iter().position(|&b| b == b'.') {
         Some(dot) if tag == 0x18 => body.get(..dot)?,
         Some(_) => return None,
@@ -514,13 +890,11 @@ fn parse_asn1_time(tag: u8, bytes: &[u8]) -> Option<i64> {
     };
 
     let (year, rest) = match tag {
-        // RFC 5280 §4.1.2.5.1 UTCTime: YY >= 50 -> 19YY, YY < 50 -> 20YY.
         0x17 => {
             let yy = i64::from(parse_2(digits.get(0..2)?)?);
             let year = if yy >= 50 { 1900 + yy } else { 2000 + yy };
             (year, digits.get(2..)?)
         }
-        // RFC 5280 §4.1.2.5.2 GeneralizedTime: YYYYMMDDHHMMSSZ.
         0x18 => {
             let hi = i64::from(parse_2(digits.get(0..2)?)?);
             let lo = i64::from(parse_2(digits.get(2..4)?)?);
@@ -567,7 +941,6 @@ fn days_in_month(year: i64, month: u32) -> u32 {
     }
 }
 
-/// Howard Hinnant's proleptic Gregorian days-since-1970-01-01 algorithm.
 fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     let y = year - i64::from(month <= 2);
     let era = if y >= 0 { y } else { y - 399 } / 400;
@@ -587,10 +960,6 @@ mod tests {
     use tokio::net::TcpListener;
     use tokio_rustls::TlsAcceptor;
 
-    // Self-signed P-256 test certificates generated with OpenSSL for ASN.1 parser tests:
-    // notBefore = 2020-01-01 00:00:00Z, SAN = DNS:localhost, IP:127.0.0.1.
-
-    // notAfter = Nov 28 13:08:24 2036 GMT (Unix 2111490504, UTCTime 0x17)
     const TEST_CERT_UTC_PEM: &[u8] = b"\
 -----BEGIN CERTIFICATE-----
 MIIBZjCCAQygAwIBAgICEAAwCgYIKoZIzj0EAwIwFDESMBAGA1UEAwwJbG9jYWxo
@@ -604,7 +973,6 @@ Fk9sS1L7C1aB+7gCp6LaXlvduDcPi+u+tdA=
 -----END CERTIFICATE-----
 ";
 
-    // notAfter = Jan 12 13:08:24 2057 GMT (Unix 2746530504, GeneralizedTime 0x18)
     const TEST_CERT_GEN_PEM: &[u8] = b"\
 -----BEGIN CERTIFICATE-----
 MIIBaDCCAQ6gAwIBAgICEAEwCgYIKoZIzj0EAwIwFDESMBAGA1UEAwwJbG9jYWxo
@@ -619,6 +987,74 @@ sfZaGAD+N7syXUIuw1/8yaZK1CdZjzzF+Krx4w==
 ";
 
     #[test]
+    fn icmp_packet_builder_reply_validator_host_extractor_and_ping_cli_parser() {
+        // Host extraction strips optional port while preserving bare IPv6 literals.
+        assert_eq!(extract_icmp_host("203.0.113.1"), Some("203.0.113.1"));
+        assert_eq!(extract_icmp_host("203.0.113.1:443"), Some("203.0.113.1"));
+        assert_eq!(extract_icmp_host("example.com:8080"), Some("example.com"));
+        assert_eq!(extract_icmp_host("2001:4860:4860::8888"), Some("2001:4860:4860::8888"));
+        assert_eq!(extract_icmp_host("[2001:db8::1]:443"), Some("2001:db8::1"));
+        assert_eq!(extract_icmp_host("icmp://1.1.1.1/"), Some("1.1.1.1"));
+        assert!(extract_icmp_host("user@example.com").is_none());
+        assert!(extract_icmp_host("").is_none());
+
+        // RFC 1071 checksum over built Echo Request folds to 0 when verified over whole frame.
+        let req4 = build_icmp_echo_request(false, 0x1234, 7, &ICMP_ECHO_MAGIC);
+        assert_eq!(req4[0], 8);
+        assert_eq!(icmp_checksum(&req4), 0, "valid checksum verifies to 0");
+
+        // Simulated IPv4 Echo Reply (bare DGRAM and IPv4-header-prefixed) & IPv6 Echo Reply (129).
+        let mut rep4 = req4;
+        rep4[0] = 0; // Echo Reply
+        assert!(parse_icmp_echo_reply(false, &rep4, 7, &ICMP_ECHO_MAGIC));
+        assert!(!parse_icmp_echo_reply(false, &rep4, 8, &ICMP_ECHO_MAGIC), "wrong seq rejected");
+
+        let mut ipv4_framed = vec![0x45u8; 20];
+        ipv4_framed.extend_from_slice(&rep4);
+        assert!(parse_icmp_echo_reply(false, &ipv4_framed, 7, &ICMP_ECHO_MAGIC));
+
+        let mut rep6 = build_icmp_echo_request(true, 0, 42, &ICMP_ECHO_MAGIC);
+        rep6[0] = 129;
+        assert!(parse_icmp_echo_reply(true, &rep6, 42, &ICMP_ECHO_MAGIC));
+
+        // Cross-OS / multi-locale `ping` output parser.
+        assert_eq!(
+            parse_ping_output("64 bytes from 1.1.1.1: icmp_seq=1 ttl=57 time=14.6 ms\n"),
+            Some(15)
+        );
+        assert_eq!(
+            parse_ping_output("Reply from 127.0.0.1: bytes=32 time<1ms TTL=128\r\n"),
+            Some(0)
+        );
+        assert_eq!(
+            parse_ping_output("来自 223.5.5.5 的回复: 字节=32 时间=23ms TTL=116\r\n"),
+            Some(23)
+        );
+        assert_eq!(
+            parse_ping_output("来自 ::1 的回复: 时间<1ms\r\n"),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn rfc3550_jitter_estimator_smooths_consecutive_samples_and_ignores_losses() {
+        let mut est = JitterEstimator::default();
+        assert_eq!(est.update(-1), None, "initial loss yields None");
+        assert_eq!(est.update(20), None, "first successful sample primes prev_latency_ms");
+        // Second sample: |52 - 20| = 32 -> jitter = 0 + (32 - 0)/16 = 2.0 -> Some(2).
+        assert_eq!(est.update(52), Some(2));
+        // Packet loss does not corrupt state and omits jitter_ms on the failed report.
+        assert_eq!(est.update(-1), None);
+        // Next sample compares against last good (52): |52 - 52| = 0 -> jitter = 2 - 2/16 = 1.875 -> Some(2).
+        assert_eq!(est.update(52), Some(2));
+        // Steady 52ms converges jitter down to 0.
+        for _ in 0..60 {
+            let _ = est.update(52);
+        }
+        assert_eq!(est.update(52), Some(0));
+    }
+
+    #[test]
     fn x509_der_parser_handles_utctime_generalizedtime_expired_and_malformed_inputs() {
         let cert_utc = CertificateDer::from_pem_slice(TEST_CERT_UTC_PEM).unwrap();
         let cert_gen = CertificateDer::from_pem_slice(TEST_CERT_GEN_PEM).unwrap();
@@ -626,17 +1062,14 @@ sfZaGAD+N7syXUIuw1/8yaZK1CdZjzzF+Krx4w==
         assert_eq!(cert_not_after_unix(cert_utc.as_ref()), Some(2_111_490_504));
         assert_eq!(cert_not_after_unix(cert_gen.as_ref()), Some(2_746_530_504));
 
-        // Exact remaining days calculation (including negative days when expired).
         assert_eq!(cert_days_at(cert_utc.as_ref(), 2_111_490_504 - 68 * 86_400 - 3600), Some(68));
         assert_eq!(cert_days_at(cert_utc.as_ref(), 2_111_490_504 + 1), Some(-1));
         assert_eq!(cert_days_at(cert_utc.as_ref(), 2_111_490_504 + 2 * 86_400 + 10), Some(-3));
 
-        // Epoch & leap-year boundaries.
         assert_eq!(parse_asn1_time(0x17, b"700101000000Z"), Some(0));
         assert_eq!(parse_asn1_time(0x18, b"20240229120000Z"), Some(1_709_208_000));
         assert_eq!(parse_asn1_time(0x18, b"20230229120000Z"), None, "2023 is not a leap year");
 
-        // Truncated / malformed DER never panics and returns None.
         for cut in 0..cert_utc.as_ref().len().min(64) {
             let _ = cert_not_after_unix(&cert_utc.as_ref()[..cut]);
         }
@@ -656,7 +1089,6 @@ sfZaGAD+N7syXUIuw1/8yaZK1CdZjzzF+Krx4w==
         let v6 = parse_http_url("http://[2001:db8::1]/").unwrap();
         assert!(!v6.tls && v6.host == "2001:db8::1" && v6.host_header == "[2001:db8::1]" && v6.port == 80);
 
-        // Reject userinfo, control chars, unsupported schemes.
         assert!(parse_http_url("http://user@example.com/").is_none());
         assert!(parse_http_url("http://example.com/\r\nX-Injected: 1").is_none());
         assert!(parse_http_url("ftp://example.com/").is_none());
@@ -666,7 +1098,6 @@ sfZaGAD+N7syXUIuw1/8yaZK1CdZjzzF+Krx4w==
         assert_eq!(parse_http_status(b"NOT_HTTP 200 OK\r\n\r\n"), None);
         assert_eq!(parse_http_status(b"HTTP/1.1 999 Bad\r\n\r\n"), None);
 
-        // Chunked body reassembly across boundary.
         let chunked = b"3\r\nhel\r\n6\r\nlo-lee\r\n0\r\n\r\n";
         assert!(body_matches(chunked, b"hello-lee", true));
     }
@@ -681,6 +1112,11 @@ sfZaGAD+N7syXUIuw1/8yaZK1CdZjzzF+Krx4w==
         assert!(tcp_ping(&addr.to_string(), true).await.unwrap() >= 0, "allowed when flag set");
         assert_eq!(tcp_ping("10.0.0.1:80", false).await, Some(-1));
         assert_eq!(tcp_ping("169.254.169.254:80", false).await, Some(-1));
+
+        // ICMP enforces the exact same SSRF private-IP block by default, and succeeds on loopback when allowed.
+        assert_eq!(icmp_ping("127.0.0.1", false).await, Some(-1));
+        assert_eq!(icmp_ping("10.0.0.1", false).await, Some(-1));
+        assert!(icmp_ping("127.0.0.1:443", true).await.unwrap() >= 0);
     }
 
     #[tokio::test]
@@ -724,7 +1160,6 @@ fmnA/nslrOwEVUw=\n\
             rustls::ClientConfig::builder().with_root_certificates(root_store).with_no_client_auth(),
         );
 
-        // Blocked without allow_private.
         let base_task = PingTask {
             id: 7,
             target: format!("http://{http_addr}/ok"),
@@ -735,19 +1170,16 @@ fmnA/nslrOwEVUw=\n\
         };
         assert_eq!(execute_probe(&base_task, false, &client_cfg).await.unwrap().latency_ms, -1);
 
-        // Passes status (200 in 200..400) + keyword.
         let ok_res = execute_probe(&base_task, true, &client_cfg).await.unwrap();
         assert!(ok_res.latency_ms >= 0);
         assert_eq!(ok_res.status_code, Some(200));
         assert_eq!(ok_res.cert_days, None);
 
-        // Keyword mismatch sets latency_ms = -1 while preserving status_code = Some(200).
         let bad_kw = PingTask { expect_keyword: "missing-word".into(), ..base_task.clone() };
         let kw_res = execute_probe(&bad_kw, true, &client_cfg).await.unwrap();
         assert_eq!(kw_res.latency_ms, -1);
         assert_eq!(kw_res.status_code, Some(200));
 
-        // 500 fails default 200..400, but passes when expect_code == 500.
         let err_route =
             PingTask { target: format!("http://{http_addr}/500"), expect_keyword: String::new(), ..base_task };
         let res_default = execute_probe(&err_route, true, &client_cfg).await.unwrap();
@@ -821,7 +1253,6 @@ daATHz7CDyYPSSrvR0EmdSEaTk6p0J7pFlTBpUXdJI19tW7wNYpjLJd3\n\
         assert_eq!(tls_res.status_code, Some(201));
         assert!(tls_res.cert_days.is_some(), "HTTPS probe must extract cert_days from peer leaf cert");
 
-        // Even when expect_code fails on HTTPS, both status_code and cert_days are preserved.
         let https_mismatch = PingTask { expect_code: 200, ..https_task };
         let mismatch_res = execute_probe(&https_mismatch, true, &client_cfg).await.unwrap();
         assert_eq!(mismatch_res.latency_ms, -1);

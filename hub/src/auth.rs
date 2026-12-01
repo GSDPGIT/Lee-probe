@@ -1,7 +1,5 @@
-//! Sessions, the local emergency password, and GitHub single sign-on.
-//!
-//! GitHub is the primary sign-in path. The local password exists so that a
-//! broken OAuth app or an unreachable github.com cannot lock the owner out.
+//! Sessions, the local emergency password, TOTP 2FA, WebAuthn Passkeys, and
+//! GitHub / generic OIDC single sign-on.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -11,21 +9,28 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, Context, Result};
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::Argon2;
-use axum::extract::{ConnectInfo, Query, State};
+use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::Json;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 use chrono::Utc;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
 use tracing::{info, warn};
 
-use crate::api::{answer, fail};
+use crate::api::{answer, fail, json_answer, Admin};
 use crate::{App, Shown};
 
 pub const COOKIE: &str = "monitor_session";
 const STATE_COOKIE: &str = "monitor_oauth_state";
+const OIDC_STATE_COOKIE: &str = "monitor_oidc_state";
+/// Internal settings holding the active TOTP Base32 secret and comma-separated
+/// SHA-256 digests of unused recovery codes. Never returned by `/api/settings`.
+pub const TOTP_SECRET: &str = "totp_secret";
+pub const TOTP_RECOVERY: &str = "totp_recovery_hashes";
 /// Read by name in the panel's `Login.tsx`.
 const FAILURE_COOKIE: &str = "monitor_login_error";
 const SESSION_DAYS: i64 = 14;
@@ -181,6 +186,8 @@ pub fn issue_session(app: &App, headers: &HeaderMap) -> Result<String> {
 #[derive(Deserialize)]
 pub struct LoginBody {
     password: String,
+    #[serde(default)]
+    totp_code: Option<String>,
 }
 
 pub async fn login(
@@ -208,6 +215,32 @@ pub async fn login(
     if !verified {
         app.throttle.record_failure(ip);
         return answer(StatusCode::UNAUTHORIZED, "密码错误");
+    }
+    if let Some(secret_b32) = app.db.get(TOTP_SECRET).filter(|s| !s.is_empty()) {
+        let code = body.totp_code.as_deref().map(str::trim).unwrap_or("");
+        if code.is_empty() {
+            return json_answer(
+                StatusCode::PRECONDITION_REQUIRED,
+                serde_json::json!({
+                    "totp_required": true,
+                    "error": "请输入两步验证动态口令",
+                }),
+            );
+        }
+        let valid_totp = base32_decode(&secret_b32)
+            .is_some_and(|secret| verify_totp(&secret, code, Utc::now().timestamp()));
+        let valid_second_factor = if valid_totp {
+            true
+        } else {
+            match consume_recovery_code(&app, code) {
+                Ok(ok) => ok,
+                Err(e) => return fail(e),
+            }
+        };
+        if !valid_second_factor {
+            app.throttle.record_failure(ip);
+            return answer(StatusCode::UNAUTHORIZED, "动态口令或恢复码错误");
+        }
     }
     app.throttle.clear(ip);
     match issue_session(&app, &headers) {
@@ -623,6 +656,973 @@ fn behind_local_proxy(ip: IpAddr) -> bool {
     }
 }
 
+pub(crate) fn constant_eq(a: &[u8], b: &[u8]) -> bool {
+    let ha = Sha256::digest(a);
+    let hb = Sha256::digest(b);
+    let diff_len = u8::from(a.len() != b.len());
+    ha.iter().zip(hb.iter()).fold(diff_len, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+// ---- TOTP 2FA (RFC 6238, HMAC-SHA1, 6 digits, 30s step) ----
+
+const B32_ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+const RECOVERY_ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+pub fn totp_enabled(app: &App) -> bool {
+    app.db.get(TOTP_SECRET).is_some_and(|s| !s.is_empty())
+}
+
+pub(crate) fn base32_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity((bytes.len() * 8).div_ceil(5));
+    let mut buf = 0u32;
+    let mut bits = 0u32;
+    for &b in bytes {
+        buf = (buf << 8) | u32::from(b);
+        bits += 8;
+        while bits >= 5 {
+            bits -= 5;
+            out.push(B32_ALPHABET[((buf >> bits) & 0x1f) as usize] as char);
+        }
+    }
+    if bits > 0 {
+        out.push(B32_ALPHABET[((buf << (5 - bits)) & 0x1f) as usize] as char);
+    }
+    out
+}
+
+pub(crate) fn base32_decode(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len() * 5 / 8);
+    let mut buf = 0u32;
+    let mut bits = 0u32;
+    for ch in input.bytes() {
+        if matches!(ch, b' ' | b'-' | b'=' | b'\t' | b'\r' | b'\n') {
+            continue;
+        }
+        let val = match ch.to_ascii_uppercase() {
+            c @ b'A'..=b'Z' => u32::from(c - b'A'),
+            c @ b'2'..=b'7' => u32::from(c - b'2' + 26),
+            _ => return None,
+        };
+        buf = (buf << 5) | val;
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+pub(crate) fn totp_at(secret: &[u8], counter: u64) -> u32 {
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, secret);
+    let tag = ring::hmac::sign(&key, &counter.to_be_bytes());
+    let mac = tag.as_ref();
+    let offset = (mac[19] & 0x0f) as usize;
+    let bin = u32::from_be_bytes([
+        mac[offset] & 0x7f,
+        mac[offset + 1],
+        mac[offset + 2],
+        mac[offset + 3],
+    ]);
+    bin % 1_000_000
+}
+
+pub(crate) fn verify_totp(secret: &[u8], code_str: &str, now_secs: i64) -> bool {
+    let cleaned: String = code_str.chars().filter(|c| !c.is_whitespace() && *c != '-').collect();
+    if cleaned.len() != 6 || !cleaned.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let Ok(code) = cleaned.parse::<u32>() else {
+        return false;
+    };
+    let step = now_secs.max(0) as u64 / 30;
+    let mut matched = 0u8;
+    for delta in [-1i64, 0, 1] {
+        if let Some(c) = step.checked_add_signed(delta) {
+            matched |= u8::from(totp_at(secret, c) == code);
+        }
+    }
+    matched != 0
+}
+
+fn normalize_recovery_code(raw: &str) -> Option<String> {
+    let norm: String = raw
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    (norm.len() == 8 && norm.bytes().all(|b| b.is_ascii_alphanumeric())).then_some(norm)
+}
+
+fn generate_recovery_codes() -> (Vec<String>, String) {
+    let mut codes = Vec::with_capacity(8);
+    let mut hashes = Vec::with_capacity(8);
+    for _ in 0..8 {
+        let bytes = rand::random::<[u8; 8]>();
+        let mut plain = String::with_capacity(9);
+        let mut raw = String::with_capacity(8);
+        for (i, &b) in bytes.iter().enumerate() {
+            if i == 4 {
+                plain.push('-');
+            }
+            let ch = RECOVERY_ALPHABET[(b & 0x1f) as usize] as char;
+            plain.push(ch);
+            raw.push(ch);
+        }
+        hashes.push(sha256(&raw));
+        codes.push(plain);
+    }
+    (codes, hashes.join(","))
+}
+
+fn consume_recovery_code(app: &App, raw: &str) -> Result<bool> {
+    let Some(norm) = normalize_recovery_code(raw) else {
+        return Ok(false);
+    };
+    let Some(stored) = app.db.get(TOTP_RECOVERY).filter(|s| !s.is_empty()) else {
+        return Ok(false);
+    };
+    let target = sha256(&norm);
+    let mut remaining = Vec::new();
+    let mut matched = false;
+    for entry in stored.split(',').filter(|s| !s.is_empty()) {
+        if !matched && constant_eq(entry.as_bytes(), target.as_bytes()) {
+            matched = true;
+        } else {
+            remaining.push(entry);
+        }
+    }
+    if matched {
+        app.db.set(TOTP_RECOVERY, &remaining.join(","))?;
+    }
+    Ok(matched)
+}
+
+pub async fn totp_setup(_: Admin, State(app): State<crate::Shared>) -> Response {
+    let raw = rand::random::<[u8; 20]>();
+    let secret = base32_encode(&raw);
+    let issuer = app
+        .db
+        .get("site_name")
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "Lee-Probe".to_owned());
+    let issuer_enc = urlencode(&issuer);
+    let otpauth_url = format!(
+        "otpauth://totp/{issuer_enc}:admin?secret={secret}&issuer={issuer_enc}&algorithm=SHA1&digits=6&period=30"
+    );
+    Json(serde_json::json!({
+        "secret": secret,
+        "otpauth_url": otpauth_url,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+pub struct TotpEnableBody {
+    pub secret: String,
+    pub code: String,
+}
+
+pub async fn totp_enable(
+    _: Admin,
+    State(app): State<crate::Shared>,
+    Json(body): Json<TotpEnableBody>,
+) -> Response {
+    let Some(secret_bytes) = base32_decode(&body.secret).filter(|b| (10..=64).contains(&b.len())) else {
+        return answer(StatusCode::BAD_REQUEST, "TOTP 密钥格式不正确");
+    };
+    if !verify_totp(&secret_bytes, &body.code, Utc::now().timestamp()) {
+        return answer(StatusCode::BAD_REQUEST, "动态口令校验未通过，请确认设备时间同步后重试");
+    }
+    let canonical = base32_encode(&secret_bytes);
+    let (recovery_codes, recovery_hashes) = generate_recovery_codes();
+    if let Err(e) = app.db.set(TOTP_SECRET, &canonical).and_then(|()| app.db.set(TOTP_RECOVERY, &recovery_hashes)) {
+        return fail(e);
+    }
+    Json(serde_json::json!({
+        "ok": true,
+        "recovery_codes": recovery_codes,
+    }))
+    .into_response()
+}
+
+pub async fn totp_disable(_: Admin, State(app): State<crate::Shared>) -> Response {
+    if let Err(e) = app.db.set(TOTP_SECRET, "").and_then(|()| app.db.set(TOTP_RECOVERY, "")) {
+        return fail(e);
+    }
+    Json(serde_json::json!({ "ok": true })).into_response()
+}
+
+// ---- WebAuthn Passkeys (ES256 / Ed25519, zero external WebAuthn crate) ----
+
+const CHALLENGE_TTL: Duration = Duration::from_secs(300);
+const MAX_CHALLENGES: usize = 1024;
+const WEBAUTHN_USER_ID: &[u8; 16] = b"lee-probe-admin!";
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ChallengeKind {
+    Register,
+    Login,
+}
+
+#[derive(Default)]
+pub struct Challenges {
+    pool: Mutex<HashMap<String, (ChallengeKind, String, Instant)>>,
+}
+
+impl Challenges {
+    pub(crate) fn issue(&self, kind: ChallengeKind, rp_id: String) -> String {
+        let token = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>());
+        let mut map = self.pool.lock().unwrap_or_else(|e| e.into_inner());
+        map.retain(|_, (_, _, since)| since.elapsed() < CHALLENGE_TTL);
+        if map.len() >= MAX_CHALLENGES {
+            if let Some(oldest) = map.iter().min_by_key(|(_, (_, _, since))| *since).map(|(k, _)| k.clone()) {
+                map.remove(&oldest);
+            }
+        }
+        map.insert(token.clone(), (kind, rp_id, Instant::now()));
+        token
+    }
+
+    pub(crate) fn take(&self, challenge: &str, expected: ChallengeKind) -> Option<String> {
+        let mut map = self.pool.lock().unwrap_or_else(|e| e.into_inner());
+        map.retain(|_, (_, _, since)| since.elapsed() < CHALLENGE_TTL);
+        let (kind, rp_id, _) = map.remove(challenge)?;
+        (kind == expected).then_some(rp_id)
+    }
+}
+
+fn host_without_port(raw: &str) -> Option<&str> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if let Some(rest) = raw.strip_prefix('[') {
+        let (v6, _) = rest.split_once(']')?;
+        return (!v6.is_empty()).then_some(v6);
+    }
+    let host = match raw.rsplit_once(':') {
+        Some((h, port)) if !h.contains(':') && port.bytes().all(|b| b.is_ascii_digit()) => h,
+        _ => raw,
+    };
+    (!host.is_empty()).then_some(host)
+}
+
+fn resolve_rp_id(app: &App, headers: &HeaderMap) -> String {
+    if let Some(site) = &app.site {
+        let after_scheme = site.split_once("://").map_or(site.as_str(), |(_, rest)| rest);
+        let authority = after_scheme.split('/').next().unwrap_or(after_scheme);
+        if let Some(host) = host_without_port(authority) {
+            return host.to_ascii_lowercase();
+        }
+    }
+    headers
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .and_then(host_without_port)
+        .map_or_else(|| "localhost".to_owned(), str::to_ascii_lowercase)
+}
+
+fn b64url_decode(raw: &str) -> Result<Vec<u8>> {
+    let norm: String = raw
+        .trim()
+        .trim_end_matches('=')
+        .chars()
+        .map(|c| match c {
+            '+' => '-',
+            '/' => '_',
+            other => other,
+        })
+        .collect();
+    URL_SAFE_NO_PAD.decode(norm.as_bytes()).map_err(|e| anyhow!("invalid base64url: {e}"))
+}
+
+fn verify_client_data(
+    client_data_bytes: &[u8],
+    challenges: &Challenges,
+    expected_kind: ChallengeKind,
+) -> Result<(String, [u8; 32])> {
+    #[derive(Deserialize)]
+    struct ClientData {
+        #[serde(rename = "type")]
+        kind: String,
+        challenge: String,
+        origin: String,
+    }
+    let want_type = match expected_kind {
+        ChallengeKind::Register => "webauthn.create",
+        ChallengeKind::Login => "webauthn.get",
+    };
+    let parsed: ClientData = serde_json::from_slice(client_data_bytes)
+        .context("malformed clientDataJSON")
+        .context(Shown("浏览器返回的通行密钥数据格式无效".into()))?;
+    if parsed.kind != want_type {
+        refuse!("通行密钥操作类型不匹配");
+    }
+    let challenge_bytes = b64url_decode(&parsed.challenge)
+        .context(Shown("通行密钥挑战码格式无效".into()))?;
+    let canonical_challenge = URL_SAFE_NO_PAD.encode(&challenge_bytes);
+    let Some(rp_id) = challenges.take(&canonical_challenge, expected_kind) else {
+        refuse!("验证挑战已过期或已被使用，请重试");
+    };
+    let Some((scheme, rest)) = parsed.origin.split_once("://") else {
+        refuse!("通行密钥来源 Origin 无效");
+    };
+    let authority = rest.split('/').next().unwrap_or(rest);
+    let Some(origin_host) = host_without_port(authority) else {
+        refuse!("通行密钥来源域名无效");
+    };
+    if !origin_host.eq_ignore_ascii_case(&rp_id) {
+        refuse!("通行密钥来源域名与当前站点不匹配");
+    }
+    let localhost = matches!(origin_host, "localhost" | "127.0.0.1" | "::1");
+    if scheme != "https" && !(scheme == "http" && localhost) {
+        refuse!("WebAuthn 通行密钥要求通过 HTTPS 访问");
+    }
+    let hash: [u8; 32] = Sha256::digest(client_data_bytes).into();
+    Ok((rp_id, hash))
+}
+
+fn verify_auth_data_header(auth_data: &[u8], rp_id: &str) -> Result<(u8, i64)> {
+    if auth_data.len() < 37 {
+        refuse!("通行密钥认证器数据长度不足");
+    }
+    let expected_rp_hash = Sha256::digest(rp_id.as_bytes());
+    if !constant_eq(&auth_data[..32], expected_rp_hash.as_slice()) {
+        refuse!("通行密钥 RP ID 与当前站点域名不匹配");
+    }
+    let flags = auth_data[32];
+    if flags & 0x01 == 0 {
+        refuse!("认证器未确认用户在场（UP 标志缺失）");
+    }
+    let sign_count = i64::from(u32::from_be_bytes([
+        auth_data[33],
+        auth_data[34],
+        auth_data[35],
+        auth_data[36],
+    ]));
+    Ok((flags, sign_count))
+}
+
+#[derive(Debug)]
+enum CborVal<'a> {
+    Int(i128),
+    Bytes(&'a [u8]),
+    Text(&'a str),
+    Map(Vec<(CborVal<'a>, CborVal<'a>)>),
+    Other,
+}
+
+struct CborReader<'a>(&'a [u8]);
+
+impl<'a> CborReader<'a> {
+    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+        if self.0.len() < n {
+            return None;
+        }
+        let (head, tail) = self.0.split_at(n);
+        self.0 = tail;
+        Some(head)
+    }
+
+    fn read_head(&mut self) -> Option<(u8, u64)> {
+        let first = *self.take(1)?.first()?;
+        let major = first >> 5;
+        let info = first & 0x1f;
+        let arg = match info {
+            0..=23 => u64::from(info),
+            24 => u64::from(*self.take(1)?.first()?),
+            25 => {
+                let b = self.take(2)?;
+                u64::from(u16::from_be_bytes([b[0], b[1]]))
+            }
+            26 => {
+                let b = self.take(4)?;
+                u64::from(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+            }
+            27 => {
+                let b = self.take(8)?;
+                u64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
+            }
+            _ => return None,
+        };
+        Some((major, arg))
+    }
+
+    fn read_val(&mut self, depth: u8) -> Option<CborVal<'a>> {
+        if depth > 8 {
+            return None;
+        }
+        let (major, arg) = self.read_head()?;
+        match major {
+            0 => Some(CborVal::Int(i128::from(arg))),
+            1 => Some(CborVal::Int(-1i128 - i128::from(arg))),
+            2 => {
+                let len = usize::try_from(arg).ok()?;
+                Some(CborVal::Bytes(self.take(len)?))
+            }
+            3 => {
+                let len = usize::try_from(arg).ok()?;
+                let s = std::str::from_utf8(self.take(len)?).ok()?;
+                Some(CborVal::Text(s))
+            }
+            4 => {
+                let len = usize::try_from(arg).ok().filter(|&n| n <= 256)?;
+                for _ in 0..len {
+                    self.read_val(depth + 1)?;
+                }
+                Some(CborVal::Other)
+            }
+            5 => {
+                let len = usize::try_from(arg).ok().filter(|&n| n <= 256)?;
+                let mut entries = Vec::with_capacity(len);
+                for _ in 0..len {
+                    let k = self.read_val(depth + 1)?;
+                    let v = self.read_val(depth + 1)?;
+                    entries.push((k, v));
+                }
+                Some(CborVal::Map(entries))
+            }
+            6 => self.read_val(depth + 1),
+            7 => Some(CborVal::Other),
+            _ => None,
+        }
+    }
+}
+
+fn cbor_map_int<'a>(entries: &'a [(CborVal<'a>, CborVal<'a>)], key: i128) -> Option<&'a CborVal<'a>> {
+    entries.iter().find_map(|(k, v)| match k {
+        CborVal::Int(i) if *i == key => Some(v),
+        _ => None,
+    })
+}
+
+fn parse_cose_public_key(cbor_bytes: &[u8]) -> Result<(i64, Vec<u8>)> {
+    let mut reader = CborReader(cbor_bytes);
+    let Some(CborVal::Map(entries)) = reader.read_val(0) else {
+        refuse!("无法解析认证器 COSE 公钥结构");
+    };
+    let Some(CborVal::Int(alg)) = cbor_map_int(&entries, 3) else {
+        refuse!("COSE 公钥缺少算法标识");
+    };
+    match alg {
+        -7 => {
+            let kty = cbor_map_int(&entries, 1);
+            let crv = cbor_map_int(&entries, -1);
+            if !matches!((kty, crv), (Some(CborVal::Int(2)), Some(CborVal::Int(1)))) {
+                refuse!("ES256 通行密钥曲线参数不匹配");
+            }
+            let (Some(CborVal::Bytes(x)), Some(CborVal::Bytes(y))) =
+                (cbor_map_int(&entries, -2), cbor_map_int(&entries, -3))
+            else {
+                refuse!("ES256 通行密钥缺少坐标点");
+            };
+            if x.len() != 32 || y.len() != 32 {
+                refuse!("ES256 公钥坐标长度无效");
+            }
+            let mut uncompressed = Vec::with_capacity(65);
+            uncompressed.push(0x04);
+            uncompressed.extend_from_slice(x);
+            uncompressed.extend_from_slice(y);
+            Ok((-7, uncompressed))
+        }
+        -8 => {
+            let kty = cbor_map_int(&entries, 1);
+            let crv = cbor_map_int(&entries, -1);
+            if !matches!((kty, crv), (Some(CborVal::Int(1)), Some(CborVal::Int(6)))) {
+                refuse!("Ed25519 通行密钥曲线参数不匹配");
+            }
+            let Some(CborVal::Bytes(x)) = cbor_map_int(&entries, -2) else {
+                refuse!("Ed25519 通行密钥缺少公钥字节");
+            };
+            if x.len() != 32 {
+                refuse!("Ed25519 公钥长度无效");
+            }
+            Ok((-8, x.to_vec()))
+        }
+        other => refuse!("暂不支持该通行密钥算法（COSE alg {other}），请使用 ES256 或 Ed25519"),
+    }
+}
+
+fn parse_spki_public_key(alg: i64, spki: &[u8]) -> Result<(i64, Vec<u8>)> {
+    match alg {
+        -7 => {
+            if spki.len() == 65 && spki[0] == 0x04 {
+                return Ok((-7, spki.to_vec()));
+            }
+            // P-256 OID: 1.2.840.10045.3.1.7 (2a 86 48 ce 3d 03 01 07)
+            let has_p256_oid =
+                spki.windows(8).any(|w| w == [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07]);
+            if spki.len() >= 68 && has_p256_oid && spki[spki.len() - 66] == 0x00 && spki[spki.len() - 65] == 0x04 {
+                return Ok((-7, spki[spki.len() - 65..].to_vec()));
+            }
+            refuse!("无法解析 ES256 SPKI 公钥");
+        }
+        -8 => {
+            if spki.len() == 32 {
+                return Ok((-8, spki.to_vec()));
+            }
+            // Ed25519 OID: 1.3.101.112 (2b 65 70)
+            let has_ed25519_oid = spki.windows(3).any(|w| w == [0x2b, 0x65, 0x70]);
+            if spki.len() >= 35 && has_ed25519_oid && spki[spki.len() - 33] == 0x00 {
+                return Ok((-8, spki[spki.len() - 32..].to_vec()));
+            }
+            refuse!("无法解析 Ed25519 SPKI 公钥");
+        }
+        other => refuse!("暂不支持该通行密钥算法（alg {other}）"),
+    }
+}
+
+fn parse_attestation_auth_data(att_obj: &[u8]) -> Result<Vec<u8>> {
+    let mut reader = CborReader(att_obj);
+    let Some(CborVal::Map(entries)) = reader.read_val(0) else {
+        refuse!("无法解析 attestationObject CBOR 数据");
+    };
+    let auth_data = entries.iter().find_map(|(k, v)| match (k, v) {
+        (CborVal::Text("authData"), CborVal::Bytes(b)) => Some(*b),
+        _ => None,
+    });
+    let Some(bytes) = auth_data else {
+        refuse!("attestationObject 缺少 authData");
+    };
+    Ok(bytes.to_vec())
+}
+
+fn verify_passkey_signature(alg: i64, public_key: &[u8], signed_data: &[u8], sig: &[u8]) -> bool {
+    match alg {
+        -7 => ring::signature::UnparsedPublicKey::new(&ring::signature::ECDSA_P256_SHA256_ASN1, public_key)
+            .verify(signed_data, sig)
+            .is_ok(),
+        -8 => ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, public_key)
+            .verify(signed_data, sig)
+            .is_ok(),
+        _ => false,
+    }
+}
+
+pub async fn passkey_register_start(
+    _: Admin,
+    State(app): State<crate::Shared>,
+    headers: HeaderMap,
+) -> Response {
+    let rp_id = resolve_rp_id(&app, &headers);
+    let rp_name = app
+        .db
+        .get("site_name")
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "Lee-Probe".to_owned());
+    let exclude = match app.db.passkey_cred_ids() {
+        Ok(list) => list,
+        Err(e) => return fail(e),
+    };
+    let challenge = app.challenges.issue(ChallengeKind::Register, rp_id.clone());
+    Json(serde_json::json!({
+        "challenge": challenge,
+        "rp_id": rp_id,
+        "rp_name": rp_name,
+        "user_id": URL_SAFE_NO_PAD.encode(WEBAUTHN_USER_ID),
+        "user_name": "admin",
+        "exclude_credentials": exclude,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+pub struct PasskeyRegisterFinishBody {
+    #[serde(default)]
+    pub name: String,
+    pub credential_id: String,
+    pub client_data_json: String,
+    #[serde(default)]
+    pub attestation_object: Option<String>,
+    #[serde(default, alias = "public_key_spki")]
+    pub public_key: Option<String>,
+    #[serde(default, alias = "alg")]
+    pub public_key_alg: Option<i64>,
+    #[serde(default)]
+    pub authenticator_data: Option<String>,
+}
+
+fn finish_passkey_registration(app: &App, body: PasskeyRegisterFinishBody) -> Result<i64> {
+    let name = crate::db::reported_text(body.name.trim(), 64);
+    let name = if name.is_empty() { "Passkey".to_owned() } else { name };
+
+    let cred_bytes = b64url_decode(&body.credential_id).context(Shown("凭据 ID 格式无效".into()))?;
+    if cred_bytes.is_empty() || cred_bytes.len() > 1024 {
+        refuse!("凭据 ID 长度无效");
+    }
+    let canonical_cred_id = URL_SAFE_NO_PAD.encode(&cred_bytes);
+
+    let client_bytes =
+        b64url_decode(&body.client_data_json).context(Shown("clientDataJSON 编码无效".into()))?;
+    let (rp_id, _client_hash) =
+        verify_client_data(&client_bytes, &app.challenges, ChallengeKind::Register)?;
+
+    let auth_data = if let Some(att_b64) = body.attestation_object.as_deref().filter(|s| !s.is_empty()) {
+        let att_bytes = b64url_decode(att_b64).context(Shown("attestationObject 编码无效".into()))?;
+        parse_attestation_auth_data(&att_bytes)?
+    } else if let Some(ad_b64) = body.authenticator_data.as_deref().filter(|s| !s.is_empty()) {
+        b64url_decode(ad_b64).context(Shown("authenticatorData 编码无效".into()))?
+    } else {
+        refuse!("缺少 attestationObject 或 authenticatorData");
+    };
+
+    let (flags, sign_count) = verify_auth_data_header(&auth_data, &rp_id)?;
+
+    // Prefer extracting from attested credential data in authData when present,
+    // with SPKI DER fallback for callers sending response.getPublicKey().
+    let (alg, pubkey) = if flags & 0x40 != 0 && auth_data.len() >= 55 {
+        let cred_len = usize::from(u16::from_be_bytes([auth_data[53], auth_data[54]]));
+        let cose_offset = 55usize.saturating_add(cred_len);
+        if auth_data.len() <= cose_offset {
+            refuse!("认证器凭据数据截断");
+        }
+        if &auth_data[55..cose_offset] != cred_bytes.as_slice() {
+            refuse!("凭据 ID 与认证器签名数据不一致");
+        }
+        match parse_cose_public_key(&auth_data[cose_offset..]) {
+            Ok(pair) => pair,
+            Err(cose_err) => {
+                if let (Some(pk_b64), Some(alg)) = (body.public_key.as_deref(), body.public_key_alg) {
+                    let spki = b64url_decode(pk_b64).context(Shown("SPKI 公钥编码无效".into()))?;
+                    parse_spki_public_key(alg, &spki)?
+                } else {
+                    return Err(cose_err);
+                }
+            }
+        }
+    } else if let (Some(pk_b64), Some(alg)) = (body.public_key.as_deref(), body.public_key_alg) {
+        let spki = b64url_decode(pk_b64).context(Shown("SPKI 公钥编码无效".into()))?;
+        parse_spki_public_key(alg, &spki)?
+    } else {
+        refuse!("认证器未返回凭据公钥数据");
+    };
+
+    app.db.insert_passkey(&name, &canonical_cred_id, alg, &pubkey, sign_count)
+}
+
+pub async fn passkey_register_finish(
+    _: Admin,
+    State(app): State<crate::Shared>,
+    Json(body): Json<PasskeyRegisterFinishBody>,
+) -> Response {
+    match finish_passkey_registration(&app, body) {
+        Ok(id) => Json(serde_json::json!({ "ok": true, "id": id })).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+pub async fn list_passkeys(_: Admin, State(app): State<crate::Shared>) -> Response {
+    match app.db.passkeys() {
+        Ok(passkeys) => Json(serde_json::json!({ "passkeys": passkeys })).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+pub async fn delete_passkey(
+    _: Admin,
+    State(app): State<crate::Shared>,
+    Path(id): Path<i64>,
+) -> Response {
+    match app.db.delete_passkey(id) {
+        Ok(true) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Ok(false) => answer(StatusCode::NOT_FOUND, "Passkey 不存在"),
+        Err(e) => fail(e),
+    }
+}
+
+pub async fn passkey_login_start(
+    State(app): State<crate::Shared>,
+    headers: HeaderMap,
+) -> Response {
+    let rp_id = resolve_rp_id(&app, &headers);
+    let allow_credentials = match app.db.passkey_cred_ids() {
+        Ok(list) => list,
+        Err(e) => return fail(e),
+    };
+    let challenge = app.challenges.issue(ChallengeKind::Login, rp_id.clone());
+    Json(serde_json::json!({
+        "challenge": challenge,
+        "rp_id": rp_id,
+        "allow_credentials": allow_credentials,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+pub struct PasskeyLoginFinishBody {
+    pub credential_id: String,
+    pub authenticator_data: String,
+    pub client_data_json: String,
+    pub signature: String,
+}
+
+fn verify_passkey_login(app: &App, body: &PasskeyLoginFinishBody) -> Result<String> {
+    let cred_bytes = b64url_decode(&body.credential_id).context(Shown("凭据 ID 格式无效".into()))?;
+    let canonical_cred_id = URL_SAFE_NO_PAD.encode(&cred_bytes);
+    let client_bytes =
+        b64url_decode(&body.client_data_json).context(Shown("clientDataJSON 编码无效".into()))?;
+    let auth_data =
+        b64url_decode(&body.authenticator_data).context(Shown("authenticatorData 编码无效".into()))?;
+    let signature = b64url_decode(&body.signature).context(Shown("签名编码无效".into()))?;
+
+    let (rp_id, client_hash) = verify_client_data(&client_bytes, &app.challenges, ChallengeKind::Login)?;
+    let (_flags, new_sign_count) = verify_auth_data_header(&auth_data, &rp_id)?;
+
+    let Some(record) = app.db.passkey_by_cred_id(&canonical_cred_id)? else {
+        refuse!("未找到匹配的 Passkey 凭据");
+    };
+
+    let mut signed_data = Vec::with_capacity(auth_data.len() + client_hash.len());
+    signed_data.extend_from_slice(&auth_data);
+    signed_data.extend_from_slice(&client_hash);
+
+    if !verify_passkey_signature(record.alg, &record.public_key, &signed_data, &signature) {
+        refuse!("Passkey 签名校验失败");
+    }
+    if (record.sign_count > 0 || new_sign_count > 0) && new_sign_count <= record.sign_count {
+        warn!(
+            "passkey {} ({}) sign_count did not advance ({} -> {}), rejecting possible cloned authenticator",
+            record.id, record.name, record.sign_count, new_sign_count
+        );
+        refuse!("安全密钥签名计数器异常，疑似克隆凭据，已拒绝登录");
+    }
+    app.db.touch_passkey(record.id, new_sign_count.max(record.sign_count), Utc::now().timestamp())?;
+    Ok(record.name)
+}
+
+pub async fn passkey_login_finish(
+    State(app): State<crate::Shared>,
+    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    Json(body): Json<PasskeyLoginFinishBody>,
+) -> Response {
+    let ip = client_ip(&app, &headers, peer.ip());
+    if app.throttle.locked(ip) {
+        return answer(StatusCode::TOO_MANY_REQUESTS, "尝试次数过多，稍后再试");
+    }
+
+    let key_name = match verify_passkey_login(&app, &body) {
+        Ok(name) => name,
+        Err(e) => {
+            app.throttle.record_failure(ip);
+            let msg = e.downcast_ref::<Shown>().map_or("Passkey 验证失败", |s| s.0.as_str());
+            return answer(StatusCode::UNAUTHORIZED, msg);
+        }
+    };
+
+    app.throttle.clear(ip);
+    match issue_session(&app, &headers) {
+        Ok(cookie) => {
+            crate::notify::signed_in(&app, &format!("Passkey ({key_name})"), ip);
+            with_cookies(Json(serde_json::json!({ "ok": true })), [cookie])
+        }
+        Err(e) => fail(e),
+    }
+}
+
+// ---- Generic OIDC / OAuth2 Single Sign-On ----
+
+pub fn oidc_enabled(app: &App) -> bool {
+    ["oidc_auth_url", "oidc_token_url", "oidc_userinfo_url", "oidc_client_id", "oidc_client_secret"]
+        .into_iter()
+        .all(|k| app.db.get(k).is_some_and(|v| !v.trim().is_empty()))
+}
+
+pub fn oidc_name(app: &App) -> String {
+    app.db
+        .get("oidc_name")
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "SSO 单点登录".to_owned())
+}
+
+fn oidc_redirect_uri(app: &App, headers: &HeaderMap) -> String {
+    if let Some(site) = &app.site {
+        return format!("{site}/api/auth/oidc/callback");
+    }
+    let scheme = if app.secure_cookies(headers) { "https" } else { "http" };
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .filter(|h| !h.trim().is_empty())
+        .unwrap_or("localhost");
+    format!("{scheme}://{host}/api/auth/oidc/callback")
+}
+
+pub async fn oidc_start(State(app): State<crate::Shared>, headers: HeaderMap) -> Response {
+    if !oidc_enabled(&app) {
+        return answer(StatusCode::PRECONDITION_FAILED, "没有完整配置 OIDC 单点登录");
+    }
+    let Some(auth_url) = app.db.get("oidc_auth_url").filter(|v| !v.trim().is_empty()) else {
+        return answer(StatusCode::PRECONDITION_FAILED, "没有配置 OIDC 授权地址");
+    };
+    let Some(client_id) = app.db.get("oidc_client_id").filter(|v| !v.trim().is_empty()) else {
+        return answer(StatusCode::PRECONDITION_FAILED, "没有配置 OIDC Client ID");
+    };
+    let state = random_token();
+    let redirect_uri = oidc_redirect_uri(&app, &headers);
+    let sep = if auth_url.contains('?') { '&' } else { '?' };
+    let url = format!(
+        "{auth_url}{sep}response_type=code&client_id={}&redirect_uri={}&scope=openid%20profile%20email&state={state}",
+        urlencode(client_id.trim()),
+        urlencode(&redirect_uri),
+    );
+    with_cookies(
+        Redirect::to(&url),
+        [set_cookie(OIDC_STATE_COOKIE, &state, 600, app.secure_cookies(&headers))],
+    )
+}
+
+fn oidc_back_to_sign_in(app: &App, headers: &HeaderMap, e: &anyhow::Error) -> Response {
+    let reason = e.downcast_ref::<Shown>().map_or(crate::api::INTERNAL, |shown| shown.0.as_str());
+    let fail_cookie = failure_cookie(reason, app.secure_cookies(headers));
+    let clear = set_cookie(OIDC_STATE_COOKIE, "", 0, app.secure_cookies(headers));
+    with_cookies(Redirect::to("/admin/nodes"), [clear, fail_cookie])
+}
+
+fn oidc_http_failed(e: reqwest::Error) -> anyhow::Error {
+    let shown = if e.is_decode() {
+        "OIDC 提供商返回的响应无法解析，稍后重试"
+    } else {
+        "hub 连不上 OIDC 提供商，请检查网络与端点配置"
+    };
+    anyhow::Error::from(e).context(Shown(shown.into()))
+}
+
+pub async fn oidc_callback(
+    State(app): State<crate::Shared>,
+    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    Query(query): Query<Callback>,
+) -> Response {
+    if let Some(error) = &query.error {
+        let reason = query.error_description.as_deref().unwrap_or(error);
+        let shown = if error == "access_denied" {
+            "在身份提供商处取消了授权"
+        } else {
+            "OIDC 提供商拒绝了这次登录，原因见 hub 日志"
+        };
+        let e = anyhow!("OIDC returned {error:?}: {reason:?}").context(Shown(shown.into()));
+        warn!("OIDC callback refused: {e:#}");
+        return oidc_back_to_sign_in(&app, &headers, &e);
+    }
+
+    let state = query.state.as_deref().unwrap_or_default();
+    if state.is_empty() || cookie_value(&headers, OIDC_STATE_COOKIE).as_deref() != Some(state) {
+        let e = anyhow!("OIDC state mismatch").context(Shown("登录已过期，请从登录页重新开始".into()));
+        return oidc_back_to_sign_in(&app, &headers, &e);
+    }
+
+    let Some(code) = query.code.as_deref().filter(|c| !c.is_empty()) else {
+        let e = anyhow!("OIDC callback missing code").context(Shown("OIDC 没有返回授权码，请重新登录".into()));
+        return oidc_back_to_sign_in(&app, &headers, &e);
+    };
+
+    let outcome: Result<String> = async {
+        if !oidc_enabled(&app) {
+            refuse!("没有完整配置 OIDC 单点登录");
+        }
+        let token_url = app.db.get("oidc_token_url").unwrap_or_default();
+        let userinfo_url = app.db.get("oidc_userinfo_url").unwrap_or_default();
+        let client_id = app.db.get("oidc_client_id").unwrap_or_default();
+        let client_secret = app.db.get("oidc_client_secret").unwrap_or_default();
+        let redirect_uri = oidc_redirect_uri(&app, &headers);
+
+        #[derive(Deserialize)]
+        struct OidcToken {
+            access_token: Option<String>,
+            error_description: Option<String>,
+        }
+        let form_body = format!(
+            "grant_type=authorization_code&code={}&redirect_uri={}&client_id={}&client_secret={}",
+            urlencode(code),
+            urlencode(&redirect_uri),
+            urlencode(client_id.trim()),
+            urlencode(&client_secret),
+        );
+        let token_res: OidcToken = app
+            .http
+            .post(token_url.trim())
+            .header(header::ACCEPT, "application/json")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(form_body)
+            .send()
+            .await
+            .map_err(oidc_http_failed)?
+            .json()
+            .await
+            .map_err(oidc_http_failed)?;
+        let Some(access) = token_res.access_token.filter(|t| !t.is_empty()) else {
+            let detail = token_res.error_description.unwrap_or_else(|| "missing access_token".into());
+            return Err(anyhow!(detail).context(Shown("OIDC 未返回访问令牌，请检查密钥与回调地址".into())));
+        };
+
+        #[derive(Deserialize)]
+        struct OidcUserInfo {
+            #[serde(default)]
+            sub: String,
+            #[serde(default)]
+            preferred_username: String,
+            #[serde(default)]
+            email: String,
+            #[serde(default)]
+            name: String,
+        }
+        let resp = app
+            .http
+            .get(userinfo_url.trim())
+            .header(header::AUTHORIZATION, format!("Bearer {access}"))
+            .header(header::ACCEPT, "application/json")
+            .send()
+            .await
+            .map_err(oidc_http_failed)?;
+        let status = resp.status();
+        let body = resp.text().await.map_err(oidc_http_failed)?;
+        let info: OidcUserInfo = serde_json::from_str(&body)
+            .with_context(|| format!("oidc userinfo ({status}): {}", body.chars().take(200).collect::<String>()))
+            .context(Shown(format!("OIDC 未返回有效用户信息（HTTP {}）", status.as_u16())))?;
+
+        let candidates: Vec<String> = [&info.sub, &info.preferred_username, &info.email]
+            .into_iter()
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if candidates.is_empty() {
+            refuse!("OIDC 用户信息缺少 sub / email / preferred_username 标识");
+        }
+        let allowed = allowed_logins(&app.db.get("oidc_allowed_users").unwrap_or_default());
+        if !allowed.is_empty() && !candidates.iter().any(|c| allowed.iter().any(|a| a == c)) {
+            warn!("OIDC user {:?} is not in oidc_allowed_users", candidates);
+            refuse!("当前 SSO 账号不在允许登录的名单里");
+        }
+
+        let label = [&info.preferred_username, &info.email, &info.name, &info.sub]
+            .into_iter()
+            .map(|s| s.trim())
+            .find(|s| !s.is_empty())
+            .unwrap_or("user");
+        Ok(crate::db::reported_text(label, 64))
+    }
+    .await;
+
+    let user_label = match outcome {
+        Ok(u) => u,
+        Err(e) => {
+            warn!("OIDC sign-in rejected: {e:#}");
+            return oidc_back_to_sign_in(&app, &headers, &e);
+        }
+    };
+
+    let session = match issue_session(&app, &headers) {
+        Ok(cookie) => cookie,
+        Err(e) => return oidc_back_to_sign_in(&app, &headers, &e),
+    };
+    let provider = oidc_name(&app);
+    crate::notify::signed_in(&app, &format!("{provider} ({user_label})"), client_ip(&app, &headers, peer.ip()));
+    let clear = set_cookie(OIDC_STATE_COOKIE, "", 0, app.secure_cookies(&headers));
+    with_cookies(Redirect::to("/admin/nodes"), [clear, session])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -733,7 +1733,7 @@ mod tests {
         let app = shared();
         app.db.replace_password(&hash_password("the-right-password").unwrap()).unwrap();
         let attempt = |password: &str| {
-            let body = Json(LoginBody { password: password.into() });
+            let body = Json(LoginBody { password: password.into(), totp_code: None });
             login(State(app.clone()), peer(), HeaderMap::new(), body)
         };
 
@@ -1040,5 +2040,249 @@ mod tests {
         let map = throttle.seen.lock().unwrap();
         assert_eq!(map.len(), MAX_TRACKED_IPS);
         assert!(!map.contains_key(&first), "the oldest entry is evicted first");
+    }
+
+    #[test]
+    fn totp_matches_rfc6238_test_vectors_and_base32_round_trips() {
+        // RFC 6238 Appendix B SHA-1 seed: ASCII "12345678901234567890"
+        let seed = b"12345678901234567890";
+        let b32 = base32_encode(seed);
+        assert_eq!(b32, "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ");
+        assert_eq!(base32_decode(&b32).unwrap(), seed);
+
+        // 8-digit vectors in RFC 6238 modulo 10^6:
+        // t=59         -> 94287082 -> 287082
+        // t=1111111109 -> 07081804 -> 081804
+        // t=1234567890 -> 89005924 -> 005924
+        // t=2000000000 -> 69279037 -> 279037
+        for (ts, expected) in [
+            (59i64, 287_082u32),
+            (1_111_111_109, 81_804),
+            (1_234_567_890, 5_924),
+            (2_000_000_000, 279_037),
+        ] {
+            let got = totp_at(seed, ts as u64 / 30);
+            assert_eq!(got, expected, "ts={ts}");
+            assert!(verify_totp(seed, &format!("{expected:06}"), ts));
+            // +/-1 step clock drift tolerance
+            assert!(verify_totp(seed, &format!("{expected:06}"), ts + 29));
+            assert!(!verify_totp(seed, &format!("{expected:06}"), ts + 90));
+        }
+    }
+
+    #[tokio::test]
+    async fn totp_login_returns_428_without_code_and_accepts_totp_or_single_use_recovery_code() {
+        let _gate = GATE_TESTS.lock().await;
+        let app = shared();
+        app.db.replace_password(&hash_password("strong-pass-1234").unwrap()).unwrap();
+
+        let seed = b"12345678901234567890";
+        let secret_b32 = base32_encode(seed);
+        let code_now = format!("{:06}", totp_at(seed, Utc::now().timestamp() as u64 / 30));
+
+        let enable_res = totp_enable(
+            Admin,
+            State(app.clone()),
+            Json(TotpEnableBody { secret: secret_b32, code: code_now.clone() }),
+        )
+        .await;
+        assert_eq!(enable_res.status(), StatusCode::OK);
+        let enable_bytes = axum::body::to_bytes(enable_res.into_body(), 16_384).await.unwrap();
+        let enable_json: serde_json::Value = serde_json::from_slice(&enable_bytes).unwrap();
+        let recovery_code = enable_json["recovery_codes"][0].as_str().unwrap().to_owned();
+        assert!(totp_enabled(&app));
+
+        // Correct password without totp_code -> 428 Precondition Required with JSON
+        let step1 = login(
+            State(app.clone()),
+            peer(),
+            HeaderMap::new(),
+            Json(LoginBody { password: "strong-pass-1234".into(), totp_code: None }),
+        )
+        .await;
+        assert_eq!(step1.status(), StatusCode::PRECONDITION_REQUIRED);
+        let step1_bytes = axum::body::to_bytes(step1.into_body(), 4096).await.unwrap();
+        let step1_json: serde_json::Value = serde_json::from_slice(&step1_bytes).unwrap();
+        assert_eq!(step1_json["totp_required"], true);
+
+        // Correct password + valid TOTP code -> 200 OK + session cookie
+        let code_now = format!("{:06}", totp_at(seed, Utc::now().timestamp() as u64 / 30));
+        let ok_totp = login(
+            State(app.clone()),
+            peer(),
+            HeaderMap::new(),
+            Json(LoginBody { password: "strong-pass-1234".into(), totp_code: Some(code_now) }),
+        )
+        .await;
+        assert_eq!(ok_totp.status(), StatusCode::OK);
+
+        // Single-use recovery code works once and fails on reuse
+        let ok_rec = login(
+            State(app.clone()),
+            peer(),
+            HeaderMap::new(),
+            Json(LoginBody { password: "strong-pass-1234".into(), totp_code: Some(recovery_code.clone()) }),
+        )
+        .await;
+        assert_eq!(ok_rec.status(), StatusCode::OK);
+
+        let reused = login(
+            State(app.clone()),
+            peer(),
+            HeaderMap::new(),
+            Json(LoginBody { password: "strong-pass-1234".into(), totp_code: Some(recovery_code) }),
+        )
+        .await;
+        assert_eq!(reused.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn webauthn_passkey_es256_cbor_registration_login_and_clone_detection_work() {
+        use ring::rand::SystemRandom;
+        use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
+
+        let app = shared();
+        let rng = SystemRandom::new();
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
+        let key_pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng).unwrap();
+        let pub_uncompressed = key_pair.public_key().as_ref(); // 0x04 || X[32] || Y[32]
+        assert_eq!(pub_uncompressed.len(), 65);
+        let x = &pub_uncompressed[1..33];
+        let y = &pub_uncompressed[33..65];
+
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, "probe.example.com".parse().unwrap());
+
+        // 1. Start registration
+        let start_res = passkey_register_start(Admin, State(app.clone()), headers.clone()).await;
+        assert_eq!(start_res.status(), StatusCode::OK);
+        let start_json: serde_json::Value =
+            serde_json::from_slice(&axum::body::to_bytes(start_res.into_body(), 4096).await.unwrap()).unwrap();
+        let reg_challenge = start_json["challenge"].as_str().unwrap();
+        assert_eq!(start_json["rp_id"], "probe.example.com");
+
+        // Build minimal canonical COSE_Key CBOR map for ES256:
+        // {1: 2, 3: -7, -1: 1, -2: h'X', -3: h'Y'}
+        let mut cose = vec![
+            0xa5, // map(5)
+            0x01, 0x02, // 1: 2 (EC2)
+            0x03, 0x26, // 3: -7 (ES256)
+            0x20, 0x01, // -1: 1 (P-256)
+            0x21, 0x58, 0x20, // -2: bytes(32)
+        ];
+        cose.extend_from_slice(x);
+        cose.extend_from_slice(&[0x22, 0x58, 0x20]); // -3: bytes(32)
+        cose.extend_from_slice(y);
+
+        let cred_raw = b"cred-es256-test-01";
+        let cred_b64 = URL_SAFE_NO_PAD.encode(cred_raw);
+        let rp_hash = Sha256::digest(b"probe.example.com");
+        let mut reg_auth_data = Vec::new();
+        reg_auth_data.extend_from_slice(&rp_hash);
+        reg_auth_data.push(0x45); // UP (0x01) | UV (0x04) | AT (0x40)
+        reg_auth_data.extend_from_slice(&1u32.to_be_bytes()); // signCount = 1
+        reg_auth_data.extend_from_slice(&[0u8; 16]); // AAGUID
+        reg_auth_data.extend_from_slice(&(cred_raw.len() as u16).to_be_bytes());
+        reg_auth_data.extend_from_slice(cred_raw);
+        reg_auth_data.extend_from_slice(&cose);
+
+        // Wrap reg_auth_data in attestationObject CBOR map: {"authData": bytes}
+        let mut att_obj = vec![0xa1, 0x68]; // map(1), text(8)
+        att_obj.extend_from_slice(b"authData");
+        att_obj.extend_from_slice(&[0x58, reg_auth_data.len() as u8]);
+        att_obj.extend_from_slice(&reg_auth_data);
+
+        let reg_client_data = serde_json::json!({
+            "type": "webauthn.create",
+            "challenge": reg_challenge,
+            "origin": "https://probe.example.com",
+        })
+        .to_string();
+
+        let fin_res = passkey_register_finish(
+            Admin,
+            State(app.clone()),
+            Json(PasskeyRegisterFinishBody {
+                name: "YubiKey 5C".into(),
+                credential_id: cred_b64.clone(),
+                client_data_json: URL_SAFE_NO_PAD.encode(reg_client_data.as_bytes()),
+                attestation_object: Some(URL_SAFE_NO_PAD.encode(&att_obj)),
+                public_key: None,
+                public_key_alg: None,
+                authenticator_data: None,
+            }),
+        )
+        .await;
+        assert_eq!(fin_res.status(), StatusCode::OK);
+        assert!(app.db.has_passkeys());
+
+        // 2. Start login & sign real ES256 assertion
+        let login_start = passkey_login_start(State(app.clone()), headers.clone()).await;
+        let login_json: serde_json::Value =
+            serde_json::from_slice(&axum::body::to_bytes(login_start.into_body(), 4096).await.unwrap()).unwrap();
+        let login_challenge = login_json["challenge"].as_str().unwrap();
+        assert_eq!(login_json["allow_credentials"][0], cred_b64);
+
+        let get_client_data = serde_json::json!({
+            "type": "webauthn.get",
+            "challenge": login_challenge,
+            "origin": "https://probe.example.com",
+        })
+        .to_string();
+        let mut assert_auth_data = Vec::new();
+        assert_auth_data.extend_from_slice(&rp_hash);
+        assert_auth_data.push(0x05); // UP | UV
+        assert_auth_data.extend_from_slice(&2u32.to_be_bytes()); // signCount = 2 (> 1)
+
+        let mut signed_payload = assert_auth_data.clone();
+        signed_payload.extend_from_slice(&Sha256::digest(get_client_data.as_bytes()));
+        let sig = key_pair.sign(&rng, &signed_payload).unwrap();
+
+        let login_fin = passkey_login_finish(
+            State(app.clone()),
+            peer(),
+            headers.clone(),
+            Json(PasskeyLoginFinishBody {
+                credential_id: cred_b64.clone(),
+                authenticator_data: URL_SAFE_NO_PAD.encode(&assert_auth_data),
+                client_data_json: URL_SAFE_NO_PAD.encode(get_client_data.as_bytes()),
+                signature: URL_SAFE_NO_PAD.encode(sig.as_ref()),
+            }),
+        )
+        .await;
+        assert_eq!(login_fin.status(), StatusCode::OK);
+        assert!(login_fin.headers().get(header::SET_COOKIE).is_some());
+
+        // 3. Replay / rolled-back signCount (= 2 again) must be rejected
+        let login_start2 = passkey_login_start(State(app.clone()), headers.clone()).await;
+        let ch2 = serde_json::from_slice::<serde_json::Value>(
+            &axum::body::to_bytes(login_start2.into_body(), 4096).await.unwrap(),
+        )
+        .unwrap()["challenge"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let cd2 = serde_json::json!({
+            "type": "webauthn.get",
+            "challenge": ch2,
+            "origin": "https://probe.example.com",
+        })
+        .to_string();
+        let mut payload2 = assert_auth_data.clone(); // still signCount = 2!
+        payload2.extend_from_slice(&Sha256::digest(cd2.as_bytes()));
+        let sig2 = key_pair.sign(&rng, &payload2).unwrap();
+        let cloned_res = passkey_login_finish(
+            State(app.clone()),
+            peer(),
+            headers,
+            Json(PasskeyLoginFinishBody {
+                credential_id: cred_b64,
+                authenticator_data: URL_SAFE_NO_PAD.encode(&assert_auth_data),
+                client_data_json: URL_SAFE_NO_PAD.encode(cd2.as_bytes()),
+                signature: URL_SAFE_NO_PAD.encode(sig2.as_ref()),
+            }),
+        )
+        .await;
+        assert_eq!(cloned_res.status(), StatusCode::UNAUTHORIZED);
     }
 }

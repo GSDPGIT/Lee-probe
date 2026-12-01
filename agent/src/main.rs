@@ -1,4 +1,5 @@
-//! monitor-agent: reports one Linux host to a Lee-probe hub over WebSocket.
+//! monitor-agent: reports a Linux, Windows, macOS, or FreeBSD host to a
+//! Lee-probe hub over WebSocket.
 
 mod collect;
 mod probe;
@@ -23,17 +24,18 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_tungstenite::Connector;
 
-use collect::{Collector, DiskMount, Facts, Metrics};
+use collect::{Collector, ContainerInfo, DiskMount, Facts, GpuInfo, Metrics, SmartInfo};
 use probe::{PingTask, HANDSHAKE_DEADLINE, MAX_PING_TASKS};
 
-/// Standard host CA bundle locations across Debian/Ubuntu/Alpine/OpenWrt,
-/// RHEL/Rocky/Fedora, and openSUSE.
+/// Standard host CA bundle locations across Unix/Linux distributions and macOS/FreeBSD.
+#[cfg(unix)]
 const SYSTEM_CA_BUNDLES: &[&str] = &[
     "/etc/ssl/certs/ca-certificates.crt",
     "/etc/pki/tls/certs/ca-bundle.crt",
     "/etc/ssl/ca-bundle.pem",
     "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
     "/etc/ssl/cert.pem",
+    "/usr/local/share/certs/ca-root-nss.crt",
 ];
 
 struct Args {
@@ -101,9 +103,9 @@ fn parse_args() -> Result<Args> {
     })
 }
 
-/// Builds and caches the shared `rustls::ClientConfig`, loading host system CA
-/// bundles first (so enterprise / internal CAs verify) and merging
-/// `webpki_roots::TLS_SERVER_ROOTS` as fallback.
+/// Builds and caches the shared `rustls::ClientConfig`, loading `SSL_CERT_FILE`
+/// and host system CA bundles first (so enterprise / internal CAs verify) and
+/// merging `webpki_roots::TLS_SERVER_ROOTS` across all platforms.
 fn tls_config() -> Arc<rustls::ClientConfig> {
     static CONFIG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
     Arc::clone(CONFIG.get_or_init(|| {
@@ -117,6 +119,7 @@ fn tls_config() -> Arc<rustls::ClientConfig> {
         {
             load_pem_roots(&mut root_store, &pem);
         }
+        #[cfg(unix)]
         for path in SYSTEM_CA_BUNDLES {
             if std::fs::read(path).is_ok_and(|pem| load_pem_roots(&mut root_store, &pem) > 0) {
                 break;
@@ -216,7 +219,7 @@ struct TaskListEnvelope {
     tasks: Vec<PingTask>,
 }
 
-/// Accepts both v2.0 `{"tasks": [...]}` and legacy `[...]` payloads.
+/// Accepts both v2/v3 `{"tasks": [...]}` and legacy `[...]` payloads.
 fn parse_incoming_tasks(params: serde_json::Value) -> Option<Vec<PingTask>> {
     if params.is_array() {
         serde_json::from_value::<Vec<PingTask>>(params).ok()
@@ -244,33 +247,38 @@ struct Capabilities {
 
 // Bit flags for `Sticky` fields, enabling O(1) per-tick omission without
 // allocating `serde_json::Value` maps.
-const BIT_BOOT_ID: u32 = 1 << 0;
-const BIT_IFACE: u32 = 1 << 1;
-const BIT_UPTIME: u32 = 1 << 2;
-const BIT_CPU: u32 = 1 << 3;
-const BIT_CPU_STEAL: u32 = 1 << 4;
-const BIT_CPU_IOWAIT: u32 = 1 << 5;
-const BIT_LOAD: u32 = 1 << 6;
-const BIT_MEM_TOTAL: u32 = 1 << 7;
-const BIT_MEM_USED: u32 = 1 << 8;
-const BIT_MEM_CACHED: u32 = 1 << 9;
-const BIT_SWAP_TOTAL: u32 = 1 << 10;
-const BIT_SWAP_USED: u32 = 1 << 11;
-const BIT_DISK_TOTAL: u32 = 1 << 12;
-const BIT_DISK_USED: u32 = 1 << 13;
-const BIT_DISK_READ: u32 = 1 << 14;
-const BIT_DISK_WRITE: u32 = 1 << 15;
-const BIT_DISKS: u32 = 1 << 16;
-const BIT_NET_RX_TOTAL: u32 = 1 << 17;
-const BIT_NET_TX_TOTAL: u32 = 1 << 18;
-const BIT_NET_RX: u32 = 1 << 19;
-const BIT_NET_TX: u32 = 1 << 20;
-const BIT_TCP: u32 = 1 << 21;
-const BIT_UDP: u32 = 1 << 22;
-const BIT_PROCS: u32 = 1 << 23;
-const BIT_TEMP: u32 = 1 << 24;
+const BIT_BOOT_ID: u64 = 1 << 0;
+const BIT_IFACE: u64 = 1 << 1;
+const BIT_UPTIME: u64 = 1 << 2;
+const BIT_CPU: u64 = 1 << 3;
+const BIT_CPU_STEAL: u64 = 1 << 4;
+const BIT_CPU_IOWAIT: u64 = 1 << 5;
+const BIT_LOAD: u64 = 1 << 6;
+const BIT_MEM_TOTAL: u64 = 1 << 7;
+const BIT_MEM_USED: u64 = 1 << 8;
+const BIT_MEM_CACHED: u64 = 1 << 9;
+const BIT_SWAP_TOTAL: u64 = 1 << 10;
+const BIT_SWAP_USED: u64 = 1 << 11;
+const BIT_DISK_TOTAL: u64 = 1 << 12;
+const BIT_DISK_USED: u64 = 1 << 13;
+const BIT_DISK_READ: u64 = 1 << 14;
+const BIT_DISK_WRITE: u64 = 1 << 15;
+const BIT_DISKS: u64 = 1 << 16;
+const BIT_NET_RX_TOTAL: u64 = 1 << 17;
+const BIT_NET_TX_TOTAL: u64 = 1 << 18;
+const BIT_NET_RX: u64 = 1 << 19;
+const BIT_NET_TX: u64 = 1 << 20;
+const BIT_TCP: u64 = 1 << 21;
+const BIT_UDP: u64 = 1 << 22;
+const BIT_PROCS: u64 = 1 << 23;
+const BIT_TEMP: u64 = 1 << 24;
+const BIT_CONTAINERS_RUNNING: u64 = 1 << 25;
+const BIT_CONTAINERS_TOTAL: u64 = 1 << 26;
+const BIT_CONTAINERS: u64 = 1 << 27;
+const BIT_GPUS: u64 = 1 << 28;
+const BIT_SMART: u64 = 1 << 29;
 
-fn sticky_bit(key: &str) -> u32 {
+fn sticky_bit(key: &str) -> u64 {
     match key {
         "boot_id" => BIT_BOOT_ID,
         "iface" => BIT_IFACE,
@@ -297,6 +305,11 @@ fn sticky_bit(key: &str) -> u32 {
         "udp" => BIT_UDP,
         "procs" => BIT_PROCS,
         "temp" => BIT_TEMP,
+        "containers_running" => BIT_CONTAINERS_RUNNING,
+        "containers_total" => BIT_CONTAINERS_TOTAL,
+        "containers" => BIT_CONTAINERS,
+        "gpus" => BIT_GPUS,
+        "smart" => BIT_SMART,
         _ => 0,
     }
 }
@@ -328,6 +341,11 @@ struct StickySnapshot {
     udp: u32,
     procs: u32,
     temp: f64,
+    containers_running: u64,
+    containers_total: u64,
+    containers: Vec<ContainerInfo>,
+    gpus: Vec<GpuInfo>,
+    smart: Vec<SmartInfo>,
 }
 
 #[derive(Serialize)]
@@ -382,20 +400,30 @@ struct ReportView<'a> {
     procs: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     temp: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    containers_running: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    containers_total: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    containers: Option<&'a [ContainerInfo]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    gpus: Option<&'a [GpuInfo]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    smart: Option<&'a [SmartInfo]>,
 }
 
 /// Tracks hub-declared sticky report fields with a bitmask and typed snapshot,
 /// serializing `ReportView` straight into a reusable byte buffer in one pass.
 #[derive(Default)]
 struct Sticky {
-    mask: u32,
-    sent: u32,
+    mask: u64,
+    sent: u64,
     prev: StickySnapshot,
 }
 
 impl Sticky {
     fn new(keys: Vec<String>) -> Self {
-        let mask = keys.iter().fold(0u32, |acc, k| acc | sticky_bit(k));
+        let mask = keys.iter().fold(0u64, |acc, k| acc | sticky_bit(k));
         Sticky { mask, sent: 0, prev: StickySnapshot::default() }
     }
 
@@ -429,7 +457,7 @@ impl Sticky {
             disk_write: m
                 .disk_write
                 .and_then(|v| take_copy(mask, sent, BIT_DISK_WRITE, &mut p.disk_write, v)),
-            disks: take_disks(mask, sent, BIT_DISKS, &mut p.disks, &m.disks),
+            disks: take_slice(mask, sent, BIT_DISKS, &mut p.disks, &m.disks),
             net_rx_total: take_copy(mask, sent, BIT_NET_RX_TOTAL, &mut p.net_rx_total, m.net_rx_total),
             net_tx_total: take_copy(mask, sent, BIT_NET_TX_TOTAL, &mut p.net_tx_total, m.net_tx_total),
             net_rx: take_copy(mask, sent, BIT_NET_RX, &mut p.net_rx, m.net_rx),
@@ -438,6 +466,15 @@ impl Sticky {
             udp: take_copy(mask, sent, BIT_UDP, &mut p.udp, m.udp),
             procs: take_copy(mask, sent, BIT_PROCS, &mut p.procs, m.procs),
             temp: m.temp.and_then(|v| take_copy(mask, sent, BIT_TEMP, &mut p.temp, collect::round2(v))),
+            containers_running: m.containers_running.and_then(|v| {
+                take_copy(mask, sent, BIT_CONTAINERS_RUNNING, &mut p.containers_running, v)
+            }),
+            containers_total: m.containers_total.and_then(|v| {
+                take_copy(mask, sent, BIT_CONTAINERS_TOTAL, &mut p.containers_total, v)
+            }),
+            containers: take_slice(mask, sent, BIT_CONTAINERS, &mut p.containers, &m.containers),
+            gpus: take_slice(mask, sent, BIT_GPUS, &mut p.gpus, &m.gpus),
+            smart: take_slice(mask, sent, BIT_SMART, &mut p.smart, &m.smart),
         };
 
         buf.clear();
@@ -447,7 +484,7 @@ impl Sticky {
     }
 }
 
-fn take_copy<T: Copy + PartialEq>(mask: u32, sent: &mut u32, bit: u32, slot: &mut T, val: T) -> Option<T> {
+fn take_copy<T: Copy + PartialEq>(mask: u64, sent: &mut u64, bit: u64, slot: &mut T, val: T) -> Option<T> {
     if mask & bit == 0 {
         return Some(val);
     }
@@ -459,7 +496,7 @@ fn take_copy<T: Copy + PartialEq>(mask: u32, sent: &mut u32, bit: u32, slot: &mu
     Some(val)
 }
 
-fn take_str<'a>(mask: u32, sent: &mut u32, bit: u32, slot: &mut String, val: &'a str) -> Option<&'a str> {
+fn take_str<'a>(mask: u64, sent: &mut u64, bit: u64, slot: &mut String, val: &'a str) -> Option<&'a str> {
     if mask & bit == 0 {
         return Some(val);
     }
@@ -472,13 +509,13 @@ fn take_str<'a>(mask: u32, sent: &mut u32, bit: u32, slot: &mut String, val: &'a
     Some(val)
 }
 
-fn take_disks<'a>(
-    mask: u32,
-    sent: &mut u32,
-    bit: u32,
-    slot: &mut Vec<DiskMount>,
-    val: &'a [DiskMount],
-) -> Option<&'a [DiskMount]> {
+fn take_slice<'a, T: Clone + PartialEq>(
+    mask: u64,
+    sent: &mut u64,
+    bit: u64,
+    slot: &mut Vec<T>,
+    val: &'a [T],
+) -> Option<&'a [T]> {
     if val.is_empty() {
         return None;
     }
@@ -528,7 +565,7 @@ fn main() -> Result<()> {
     let args = parse_args()?;
     let url = ws_url(&args.server, args.insecure)?;
 
-    // Cap blocking threads so slow musl `getaddrinfo` lookups cannot spawn
+    // Cap blocking threads so slow DNS `getaddrinfo` lookups cannot spawn
     // dozens of OS threads with multi-megabyte stacks on tiny VPS nodes.
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -540,21 +577,24 @@ fn main() -> Result<()> {
 }
 
 async fn run(args: Args, url: String) -> Result<()> {
-    let mounts = std::fs::read_to_string("/proc/self/mounts").unwrap_or_default();
-    match std::fs::read_to_string("/proc/1/mounts") {
-        Ok(host) => {
-            for mount in collect::hidden_mounts(&host, &mounts) {
-                eprintln!("{mount} is not visible to this service and is not counted toward disk totals");
+    #[cfg(target_os = "linux")]
+    {
+        let mounts = std::fs::read_to_string("/proc/self/mounts").unwrap_or_default();
+        match std::fs::read_to_string("/proc/1/mounts") {
+            Ok(host) => {
+                for mount in collect::hidden_mounts(&host, &mounts) {
+                    eprintln!("{mount} is not visible to this service and is not counted toward disk totals");
+                }
+            }
+            Err(_) => {
+                for mount in collect::shadowed_mounts(&mounts) {
+                    eprintln!("{mount} is covered by another mount and is not counted toward disk totals");
+                }
             }
         }
-        Err(_) => {
-            for mount in collect::shadowed_mounts(&mounts) {
-                eprintln!("{mount} is covered by another mount and is not counted toward disk totals");
-            }
+        for (mount, e) in collect::unreadable_mounts(&mounts) {
+            eprintln!("{mount} cannot be read ({e}) and is not counted toward disk totals");
         }
-    }
-    for (mount, e) in collect::unreadable_mounts(&mounts) {
-        eprintln!("{mount} cannot be read ({e}) and is not counted toward disk totals");
     }
 
     let mut collector = Collector::new(args.ifaces);
@@ -902,9 +942,10 @@ fn respawn_ping_tasks(
             let mut ticker = tokio::time::interval(Duration::from_secs(spawned.interval.clamp(5, 3600)));
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             let mut said = false;
+            let mut jitter = probe::JitterEstimator::default();
             loop {
                 ticker.tick().await;
-                let Some(outcome) =
+                let Some(mut outcome) =
                     probe::execute_probe(&spawned, task_ctx.allow_private, &task_ctx.tls_cfg).await
                 else {
                     if !std::mem::replace(&mut said, true) {
@@ -917,6 +958,7 @@ fn respawn_ping_tasks(
                     }
                     continue;
                 };
+                outcome.jitter_ms = jitter.update(outcome.latency_ms);
                 let Ok(msg) = notify(task_ctx.reply_method, &outcome) else { continue };
                 if task_ctx.tx.send(msg).await.is_err() {
                     return;
@@ -1012,22 +1054,30 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_black_holed_address_gives_way_to_the_next_within_the_fallback() {
+        // Note: on Windows (`windows-latest`), loopback SYN to a full backlog fails fast with
+        // `WSAECONNREFUSED` instead of timing out like Linux's silent SYN drop. Verify fallback
+        // to `live` across all platforms, and assert exact `DIAL_FALLBACK` elapsed on Linux.
         let hole = tokio::net::TcpSocket::new_v4().unwrap();
         hole.bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let hole = hole.listen(0).unwrap();
         let dead = hole.local_addr().unwrap();
-        let _queued = std::net::TcpStream::connect(dead).unwrap();
+        let _queued = std::net::TcpStream::connect(dead);
         let live = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let live = live.local_addr().unwrap();
 
         let started = Instant::now();
         let stream = connect_first(&[dead, live]).await.unwrap();
         assert_eq!(stream.peer_addr().unwrap(), live);
-        assert_eq!(started.elapsed(), DIAL_FALLBACK);
-        let e = connect_first(&[dead, "127.0.0.1:1".parse().unwrap()]).await.unwrap_err().to_string();
-        assert!(e.contains("timed out") && e.contains("refused"), "{e}");
-        let alone = tokio::time::timeout(DIAL_FALLBACK * 2, connect_first(&[dead])).await;
-        assert!(alone.is_err());
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(started.elapsed(), DIAL_FALLBACK);
+            let e = connect_first(&[dead, "127.0.0.1:1".parse().unwrap()]).await.unwrap_err().to_string();
+            assert!(e.contains("timed out") && e.contains("refused"), "{e}");
+            let alone = tokio::time::timeout(DIAL_FALLBACK * 2, connect_first(&[dead])).await;
+            assert!(alone.is_err());
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = started;
     }
 
     #[tokio::test]
@@ -1139,17 +1189,17 @@ mod tests {
                     "id": i64::MAX - id,
                     "target": target,
                     "interval": 3600,
-                    "kind": "http",
-                    "expect_code": 200,
-                    "expect_keyword": "ok"
+                    "kind": "icmp",
+                    "expect_code": 0,
+                    "expect_keyword": ""
                 })
             })
             .collect();
-        let v2_payload = serde_json::json!({"tasks": tasks});
-        let frame = notify("tasks", &v2_payload).unwrap();
+        let v3_payload = serde_json::json!({"tasks": tasks});
+        let frame = notify("tasks", &v3_payload).unwrap();
         assert!(frame.len() <= MAX_MESSAGE, "{} bytes", frame.len());
 
-        assert_eq!(parse_incoming_tasks(v2_payload).unwrap().len(), MAX_PING_TASKS);
+        assert_eq!(parse_incoming_tasks(v3_payload).unwrap().len(), MAX_PING_TASKS);
         assert_eq!(parse_incoming_tasks(serde_json::json!(tasks)).unwrap().len(), MAX_PING_TASKS);
     }
 
@@ -1232,6 +1282,18 @@ mod tests {
             udp: 0,
             procs: 5,
             temp: None,
+            containers_running: Some(2),
+            containers_total: Some(3),
+            containers: Vec::new(),
+            gpus: Vec::new(),
+            smart: vec![SmartInfo {
+                device: "nvme0n1".into(),
+                model: "SSD".into(),
+                health: "ok".into(),
+                temp: Some(38.0),
+                wear_pct: Some(1),
+                power_hours: Some(100),
+            }],
         };
 
         let mut buf = Vec::with_capacity(512);
@@ -1248,15 +1310,24 @@ mod tests {
         assert_eq!(p1, p2, "a hub that declared nothing gets every field");
         assert_eq!(p2["boot_id"], "b");
         assert_eq!(p2["disk_total"], 5);
+        assert_eq!(p2["containers_running"], 2);
+        assert_eq!(p2["smart"][0]["device"], "nvme0n1");
 
-        let mut sticky = Sticky::new(vec!["boot_id".into(), "disk_total".into(), "disk_total".into()]);
+        let mut sticky = Sticky::new(vec![
+            "boot_id".into(),
+            "disk_total".into(),
+            "disk_total".into(),
+            "smart".into(),
+        ]);
         let first = decode_params(sticky.encode_report(&sample(5), &mut buf).unwrap());
         assert_eq!(first["boot_id"], "b");
         assert_eq!(first["disk_total"], 5);
+        assert!(first.get("smart").is_some());
 
         let same = decode_params(sticky.encode_report(&sample(5), &mut buf).unwrap());
         assert!(same.get("boot_id").is_none());
         assert!(same.get("disk_total").is_none());
+        assert!(same.get("smart").is_none());
         assert_eq!(same["cpu"], 1.0);
 
         let resized = decode_params(sticky.encode_report(&sample(6), &mut buf).unwrap());

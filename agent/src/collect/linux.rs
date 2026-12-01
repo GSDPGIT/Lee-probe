@@ -1,5 +1,5 @@
-//! Linux-only metric collection, read directly from /proc, /sys, and statvfs.
-//! sysinfo is not used: it misreports memory and disk for this purpose.
+//! Zero-allocation Linux metric collection, read directly from `/proc`, `/sys`,
+//! and `statvfs`, plus cached container/GPU/S.M.A.R.T. extensions (`linux_ext`).
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -8,40 +8,11 @@ use std::net::{IpAddr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use serde::Serialize;
-
-/// Interfaces that carry neither this machine's traffic nor its identity:
-/// loopback, container and VM networks, and tunnels/proxies whose bytes reach
-/// the wire a second time inside their carrier.
-const SKIP_IFACES: &[&str] = &[
-    "lo",
-    "docker",
-    "veth",
-    "br-",
-    "virbr",
-    "tap",
-    "tun",
-    "utun",
-    "mihomo",
-    "clash",
-    "wg",
-    "tailscale",
-    "cni",
-    "flannel",
-    "podman",
-    "fwbr",
-    "fwpr",
-    "fwln",
-    "ifb",
-    "gretap",
-    "erspan",
-    "kube",
-    "cali",
-    "nerdctl",
-    "lxc",
-    "cilium",
-    "zt",
-];
+use super::linux_ext::ExtCollector;
+use super::{
+    epoch, is_public, lends_address, pick, skip_iface, totals, DiskMount, Facts, Ifaces, Metrics,
+    NetRateTracker, MAX_DISK_MOUNTS, MIN_DISK_MOUNT_BYTES,
+};
 
 /// Pseudo/virtual filesystems that must not count toward disk totals.
 const SKIP_FSTYPES: &[&str] = &[
@@ -83,161 +54,26 @@ const SKIP_FSTYPES: &[&str] = &[
 /// Block device prefixes excluded from physical disk I/O rate totals.
 const SKIP_BLOCK_PREFIXES: &[&str] = &["loop", "ram", "zram", "dm-", "md", "sr", "fd", "nbd"];
 
-/// Minimum filesystem size to appear in per-mount `disks` breakdown (64 MiB).
-const MIN_DISK_MOUNT_BYTES: u64 = 64 * 1024 * 1024;
-
-/// Maximum number of per-mount entries carried in a report.
-const MAX_DISK_MOUNTS: usize = 16;
-
 /// Reusable read buffer capacity for `/proc` text files.
 const READ_BUF_CAP: usize = 8192;
 
-#[derive(Serialize, PartialEq, Eq, Clone, Debug)]
-pub struct Facts {
-    pub hostname: String,
-    pub os: String,
-    pub kernel: String,
-    pub arch: String,
-    pub virt: String,
-    pub cpu_name: String,
-    pub cpu_cores: u32,
-    pub agent_version: String,
-    /// The host's own addresses, public ones first; see [`pick`].
-    pub ipv4: String,
-    pub ipv6: String,
-}
-
-#[derive(Serialize, Clone, PartialEq, Eq, Debug)]
-pub struct DiskMount {
-    pub mount: String,
-    pub fs: String,
-    pub total: u64,
-    pub used: u64,
-}
-
-#[derive(Serialize, Clone, Debug)]
-pub struct Metrics {
-    pub boot_id: String,
-    pub iface: String,
-    pub uptime: u64,
-    #[serde(serialize_with = "hundredths")]
-    pub cpu: f32,
-    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "opt_hundredths")]
-    pub cpu_steal: Option<f32>,
-    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "opt_hundredths")]
-    pub cpu_iowait: Option<f32>,
-    #[serde(serialize_with = "hundredths_each")]
-    pub load: [f32; 3],
-    pub mem_total: u64,
-    pub mem_used: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub mem_cached: Option<u64>,
-    pub swap_total: u64,
-    pub swap_used: u64,
-    pub disk_total: u64,
-    pub disk_used: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub disk_read: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub disk_write: Option<u64>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub disks: Vec<DiskMount>,
-    pub net_rx_total: u64,
-    pub net_tx_total: u64,
-    pub net_rx: u64,
-    pub net_tx: u64,
-    pub tcp: u32,
-    pub udp: u32,
-    pub procs: u32,
-    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "opt_hundredths")]
-    pub temp: Option<f32>,
-}
-
-fn hundredths<S: serde::Serializer>(value: &f32, s: S) -> Result<S::Ok, S::Error> {
-    s.serialize_f64(round2(*value))
-}
-
-fn opt_hundredths<S: serde::Serializer>(value: &Option<f32>, s: S) -> Result<S::Ok, S::Error> {
-    match value {
-        Some(v) => s.serialize_f64(round2(*v)),
-        None => s.serialize_none(),
-    }
-}
-
-fn hundredths_each<S: serde::Serializer>(values: &[f32; 3], s: S) -> Result<S::Ok, S::Error> {
-    values.map(round2).serialize(s)
-}
-
-pub fn round2(value: f32) -> f64 {
-    (f64::from(value) * 100.0).round() / 100.0
-}
-
-/// The traffic filter set by `--iface`: full interface names separated by
-/// commas.
-#[derive(Default)]
-pub struct Ifaces {
-    spec: String,
-    only: Vec<String>,
-    skip: Vec<String>,
-}
-
 impl Ifaces {
-    pub fn parse(spec: &str) -> Result<Self, String> {
-        let entries: Vec<&str> = spec.split(',').map(str::trim).filter(|e| !e.is_empty()).collect();
-        let mut ifaces = Self { spec: entries.join(","), ..Self::default() };
-        for entry in entries {
-            let (list, name) = match entry.strip_prefix('-') {
-                Some(name) => (&mut ifaces.skip, name),
-                None => (&mut ifaces.only, entry),
-            };
-            if name.is_empty() || name.starts_with('-') || name.contains(char::is_whitespace) {
-                return Err(format!(
-                    "--iface: {entry:?} is not an interface name; give full names separated by commas"
-                ));
-            }
-            list.push(name.to_owned());
-        }
-        Ok(ifaces)
-    }
-
     fn counts(&self, sys: &Path, name: &str) -> bool {
-        if self.skip.iter().any(|n| n == name) {
-            return false;
-        }
-        if !self.only.is_empty() {
-            return self.only.iter().any(|n| n == name);
+        if let Some(explicit) = self.matches_explicit(name) {
+            return explicit;
         }
         !skip_iface(name) && !is_stacked(name) && !counted_elsewhere(sys, name)
     }
 
     fn counts_cached(&self, sys: &Path, name: &str, cache: &mut HashMap<String, (u32, bool)>) -> bool {
-        if self.skip.iter().any(|n| n == name) {
-            return false;
-        }
-        if !self.only.is_empty() {
-            return self.only.iter().any(|n| n == name);
+        if let Some(explicit) = self.matches_explicit(name) {
+            return explicit;
         }
         if skip_iface(name) || is_stacked(name) {
             return false;
         }
         !counted_elsewhere_cached(sys, name, cache)
     }
-}
-
-/// Computes `boot_id/<fnv1a64>` without allocating an intermediate joined String.
-fn epoch<'a>(boot_id: &str, names: impl Iterator<Item = &'a str>) -> String {
-    let mut names: Vec<&str> = names.collect();
-    names.sort_unstable();
-    let mut digest = 0xcbf2_9ce4_8422_2325u64;
-    for (i, name) in names.iter().enumerate() {
-        if i > 0 {
-            digest = (digest ^ u64::from(b'\n')).wrapping_mul(0x0100_0000_01b3);
-        }
-        for b in name.bytes() {
-            digest = (digest ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
-        }
-    }
-    format!("{boot_id}/{digest:016x}")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -261,14 +97,13 @@ pub struct Collector {
     temp_tier2: Vec<PathBuf>,
     buf: String,
     prev_cpu: Option<CpuSample>,
-    prev_net_at: Option<Instant>,
-    net_gen: u64,
-    prev_net: HashMap<String, (u64, u64, u64)>,
+    net_tracker: NetRateTracker,
     iface_cache: HashMap<String, (u32, bool)>,
     prev_disk_at: Option<Instant>,
     disk_gen: u64,
     prev_disk: HashMap<String, (u64, u64, u64)>,
     block_cache: HashMap<String, bool>,
+    ext: ExtCollector,
 }
 
 impl Default for Collector {
@@ -287,7 +122,8 @@ impl Collector {
         let cont = container(Path::new("/"), mounts);
         let in_container = cont.is_some();
         let virt = cont.or_else(|| hypervisor().map(Into::into)).unwrap_or_else(|| "none".into());
-        let (cpu_name, mut cpu_cores) = cpuinfo(&mut buf);
+        let (cpu_name, host_cores) = cpuinfo(&mut buf);
+        let mut cpu_cores = host_cores;
         if let Some(cg_dir) = in_container.then(container_cgroup_dir).flatten() {
             if read_into(cg_dir.join("cpu.max"), &mut buf) {
                 cpu_cores = parse_cgroup_cpu_max(&buf, cpu_cores);
@@ -310,14 +146,13 @@ impl Collector {
             temp_tier2,
             buf,
             prev_cpu: None,
-            prev_net_at: None,
-            net_gen: 0,
-            prev_net: HashMap::new(),
+            net_tracker: NetRateTracker::default(),
             iface_cache: HashMap::new(),
             prev_disk_at: None,
             disk_gen: 0,
             prev_disk: HashMap::new(),
             block_cache: HashMap::new(),
+            ext: ExtCollector::new(host_cores),
         }
     }
 
@@ -410,8 +245,6 @@ impl Collector {
         let (disk_read, disk_write) = self.disk_io_rate(now);
 
         let (boot_id, rx_total, tx_total, rx, tx) = if read_into("/proc/net/dev", &mut self.buf) {
-            // Take temporary ownership of `self.buf` so `counted` can borrow slices
-            // from it while `self` mutates `iface_cache` and `prev_net`, then put it back.
             let dev_buf = std::mem::take(&mut self.buf);
             let sys_net = Path::new(SYS_NET);
             let counted: Vec<(&str, u64, u64)> = net_dev(&dev_buf)
@@ -419,7 +252,7 @@ impl Collector {
                 .collect();
             let (rx_t, tx_t) = totals(&counted);
             let bid = epoch(&self.raw_boot_id, counted.iter().map(|(name, ..)| *name));
-            let (r, t) = self.net_rate(&counted, now);
+            let (r, t) = self.net_tracker.update(&counted, now);
             self.buf = dev_buf;
             (bid, rx_t, tx_t, r, t)
         } else {
@@ -432,6 +265,7 @@ impl Collector {
         let load = loadavg();
         let (cpu, cpu_iowait, cpu_steal) = self.cpu_metrics();
         let temp = read_temp_sensors(&self.temp_tier1, &self.temp_tier2);
+        let (containers_running, containers_total, containers, gpus, smart) = self.ext.sample(now);
 
         Metrics {
             boot_id,
@@ -459,6 +293,11 @@ impl Collector {
             udp,
             procs: proc_count(),
             temp,
+            containers_running,
+            containers_total,
+            containers,
+            gpus,
+            smart,
         }
     }
 
@@ -479,43 +318,6 @@ impl Collector {
         };
         self.prev_cpu = Some(now);
         out
-    }
-
-    /// Updates `prev_net` in-place without reallocating the HashMap or cloning
-    /// interface names already present.
-    fn net_rate(&mut self, counted: &[(&str, u64, u64)], now: Instant) -> (u64, u64) {
-        let rate = match self.prev_net_at {
-            Some(t) => {
-                let secs = now.saturating_duration_since(t).as_secs_f64();
-                let (rx, tx) = counted
-                    .iter()
-                    .filter_map(|(name, rx, tx)| {
-                        let &(prx, ptx, _) = self.prev_net.get(*name)?;
-                        Some((rx.saturating_sub(prx), tx.saturating_sub(ptx)))
-                    })
-                    .fold((0u64, 0u64), |(a, b), (r, t)| (a.saturating_add(r), b.saturating_add(t)));
-                if secs <= 0.0 {
-                    (0, 0)
-                } else {
-                    ((rx as f64 / secs) as u64, (tx as f64 / secs) as u64)
-                }
-            }
-            None => (0, 0),
-        };
-        self.prev_net_at = Some(now);
-        self.net_gen = self.net_gen.wrapping_add(1);
-        let g = self.net_gen;
-        for &(name, rx, tx) in counted {
-            if let Some(slot) = self.prev_net.get_mut(name) {
-                *slot = (rx, tx, g);
-            } else {
-                self.prev_net.insert(name.to_owned(), (rx, tx, g));
-            }
-        }
-        if self.prev_net.len() > counted.len() {
-            self.prev_net.retain(|_, (_, _, seen)| *seen == g);
-        }
-        rate
     }
 
     fn disk_io_rate(&mut self, now: Instant) -> (Option<u64>, Option<u64>) {
@@ -603,7 +405,7 @@ fn uptime() -> u64 {
         .unwrap_or(0.0) as u64
 }
 
-fn read_into(path: impl AsRef<Path>, buf: &mut String) -> bool {
+pub(super) fn read_into(path: impl AsRef<Path>, buf: &mut String) -> bool {
     buf.clear();
     let Ok(mut file) = fs::File::open(path) else {
         return false;
@@ -611,13 +413,13 @@ fn read_into(path: impl AsRef<Path>, buf: &mut String) -> bool {
     file.read_to_string(buf).is_ok()
 }
 
-fn read_small_str(path: impl AsRef<Path>, buf: &mut [u8]) -> Option<&str> {
+pub(super) fn read_small_str(path: impl AsRef<Path>, buf: &mut [u8]) -> Option<&str> {
     let mut file = fs::File::open(path).ok()?;
     let n = file.read(buf).ok()?;
     std::str::from_utf8(&buf[..n]).ok()
 }
 
-fn read_trim(path: impl AsRef<Path>) -> Option<String> {
+pub(super) fn read_trim(path: impl AsRef<Path>) -> Option<String> {
     fs::read_to_string(path).ok().map(|s| s.trim().to_owned())
 }
 
@@ -737,9 +539,6 @@ fn mem_stats(m: &MemInfo, zfs_arc: u64) -> (u64, u64, u64) {
     let available = if raw_avail > total { m.free } else { raw_avail };
     let raw_used = total.saturating_sub(available);
 
-    // OpenZFS allocates ARC in SUnreclaim, so Linux's MemAvailable excludes it.
-    // If a kernel or LXCFS already folded ARC into MemAvailable (available >
-    // MemFree + Buffers + Cached + SReclaimable), only deduct the remainder.
     let page_reclaimable =
         m.free.saturating_add(m.buffers).saturating_add(m.cached).saturating_add(m.sreclaimable);
     let already_counted = if m.available.is_some() && raw_avail <= total {
@@ -760,9 +559,6 @@ fn swap_used(m: &MemInfo) -> (u64, u64) {
     (m.swap_total, m.swap_total.saturating_sub(m.swap_free))
 }
 
-/// Locates the container's cgroup v2 directory. Under `cgroupns=private` this
-/// is `/sys/fs/cgroup`; under `--cgroupns=host` we follow `0::/<rel>` in
-/// `/proc/self/cgroup` (ignoring systemd's `monitor-agent.service` sandbox).
 fn container_cgroup_dir() -> Option<PathBuf> {
     let root = Path::new("/sys/fs/cgroup");
     if root.join("memory.max").exists() || root.join("cpu.max").exists() {
@@ -784,8 +580,6 @@ fn container_cgroup_dir() -> Option<PathBuf> {
     None
 }
 
-/// Adjusts `(mem_total, mem_used, mem_cached)` when a container's cgroup v2
-/// `memory.max` sets a finite limit smaller than host physical RAM.
 fn apply_cgroup_mem(
     host: (u64, u64, u64),
     mem_max_text: &str,
@@ -804,53 +598,12 @@ fn apply_cgroup_mem(
         let cached = host_cached.min(limit.saturating_sub(used));
         return (limit, used, cached);
     };
-    let reclaimable = parse_cgroup_mem_stat(mem_stat_text);
+    let reclaimable = super::hw_parsers::parse_cgroup_mem_stat(mem_stat_text);
     let used = current.saturating_sub(reclaimable).min(limit);
     let cached = reclaimable.min(limit.saturating_sub(used));
     (limit, used, cached)
 }
 
-fn parse_cgroup_mem_stat(text: &str) -> u64 {
-    let mut file = None;
-    let mut inactive_file = 0u64;
-    let mut active_file = 0u64;
-    let mut slab_reclaimable = 0u64;
-    let mut shmem = 0u64;
-
-    for line in text.lines() {
-        let mut it = line.split_ascii_whitespace();
-        let Some(key) = it.next() else { continue };
-        let mut parse_val = || it.next().and_then(|v| v.parse::<u64>().ok());
-        match key {
-            "file" => file = parse_val(),
-            "inactive_file" => {
-                if let Some(v) = parse_val() {
-                    inactive_file = v;
-                }
-            }
-            "active_file" => {
-                if let Some(v) = parse_val() {
-                    active_file = v;
-                }
-            }
-            "slab_reclaimable" => {
-                if let Some(v) = parse_val() {
-                    slab_reclaimable = v;
-                }
-            }
-            "shmem" => {
-                if let Some(v) = parse_val() {
-                    shmem = v;
-                }
-            }
-            _ => {}
-        }
-    }
-    let file_bytes = file.unwrap_or_else(|| inactive_file.saturating_add(active_file));
-    file_bytes.saturating_add(slab_reclaimable).saturating_sub(shmem)
-}
-
-/// Applies cgroup v2 `cpu.max` (`<quota> <period>`) to cap reported CPU cores.
 fn parse_cgroup_cpu_max(text: &str, host_cores: u32) -> u32 {
     let mut it = text.split_ascii_whitespace();
     let Some(quota_str) = it.next() else { return host_cores };
@@ -948,28 +701,14 @@ fn reportable_in(sys: &Path, name: &str, ip: IpAddr, up: bool) -> bool {
     up && !link_local && lends_address(name, ip) && !virtual_addr_iface(sys, name, ip)
 }
 
-fn lends_address(name: &str, ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V6(v6) if v6.segments()[..2] == [0x2606, 0x4700] => false,
-        _ => !skip_iface(name) || (name.starts_with("wg") && ip.is_ipv6() && is_public(ip)),
-    }
-}
-
-/// Filters out custom container/VM bridges (`brif` with no physical port) and
-/// proxy TUN / virtual interfaces (`tun_flags` or device-less `ARPHRD_NONE`
-/// such as `Meta`, `utun`, `mihomo`) via sysfs.
 fn virtual_addr_iface(sys: &Path, name: &str, ip: IpAddr) -> bool {
     let dev = sys.join(name);
     if !dev.exists() {
         return false;
     }
-    // Every TUN/TAP interface created via /dev/net/tun exposes `tun_flags`.
     if dev.join("tun_flags").exists() {
         return true;
     }
-    // Custom virtual bridges (Docker custom networks, lxdbr0, incusbr0, etc.)
-    // have `brif/` containing zero physical ports (`device`), whereas host
-    // bridges such as Proxmox `vmbr0` enslave a real NIC (`brif/<nic>/device`).
     let brif = dev.join("brif");
     if brif.exists() {
         let bridges_phys_nic = fs::read_dir(&brif).is_ok_and(|entries| {
@@ -989,16 +728,6 @@ fn virtual_addr_iface(sys: &Path, name: &str, ip: IpAddr) -> bool {
     false
 }
 
-fn pick(held: &[IpAddr], transient: &[Ipv6Addr]) -> (String, String) {
-    let best = |v6: bool| {
-        held.iter()
-            .filter(|ip| ip.is_ipv6() == v6)
-            .min_by_key(|ip| (!is_public(**ip), matches!(ip, IpAddr::V6(a) if transient.contains(a))))
-            .map_or_else(String::new, ToString::to_string)
-    };
-    (best(false), best(true))
-}
-
 fn transient_v6(text: &str) -> Vec<Ipv6Addr> {
     const TRANSIENT: u8 = 0x01 | 0x08 | 0x20 | 0x40;
     text.lines()
@@ -1011,27 +740,6 @@ fn transient_v6(text: &str) -> Vec<Ipv6Addr> {
         .collect()
 }
 
-pub fn is_public(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            let [a, b, c, _] = v4.octets();
-            !(v4.is_private()
-                || v4.is_loopback()
-                || v4.is_link_local()
-                || a == 0
-                || a >= 224
-                || (a == 100 && b & 0xc0 == 64)
-                || (a == 192 && b == 0 && c == 0)
-                || (a == 198 && b & 0xfe == 18))
-        }
-        IpAddr::V6(v6) => v6.segments()[0] & 0xe000 == 0x2000,
-    }
-}
-
-fn totals(counted: &[(&str, u64, u64)]) -> (u64, u64) {
-    counted.iter().fold((0, 0), |(rx, tx), (_, r, t)| (rx.saturating_add(*r), tx.saturating_add(*t)))
-}
-
 fn net_dev(text: &str) -> impl Iterator<Item = (&str, u64, u64)> {
     text.lines().skip(2).filter_map(|line| {
         let (name, rest) = line.split_once(':')?;
@@ -1040,10 +748,6 @@ fn net_dev(text: &str) -> impl Iterator<Item = (&str, u64, u64)> {
         let tx = f.nth(7)??;
         Some((name.trim(), rx, tx))
     })
-}
-
-fn skip_iface(name: &str) -> bool {
-    name.eq_ignore_ascii_case("meta") || SKIP_IFACES.iter().any(|p| name.starts_with(p))
 }
 
 fn is_stacked(name: &str) -> bool {
@@ -1103,7 +807,6 @@ fn counted_elsewhere(sys: &Path, name: &str) -> bool {
     dev.join("brport").exists() || TUNNEL_TYPES.contains(&read("type").trim()) || devtype(TUNNEL_DEVTYPES)
 }
 
-/// Parses `(dev_name, read_sectors, write_sectors)` from `/proc/diskstats`.
 fn parse_diskstats(text: &str) -> impl Iterator<Item = (&str, u64, u64)> {
     text.lines().filter_map(|line| {
         let mut it = line.split_ascii_whitespace();
@@ -1121,8 +824,6 @@ fn parse_diskstats(text: &str) -> impl Iterator<Item = (&str, u64, u64)> {
     })
 }
 
-/// Returns `true` only for whole physical block devices (not `loop*`, `ram*`,
-/// `zram*`, `dm-*`, `md*`, and not partitions such as `sda1` or `nvme0n1p1`).
 fn is_physical_whole_disk(sys_block: &Path, name: &str, cache: &mut HashMap<String, bool>) -> bool {
     if SKIP_BLOCK_PREFIXES.iter().any(|p| name.starts_with(p)) {
         return false;
@@ -1139,8 +840,6 @@ fn is_physical_whole_disk(sys_block: &Path, name: &str, cache: &mut HashMap<Stri
     valid
 }
 
-/// Discovers `(tier1_cpu_soc_paths, tier2_fallback_paths)` in `/sys/class/thermal`
-/// and `/sys/class/hwmon`.
 fn discover_temp_sensors(sys_thermal: &Path, sys_hwmon: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let mut tier1 = Vec::new();
     let mut tier2 = Vec::new();
@@ -1241,7 +940,6 @@ fn skip_fstype(fstype: &str) -> bool {
     SKIP_FSTYPES.iter().any(|s| fstype == *s || fstype.strip_prefix(s).is_some_and(|r| r.starts_with('.')))
 }
 
-/// Iterator over `(dev, mount, fstype)` columns without allocating a `Vec` per line.
 fn mount_rows(text: &str) -> impl Iterator<Item = (&str, &str, &str)> {
     text.lines().filter_map(|line| {
         let mut it = line.split_whitespace();
@@ -1338,8 +1036,6 @@ fn statvfs_fs(mount: &str) -> Option<FsStat> {
     })
 }
 
-/// Maps `/dev/<block>` -> `btrfs:<uuid>` by scanning `/sys/fs/btrfs/<uuid>/devices`
-/// so multi-device Btrfs pools mounted via different member devices are counted once.
 fn btrfs_device_map(sys_btrfs: &Path) -> HashMap<String, String> {
     let mut map = HashMap::new();
     let Ok(entries) = fs::read_dir(sys_btrfs) else { return map };
@@ -1375,7 +1071,6 @@ fn scan_disks_with(
     let mut seen_devs: HashSet<String> = HashSet::new();
     let mut seen_btrfs_fsids: HashSet<u64> = HashSet::new();
     let mut seen_zfs_datasets: HashSet<&str> = HashSet::new();
-    // Preserve pool discovery order: (pool_name, primary_mount, sum_used, max_avail).
     let mut zfs_pools: Vec<(String, String, u64, u64)> = Vec::new();
     let mut disk_total = 0u64;
     let mut disk_used = 0u64;
@@ -1516,9 +1211,6 @@ fn parse_sockstat(v4: &str, v6: &str) -> (u32, u32) {
     (t4.saturating_add(t6), u4.saturating_add(u6))
 }
 
-/// Counts numeric PID directories in `/proc` directly from raw `getdents64`
-/// entry bytes via `rustix::fs::Dir`, eliminating thousands of `OsString`
-/// allocations per second.
 fn proc_count() -> u32 {
     use rustix::fs::{openat, Dir, Mode, OFlags, CWD};
 
@@ -1817,47 +1509,7 @@ fn platform_hypervisor() -> Option<&'static str> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn figures_with_a_fraction_go_out_at_two_places_and_none_fields_are_omitted() {
-        let m = Metrics {
-            boot_id: String::new(),
-            iface: String::new(),
-            uptime: 0,
-            cpu: 1.995,
-            cpu_steal: Some(0.456),
-            cpu_iowait: Some(2.104),
-            load: [0.15, 0.12, 7.0],
-            mem_total: 1024,
-            mem_used: 512,
-            mem_cached: Some(256),
-            swap_total: 0,
-            swap_used: 0,
-            disk_total: 0,
-            disk_used: 0,
-            disk_read: None,
-            disk_write: None,
-            disks: Vec::new(),
-            net_rx_total: 0,
-            net_tx_total: 0,
-            net_rx: 0,
-            net_tx: 0,
-            tcp: 0,
-            udp: 0,
-            procs: 0,
-            temp: None,
-        };
-        let text = serde_json::to_value(&m).unwrap().to_string();
-        assert!(text.contains(r#""cpu":2.0,"#), "{text}");
-        assert!(text.contains(r#""cpu_steal":0.46,"#), "{text}");
-        assert!(text.contains(r#""cpu_iowait":2.1,"#), "{text}");
-        assert!(text.contains(r#""load":[0.15,0.12,7.0]"#), "{text}");
-        assert!(text.contains(r#""mem_cached":256"#), "{text}");
-        assert!(!text.contains("temp"), "missing sensor omits key rather than null: {text}");
-        assert!(!text.contains("disk_read"), "missing diskstats omits key: {text}");
-        assert!(!text.contains("disks"), "empty disks vector is omitted: {text}");
-        assert!(!text.contains("null"), "report never emits null: {text}");
-    }
+    use crate::collect::round2;
 
     struct TempDir(PathBuf);
 
@@ -1901,7 +1553,6 @@ mod tests {
         assert_eq!(mem_used(&m), (1000 * 1024, 400 * 1024));
         assert_eq!(mem_used(&MemInfo::default()), (0, 0));
 
-        // Explicit MemAvailable: 0 kB under extreme pressure must not fall back.
         let zero_avail =
             parse_meminfo("MemTotal: 1000 kB\nMemFree: 10 kB\nMemAvailable: 0 kB\nCached: 200 kB\n");
         assert_eq!(mem_used(&zero_avail), (1000 * 1024, 1000 * 1024));
@@ -1923,7 +1574,6 @@ mod tests {
         let zfs_arc = parse_zfs_arc(arcstats);
         assert_eq!(zfs_arc, 15 * 1024 * 1024 * 1024);
 
-        // 32 GiB host: 8 GiB MemFree, 2 GiB Cached, 9.5 GiB MemAvailable, 15 GiB shrinkable ARC.
         let gib_kb = 1024 * 1024;
         let m = parse_meminfo(&format!(
             "MemTotal: {} kB\nMemFree: {} kB\nMemAvailable: {} kB\nBuffers: 0 kB\nCached: {} kB\n\
@@ -1935,7 +1585,6 @@ mod tests {
         ));
         let (total, used, cached) = mem_stats(&m, zfs_arc);
         assert_eq!(total, 32 * 1024 * 1024 * 1024);
-        // Without ZFS deduction used would be 22.5 GiB; deducting 15 GiB leaves 7.5 GiB.
         assert_eq!(used, (7 * 1024 + 512) * 1024 * 1024);
         assert_eq!(cached, 17 * 1024 * 1024 * 1024);
         assert!(used + cached <= total);
@@ -1944,12 +1593,9 @@ mod tests {
     #[test]
     fn cgroup_v2_limits_override_host_memory_and_cpu_cores() {
         let host = (64 * 1024 * 1024 * 1024, 16 * 1024 * 1024 * 1024, 8 * 1024 * 1024 * 1024);
-        // Unlimited ("max") leaves host values intact.
         assert_eq!(apply_cgroup_mem(host, "max\n", "1048576\n", ""), host);
-        // Limit >= host_total (e.g. page-rounded i64::MAX) leaves host values intact.
         assert_eq!(apply_cgroup_mem(host, "9223372036854771712\n", "1048576\n", ""), host);
 
-        // 2 GiB container limit, 700 MiB current, 200 MiB file cache + 50 MiB slab - 10 MiB shmem = 240 MiB reclaimable.
         let mib = 1024 * 1024;
         let stat = format!(
             "anon {}\nfile {}\nslab_reclaimable {}\nshmem {}\n",
@@ -1964,7 +1610,6 @@ mod tests {
         assert_eq!(used, (700 - 240) * mib);
         assert_eq!(cached, 240 * mib);
 
-        // CPU quota: "max", exact 2 cores, fractional 0.5 CPU -> 1 core, 2.5 CPUs -> 3 cores, capped at host cores.
         assert_eq!(parse_cgroup_cpu_max("max 100000\n", 16), 16);
         assert_eq!(parse_cgroup_cpu_max("200000 100000\n", 16), 2);
         assert_eq!(parse_cgroup_cpu_max("50000 100000\n", 16), 1);
@@ -1995,17 +1640,14 @@ mod tests {
     fn diskstats_counts_whole_physical_disks_and_skips_partitions_and_virtual_devices() {
         let tmp = TempDir::new("block");
         let sys_block = tmp.0.clone();
-        // Whole disks: sda, nvme0n1 (have `device`, no `partition`).
         for whole in ["sda", "nvme0n1"] {
             fs::create_dir_all(sys_block.join(whole).join("device")).unwrap();
         }
-        // Partitions: sda1, nvme0n1p1 (have both `device` and `partition`).
         for part in ["sda1", "nvme0n1p1"] {
             let d = sys_block.join(part);
             fs::create_dir_all(d.join("device")).unwrap();
             fs::write(d.join("partition"), "1\n").unwrap();
         }
-        // Virtual device without `device`.
         fs::create_dir_all(sys_block.join("virtblk0")).unwrap();
 
         let text = "\
@@ -2030,7 +1672,6 @@ mod tests {
         let thermal = tmp.0.join("thermal");
         let hwmon = tmp.0.join("hwmon");
 
-        // acpitz with valid fallback 35.0 C and bogus 0 C / 200 C zones.
         let z0 = thermal.join("thermal_zone0");
         fs::create_dir_all(&z0).unwrap();
         fs::write(z0.join("type"), "acpitz\n").unwrap();
@@ -2039,12 +1680,11 @@ mod tests {
         let z1 = thermal.join("thermal_zone1");
         fs::create_dir_all(&z1).unwrap();
         fs::write(z1.join("type"), "x86_pkg_temp\n").unwrap();
-        fs::write(z1.join("temp"), "250000\n").unwrap(); // out-of-range > 150 C
+        fs::write(z1.join("temp"), "250000\n").unwrap();
 
         let (t1, t2) = discover_temp_sensors(&thermal, &hwmon);
         assert_eq!(read_temp_sensors(&t1, &t2).map(round2), Some(35.0));
 
-        // Add k10temp hwmon with two inputs: 58.25 C and 64.75 C, plus bogus -50 C.
         let h0 = hwmon.join("hwmon0");
         fs::create_dir_all(&h0).unwrap();
         fs::write(h0.join("name"), "k10temp\n").unwrap();
@@ -2082,17 +1722,14 @@ tank@snap /tank/.zfs/snapshot/snap zfs ro 0 0\n";
             "/data" | "/backup" => {
                 Some(FsStat { total: 500 * gib, used: 200 * gib, avail: 300 * gib, fsid: 99 })
             }
-            // ZFS pool `tank` has 800 GiB shared avail; `tank/root` uses 50 GiB, `tank/vms` uses 150 GiB.
             "/tank" => Some(FsStat { total: 850 * gib, used: 50 * gib, avail: 800 * gib, fsid: 10 }),
             "/tank/vms" => Some(FsStat { total: 950 * gib, used: 150 * gib, avail: 800 * gib, fsid: 11 }),
             _ => None,
         });
 
-        // Total = 32M (/boot/efi) + 40G (/) + 500G (btrfs once) + (50G + 150G + 800G = 1000G zfs tank).
         assert_eq!(total, 32 * mib + (40 + 500 + 1000) * gib);
         assert_eq!(used, 8 * mib + (10 + 200 + 200) * gib);
 
-        // `disks` excludes /boot/efi (32 MiB <= 64 MiB) and is sorted by mount path.
         assert_eq!(
             disks,
             vec![
@@ -2109,23 +1746,19 @@ tank@snap /tank/.zfs/snapshot/snap zfs ro 0 0\n";
         let sys = tmp.0.clone();
         let ip = |s: &str| s.parse::<IpAddr>().unwrap();
 
-        // Proxy TUN interface named `eth_proxy` with `tun_flags`: excluded even with non-TUN name.
         fs::create_dir_all(sys.join("eth_proxy")).unwrap();
         fs::write(sys.join("eth_proxy").join("tun_flags"), "0x1001\n").unwrap();
         assert!(!reportable_in(&sys, "eth_proxy", ip("203.0.113.8"), true));
 
-        // Common proxy TUN names (`Meta`, `utun0`, `mihomo`) excluded even without sysfs.
         for name in ["Meta", "meta", "utun", "utun0", "mihomo"] {
             assert!(!reportable(name, ip("198.19.0.1"), true), "{name}");
             assert!(!reportable(name, ip("203.0.113.9"), true), "{name}");
         }
 
-        // Custom virtual bridge (`lxdbr0` / `mybr`) with `brif/` containing only virtual veth.
         fs::create_dir_all(sys.join("mybr").join("brif").join("veth123")).unwrap();
         fs::create_dir_all(sys.join("veth123")).unwrap();
         assert!(!reportable_in(&sys, "mybr", ip("10.20.30.1"), true));
 
-        // Host bridge (`vmbr0`) enslaving a physical NIC (`eno1` with `device`) still reports host IP.
         fs::create_dir_all(sys.join("vmbr0").join("brif").join("eno1")).unwrap();
         fs::create_dir_all(sys.join("eno1").join("device")).unwrap();
         assert!(reportable_in(&sys, "vmbr0", ip("203.0.113.10"), true));
@@ -2295,26 +1928,6 @@ tank@snap /tank/.zfs/snapshot/snap zfs ro 0 0\n";
         assert_eq!(with("-eth0"), (1008, 60));
         assert_eq!(with("eth0,eth1,-eth0"), (1008, 60));
         assert_eq!(with("eth9"), (0, 0));
-
-        for bad in ["eth0 eth1", "-", "eth0,-", "--eth0"] {
-            assert!(Ifaces::parse(bad).is_err(), "{bad:?} must be refused");
-        }
-    }
-
-    #[test]
-    fn the_report_names_the_filter_in_force() {
-        let ifaces = Ifaces::parse(" wan , -eth0 , lan ,").unwrap();
-        assert_eq!(Collector::new(ifaces).collect().iface, "wan,-eth0,lan");
-    }
-
-    #[test]
-    fn the_epoch_changes_whenever_the_summed_set_does() {
-        let e = |names: &[&str]| epoch("boot", names.iter().copied());
-        assert!(e(&["eth0"]).starts_with("boot/"));
-        assert_ne!(e(&["eth0"]), e(&["eth0", "lxdbr0"]));
-        assert_ne!(e(&["eth0"]), e(&["eth1"]));
-        assert_ne!(e(&["eth0"]), e(&[]));
-        assert_eq!(e(&["eth1", "eth0"]), e(&["eth0", "eth1"]));
     }
 
     #[test]
@@ -2368,73 +1981,6 @@ tank@snap /tank/.zfs/snapshot/snap zfs ro 0 0\n";
     }
 
     #[test]
-    fn a_wireguard_link_lends_only_a_public_v6() {
-        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
-        assert!(lends_address("wg0", ip("2001:db8::2")));
-        assert!(!lends_address("wg0", ip("203.0.113.9")));
-        assert!(!lends_address("wg0", ip("10.0.0.2")));
-        assert!(!lends_address("wg0", ip("fd00::2")));
-        assert!(!lends_address("docker0", ip("2001:db8::1")));
-        assert!(!lends_address("tailscale0", ip("2001:db8::2")));
-        for name in ["wgcf", "warp", "CloudflareWARP"] {
-            assert!(!lends_address(name, ip("2606:4700:110:8a36::1")), "WARP under {name}");
-        }
-        assert!(lends_address("warp", ip("2001:db8::3")));
-
-        let held: Vec<IpAddr> = [("eth0", "10.0.0.2"), ("wg0", "10.9.0.2"), ("wg0", "2001:db8::2")]
-            .into_iter()
-            .filter(|(n, a)| lends_address(n, ip(a)))
-            .map(|(_, a)| ip(a))
-            .collect();
-        assert_eq!(pick(&held, &[]), ("10.0.0.2".to_owned(), "2001:db8::2".to_owned()));
-    }
-
-    #[test]
-    fn only_globally_routable_addresses_count_as_public() {
-        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
-        for s in [
-            "10.0.0.1",
-            "172.16.0.1",
-            "192.168.1.1",
-            "100.64.0.1",
-            "100.127.255.1",
-            "127.0.0.1",
-            "169.254.1.1",
-            "0.0.0.1",
-            "192.0.0.4",
-            "198.18.0.1",
-            "198.19.255.1",
-            "224.0.0.1",
-            "fd42::1",
-            "fc00::1",
-            "fe80::1",
-            "::1",
-        ] {
-            assert!(!is_public(ip(s)), "{s}");
-        }
-        for s in
-            ["1.1.1.1", "100.128.0.1", "198.20.0.1", "192.0.1.1", "223.5.5.5", "2401:b60:1c::5", "3fff::1"]
-        {
-            assert!(is_public(ip(s)), "{s}");
-        }
-    }
-
-    #[test]
-    fn net_rate_counts_each_interface_against_its_own_last_reading() {
-        let mut c = Collector::default();
-        let t0 = Instant::now();
-        let at = |secs| t0 + std::time::Duration::from_secs(secs);
-        assert_eq!(c.net_rate(&[("eth0", 1000, 2000)], t0), (0, 0));
-        assert_eq!(c.net_rate(&[("eth0", 1200, 2400)], at(2)), (100, 200));
-        assert_eq!(c.net_rate(&[("eth0", 50, 60)], at(4)), (0, 0));
-        assert_eq!(c.net_rate(&[("eth0", 250, 460), ("eth1", 9_000_000, 9_000_000)], at(6)), (100, 200));
-        assert_eq!(c.net_rate(&[("eth0", 450, 860), ("eth1", 9_000_200, 9_000_400)], at(8)), (200, 400));
-        // Removed interface is pruned in-place without disturbing survivors.
-        assert_eq!(c.net_rate(&[("eth0", 650, 1260)], at(10)), (100, 200));
-        assert_eq!(c.prev_net.len(), 1);
-    }
-
-    #[test]
     fn mounts_drop_pseudo_filesystems_and_duplicate_devices() {
         let mounts = parse_mounts(
             "/dev/vda1 / ext4 rw 0 0\n\
@@ -2483,38 +2029,6 @@ tank@snap /tank/.zfs/snapshot/snap zfs ro 0 0\n";
             ["/etc/hosts"]
         );
         assert!(parse_mounts("tmpfs / tmpfs rw 0 0\noverlay /var/lib/x/merged overlay rw 0 0\n").is_empty());
-    }
-
-    #[test]
-    fn real_host_collection_is_sane() {
-        let mut c = Collector::default();
-        let f = c.facts();
-        assert!(!f.hostname.is_empty() && f.cpu_cores >= 1 && c.capacities()[0].1 > 0);
-        assert!(c.facts() == f, "facts collected twice on an idle host differ");
-        assert!(f.ipv4.is_empty() || f.ipv4.parse::<std::net::Ipv4Addr>().is_ok());
-        assert!(f.ipv6.is_empty() || f.ipv6.parse::<std::net::Ipv6Addr>().is_ok());
-        assert!(!f.ipv4.is_empty() || !f.ipv6.is_empty(), "a reachable host has at least one address");
-        assert!(!f.ipv4.starts_with("172.17."), "a virtual bridge is not this machine's address");
-        let m = c.collect();
-        assert!(!m.boot_id.is_empty(), "boot_id drives reboot detection");
-        assert!(!c.counted_ifaces().is_empty(), "a reachable host counts at least one interface");
-        assert!(m.mem_used > 0 && m.mem_used < m.mem_total);
-        assert!(m.disk_used <= m.disk_total && m.disk_total > 0);
-        assert!((0.0..=100.0).contains(&m.cpu));
-        assert!(m.uptime > 0 && m.procs > 1, "uptime {} s, {} processes", m.uptime, m.procs);
-        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-        std::thread::scope(|s| {
-            for _ in 0..cores {
-                s.spawn(|| {
-                    let spin = std::time::Instant::now();
-                    while spin.elapsed() < std::time::Duration::from_millis(300) {
-                        std::hint::black_box(0u64);
-                    }
-                });
-            }
-        });
-        let busy = c.collect().cpu;
-        assert!(busy > 50.0, "{busy}% with every core busy");
     }
 }
 

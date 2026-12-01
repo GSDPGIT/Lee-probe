@@ -2,8 +2,15 @@ import { memo } from "@/lib/memo"
 import { useEffect, useRef, useState } from "preact/hooks"
 import type { Node } from "@/lib/api"
 import type { TargetCurrency } from "@/lib/config"
-import { BillingBadges, CountryFlag, RemarkPills, StatusBadge, TempBadge } from "@/components/Badges"
-import { IconArrowDown, IconArrowUp, IconServerOff, OsIcon } from "@/components/Icons"
+import {
+  BillingBadges,
+  CountryFlag,
+  RemarkPills,
+  StatusBadge,
+  TempBadge,
+  WorkloadBadges,
+} from "@/components/Badges"
+import { IconArrowDown, IconArrowUp, IconServerOff, IconShare, IconSettings, OsIcon } from "@/components/Icons"
 import { Meter, UptimeBars } from "@/components/Meter"
 import { cn } from "@/lib/cn"
 import {
@@ -12,6 +19,7 @@ import {
   deployed,
   distroShort,
   FOREVER,
+  isInMaintenance,
   monthUsage,
   pair,
   percent,
@@ -23,12 +31,14 @@ export function NodeCard({
   showBilling,
   targetCurrency,
   onOpen,
+  onShare,
   onWarmDetail,
 }: {
   node: Node
   showBilling: boolean
   targetCurrency: TargetCurrency
   onOpen: (id: number) => void
+  onShare: (node: Node) => void
   onWarmDetail: () => void
 }) {
   const ref = useRef<HTMLDivElement>(null)
@@ -55,6 +65,7 @@ export function NodeCard({
         showBilling={showBilling}
         targetCurrency={targetCurrency}
         onOpen={onOpen}
+        onShare={onShare}
         onWarmDetail={onWarmDetail}
       />
     </div>
@@ -66,16 +77,19 @@ const LiveBentoCard = memo(function LiveBentoCard({
   showBilling,
   targetCurrency,
   onOpen,
+  onShare,
   onWarmDetail,
 }: {
   node: Node
   showBilling: boolean
   targetCurrency: TargetCurrency
   onOpen: (id: number) => void
+  onShare: (node: Node) => void
   onWarmDetail: () => void
 }) {
   const m = node.online ? node.metrics : null
   const isDep = deployed(node)
+  const inMaint = isInMaintenance(node)
   const isDown = !node.online && isDep
   const base = baseOf(node)
   const mUsed = monthUsage(node)
@@ -94,13 +108,16 @@ const LiveBentoCard = memo(function LiveBentoCard({
       onClick={() => onOpen(node.id)}
       onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), onOpen(node.id))}
       className={cn(
-        "surface surface-hover flex min-w-0 cursor-pointer flex-col justify-between p-4 select-none",
-        isDown && "border-danger/35 bg-danger/[0.03] dark:border-danger/40 dark:bg-danger/[0.05]",
+        "group surface surface-hover flex min-w-0 cursor-pointer flex-col justify-between p-4 select-none",
+        isDown &&
+          (inMaint
+            ? "border-maint/35 bg-maint/[0.03] dark:border-maint/40 dark:bg-maint/[0.05]"
+            : "border-danger/35 bg-danger/[0.03] dark:border-danger/40 dark:bg-danger/[0.05]"),
       )}
     >
-      {/* Header: Identity, OS, Virt, Temp & Status */}
+      {/* Header: Identity, OS, Virt, Temp, GPU/Containers & Status */}
       <div className="space-y-2">
-        <div className="flex items-start justify-between gap-2.5">
+        <div className="flex items-start justify-between gap-2">
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
               <CountryFlag code={node.country} />
@@ -120,13 +137,28 @@ const LiveBentoCard = memo(function LiveBentoCard({
                   )}
                   {node.arch && <span className="text-[10px] opacity-75">{node.arch}</span>}
                   {m?.temp && <TempBadge temp={m.temp} />}
+                  <WorkloadBadges node={node} />
                 </>
               ) : (
                 <span>等待首次上报…</span>
               )}
             </div>
           </div>
-          <StatusBadge node={node} />
+
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              title="生成小鸡体检 / 剩余价值出鸡卡 & 嵌入徽章"
+              onClick={(e) => {
+                e.stopPropagation()
+                onShare(node)
+              }}
+              className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground opacity-65 transition-all hover:bg-muted hover:text-brand hover:opacity-100"
+            >
+              <IconShare className="size-3.5" />
+            </button>
+            <StatusBadge node={node} />
+          </div>
         </div>
 
         {/* Capsule tags split from `public_remark` */}
@@ -194,10 +226,17 @@ const LiveBentoCard = memo(function LiveBentoCard({
 
           {isDown && (
             <div aria-hidden="true" className="pointer-events-none absolute inset-0 grid place-items-center">
-              <div className="flex items-center gap-1.5 rounded-full border border-danger/30 bg-card/90 px-3.5 py-1.5 text-xs font-semibold text-danger shadow-sm backdrop-blur-xs">
-                <IconServerOff className="size-3.5" />
-                节点已离线
-              </div>
+              {inMaint ? (
+                <div className="flex items-center gap-1.5 rounded-full border border-maint/35 bg-card/90 px-3.5 py-1.5 text-xs font-semibold text-maint shadow-sm backdrop-blur-xs">
+                  <IconSettings className="size-3.5" />
+                  计划维护中
+                </div>
+              ) : (
+                <div className="flex items-center gap-1.5 rounded-full border border-danger/30 bg-card/90 px-3.5 py-1.5 text-xs font-semibold text-danger shadow-sm backdrop-blur-xs">
+                  <IconServerOff className="size-3.5" />
+                  节点已离线
+                </div>
+              )}
             </div>
           )}
         </div>

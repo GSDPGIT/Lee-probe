@@ -1,7 +1,7 @@
 import { memo } from "@/lib/memo"
 import type { Node } from "@/lib/api"
 import type { TargetCurrency } from "@/lib/config"
-import { BillingBadges, CountryFlag, TempBadge } from "@/components/Badges"
+import { BillingBadges, CountryFlag, TempBadge, WorkloadBadges } from "@/components/Badges"
 import { IconArrowDown, IconArrowUp, OsIcon } from "@/components/Icons"
 import { MiniBar, UptimeBars } from "@/components/Meter"
 import { cn } from "@/lib/cn"
@@ -12,6 +12,7 @@ import {
   compactRate,
   deployed,
   FOREVER,
+  isInMaintenance,
   monthUsage,
   percent,
   splitRemarks,
@@ -93,6 +94,7 @@ const CompactRow = memo(function CompactRow({
 }) {
   const m = node.online ? node.metrics : null
   const isDep = deployed(node)
+  const inMaint = isInMaintenance(node)
   const isDown = !node.online && isDep
   const base = baseOf(node)
   const mUsed = monthUsage(node)
@@ -110,17 +112,23 @@ const CompactRow = memo(function CompactRow({
       className={cn(
         "grid cursor-pointer items-center gap-x-3 gap-y-2 px-3.5 py-2.5 transition-colors hover:bg-accent/55",
         gridCols,
-        isDown && "bg-danger/[0.03] hover:bg-danger/[0.06]",
+        isDown && (inMaint ? "bg-maint/[0.03] hover:bg-maint/[0.06]" : "bg-danger/[0.03] hover:bg-danger/[0.06]"),
       )}
     >
       {/* Col 1: Status dot + Flag + OS + Node Name (generous width, never prematurely clipped) */}
       <div className="flex min-w-0 items-center justify-between gap-2">
         <div className="flex min-w-0 flex-1 items-center gap-2">
           <span
-            title={node.online ? "在线" : isDep ? "离线" : "未接入"}
+            title={inMaint ? "维护中" : node.online ? "在线" : isDep ? "离线" : "未接入"}
             className={cn(
               "size-2 shrink-0 rounded-full",
-              node.online ? "bg-online dot-pulse" : isDep ? "bg-danger" : "bg-muted-foreground/40",
+              inMaint
+                ? "bg-maint"
+                : node.online
+                  ? "bg-online dot-pulse"
+                  : isDep
+                    ? "bg-danger"
+                    : "bg-muted-foreground/40",
             )}
           />
           <CountryFlag code={node.country} />
@@ -131,6 +139,12 @@ const CompactRow = memo(function CompactRow({
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
+          {inMaint && (
+            <span className="rounded bg-maint/14 px-1 py-0.5 text-[10px] font-medium text-maint ring-1 ring-inset ring-maint/30">
+              维护中
+            </span>
+          )}
+          <WorkloadBadges node={node} compact />
           {m?.temp && <TempBadge temp={m.temp} />}
           {firstTag && (
             <span

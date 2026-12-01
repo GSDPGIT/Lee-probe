@@ -9,7 +9,18 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { api, provisionRefusal, refreshNodes, useNodesStatus } from "@/lib/api"
 
-type Me = { authed: boolean; github: boolean; site_name: string; public_page: boolean; site: string }
+export type Me = {
+  authed: boolean
+  github?: boolean
+  github_enabled?: boolean
+  totp_enabled?: boolean
+  passkey_enabled?: boolean
+  oidc_enabled?: boolean
+  oidc_name?: string
+  site_name: string
+  public_page: boolean
+  site: string
+}
 type ThemeMode = "light" | "dark" | "system"
 
 // `/admin` alone is not a page. The hub redirects it to the first section; this
@@ -135,6 +146,7 @@ function AuthedMain({
           go={go}
           site={me.site || location.origin}
           refusal={provisionRefusal(location.origin, me.site)}
+          totpEnabled={!!me.totp_enabled}
           reloadMe={loadMe}
         />
       )}
@@ -170,7 +182,7 @@ export default function App() {
   if (!me.authed) {
     return (
       <>
-        <Login github={me.github} onDone={() => { loadMe(); refreshNodes(); go("/admin/nodes") }} />
+        <Login me={me} onDone={() => { loadMe(); refreshNodes(); go("/admin/nodes") }} />
         <Toaster position="top-center" theme={dark ? "dark" : "light"} />
       </>
     )

@@ -1,7 +1,7 @@
 import manifest from "../../theme.json"
 import { api } from "@/lib/api"
 
-export type ViewMode = "grid" | "compact" | "table" | "matrix"
+export type ViewMode = "grid" | "compact" | "table" | "matrix" | "map"
 export type TargetCurrency = "CNY" | "USD" | "EUR" | "HKD" | "JPY" | "GBP"
 
 export type ThemeConfig = {
@@ -12,7 +12,7 @@ export type ThemeConfig = {
   notice: string
 }
 
-const VIEWS = new Set<string>(["grid", "compact", "table", "matrix"])
+const VIEWS = new Set<string>(["grid", "compact", "table", "matrix", "map"])
 const CURRENCIES = new Set<string>(["CNY", "USD", "EUR", "HKD", "JPY", "GBP"])
 
 export const DEFAULT_CONFIG: ThemeConfig = {

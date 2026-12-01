@@ -176,6 +176,12 @@ const MEAN_INT: [&str; 8] = [
 
 /// Maximum mounted filesystems accepted per report.
 pub const MAX_DISKS: usize = 16;
+/// Maximum containers accepted per report.
+pub const MAX_CONTAINERS: usize = 32;
+/// Maximum GPUs accepted per report.
+pub const MAX_GPUS: usize = 8;
+/// Maximum S.M.A.R.T. block devices accepted per report.
+pub const MAX_SMART: usize = 16;
 
 /// One mounted filesystem reported in `Report::disks`.
 /// Fields are in alphabetical order so serialized frames match `serde_json::Value` key order.
@@ -185,6 +191,69 @@ pub struct DiskMount {
     pub mount: String,
     pub total: u64,
     pub used: u64,
+}
+
+fn non_neg_f64<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+    let v = Option::<f64>::deserialize(d)?.unwrap_or(0.0);
+    Ok(if v.is_finite() && v >= 0.0 { v } else { 0.0 })
+}
+
+fn opt_wear_pct<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u8>, D::Error> {
+    Ok(Option::<u64>::deserialize(d)?.map(|v| v.min(100) as u8))
+}
+
+/// One container reported in `Report::containers`.
+/// Fields are in strict ASCII alphabetical order (`cpu`, `image`, `mem`, `name`, `state`, `status`).
+#[derive(Debug, Default, Clone, PartialEq, Deserialize, Serialize)]
+pub struct ContainerInfo {
+    #[serde(default, deserialize_with = "non_neg_f64")]
+    pub cpu: f64,
+    #[serde(default)]
+    pub image: String,
+    #[serde(default)]
+    pub mem: u64,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub status: String,
+}
+
+/// One GPU accelerator reported in `Report::gpus`.
+/// Fields are in strict ASCII alphabetical order (`mem_total`, `mem_used`, `name`, `power_w`, `temp`, `util`).
+#[derive(Debug, Default, Clone, PartialEq, Deserialize, Serialize)]
+pub struct GpuInfo {
+    #[serde(default)]
+    pub mem_total: u64,
+    #[serde(default)]
+    pub mem_used: u64,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default, deserialize_with = "non_neg_f64")]
+    pub power_w: f64,
+    #[serde(default, deserialize_with = "non_neg_f64")]
+    pub temp: f64,
+    #[serde(default, deserialize_with = "non_neg_f64")]
+    pub util: f64,
+}
+
+/// One disk's S.M.A.R.T. health summary reported in `Report::smart`.
+/// Fields are in strict ASCII alphabetical order (`device`, `health`, `model`, `power_hours`, `temp`, `wear_pct`).
+#[derive(Debug, Default, Clone, PartialEq, Deserialize, Serialize)]
+pub struct SmartInfo {
+    #[serde(default)]
+    pub device: String,
+    #[serde(default)]
+    pub health: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power_hours: Option<u64>,
+    #[serde(default, deserialize_with = "non_neg_f64")]
+    pub temp: f64,
+    #[serde(default, deserialize_with = "opt_wear_pct", skip_serializing_if = "Option::is_none")]
+    pub wear_pct: Option<u8>,
 }
 
 /// Figures a history row also carries at their highest over the minute, each
@@ -224,6 +293,12 @@ macro_rules! report {
             load: Option<[Number; 3]>,
             #[serde(default, deserialize_with = "disks_list", skip_serializing_if = "Option::is_none")]
             disks: Option<Vec<DiskMount>>,
+            #[serde(default, deserialize_with = "containers_list", skip_serializing_if = "Option::is_none")]
+            containers: Option<Vec<ContainerInfo>>,
+            #[serde(default, deserialize_with = "gpus_list", skip_serializing_if = "Option::is_none")]
+            gpus: Option<Vec<GpuInfo>>,
+            #[serde(default, deserialize_with = "smart_list", skip_serializing_if = "Option::is_none")]
+            smart: Option<Vec<SmartInfo>>,
             $(
                 #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
                 $number: Option<Number>,
@@ -269,6 +344,8 @@ report!(
     udp,
     procs,
     temp,
+    containers_running,
+    containers_total,
 );
 
 fn disks_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<DiskMount>>, D::Error> {
@@ -277,6 +354,39 @@ fn disks_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<DiskM
     for disk in &mut list {
         disk.mount = crate::db::reported_text(&disk.mount, 256);
         disk.fs = crate::db::reported_text(&disk.fs, 64);
+    }
+    Ok(Some(list))
+}
+
+fn containers_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<ContainerInfo>>, D::Error> {
+    let mut list = Vec::<ContainerInfo>::deserialize(d)?;
+    list.truncate(MAX_CONTAINERS);
+    for item in &mut list {
+        item.name = crate::db::reported_text(&item.name, 128);
+        item.image = crate::db::reported_text(&item.image, 256);
+        item.state = crate::db::reported_text(&item.state, 32);
+        item.status = crate::db::reported_text(&item.status, 128);
+    }
+    Ok(Some(list))
+}
+
+fn gpus_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<GpuInfo>>, D::Error> {
+    let mut list = Vec::<GpuInfo>::deserialize(d)?;
+    list.truncate(MAX_GPUS);
+    for item in &mut list {
+        item.name = crate::db::reported_text(&item.name, 128);
+        item.util = item.util.clamp(0.0, 100.0);
+    }
+    Ok(Some(list))
+}
+
+fn smart_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<SmartInfo>>, D::Error> {
+    let mut list = Vec::<SmartInfo>::deserialize(d)?;
+    list.truncate(MAX_SMART);
+    for item in &mut list {
+        item.device = crate::db::reported_text(&item.device, 64);
+        item.model = crate::db::reported_text(&item.model, 128);
+        item.health = crate::db::reported_text(&item.health, 16);
     }
     Ok(Some(list))
 }
@@ -365,6 +475,21 @@ impl Report {
         self.disks.as_deref()
     }
 
+    /// Container list, if the report carried it.
+    pub(crate) fn containers(&self) -> Option<&[ContainerInfo]> {
+        self.containers.as_deref()
+    }
+
+    /// GPU accelerator list, if the report carried it.
+    pub(crate) fn gpus(&self) -> Option<&[GpuInfo]> {
+        self.gpus.as_deref()
+    }
+
+    /// S.M.A.R.T. disk health list, if the report carried it.
+    pub(crate) fn smart(&self) -> Option<&[SmartInfo]> {
+        self.smart.as_deref()
+    }
+
     /// Whether the report carries `key` in a usable form, for [`check_contract`].
     /// An empty `boot_id` counts as left out.
     fn carries(&self, key: &str) -> bool {
@@ -373,6 +498,9 @@ impl Report {
             "iface" => self.iface.is_some(),
             "load" => self.load.is_some(),
             "disks" => self.disks.is_some(),
+            "containers" => self.containers.is_some(),
+            "gpus" => self.gpus.is_some(),
+            "smart" => self.smart.is_some(),
             _ => self.figure(key).is_some(),
         }
     }
@@ -915,9 +1043,13 @@ fn dispatch(
                     .get("cert_days")
                     .and_then(|v| v.as_i64())
                     .filter(|&d| (-36_500..=36_500).contains(&d));
-                if status_code.is_some() || cert_days.is_some() {
+                let jitter_ms = params
+                    .get("jitter_ms")
+                    .and_then(|v| v.as_i64())
+                    .filter(|&j| (0..=60_000).contains(&j));
+                if status_code.is_some() || cert_days.is_some() || jitter_ms.is_some() {
                     if let Err(e) = blocking(|| {
-                        app.db.update_ping_task_meta(node_id, task_id, status_code, cert_days)
+                        app.db.update_ping_task_meta(node_id, task_id, status_code, cert_days, jitter_ms)
                     }) {
                         session.complain(node_id, format_args!("updating probe metadata failed: {e:#}"));
                     }
@@ -1070,13 +1202,18 @@ fn report_fields() -> impl Iterator<Item = &'static str> {
 /// Sensor/platform-dependent fields in `PUBLIC_METRICS` that an agent may
 /// legitimately omit (e.g. without thermal zones, block stats, or virtualisation
 /// steal counters).
-const OPTIONAL_REPORT_FIELDS: [&str; 7] = [
+const OPTIONAL_REPORT_FIELDS: [&str; 12] = [
+    "containers",
+    "containers_running",
+    "containers_total",
     "cpu_iowait",
     "cpu_steal",
     "disk_read",
     "disk_write",
     "disks",
+    "gpus",
     "mem_cached",
+    "smart",
     "temp",
 ];
 
@@ -1699,8 +1836,10 @@ mod tests {
         // `Report` reads the same list: a field of the contract missing from it
         // would be skipped as unknown and never reach the live view.
         let mut numeric = Report::default().numbers().map(|(key, _)| key).to_vec();
-        let mut expected: Vec<&str> =
-            fields.into_iter().filter(|k| !matches!(*k, "boot_id" | "load" | "disks")).collect();
+        let mut expected: Vec<&str> = fields
+            .into_iter()
+            .filter(|k| !matches!(*k, "boot_id" | "load" | "disks" | "containers" | "gpus" | "smart"))
+            .collect();
         numeric.sort_unstable();
         expected.sort_unstable();
         assert_eq!(numeric, expected);
@@ -2480,5 +2619,100 @@ mod tests {
         let saved = app.db.ping_tasks().unwrap().into_iter().find(|t| t.id == task).unwrap();
         assert_eq!(saved.last_status, Some(200));
         assert_eq!(saved.last_cert_days, Some(12));
+    }
+
+    #[test]
+    fn v17_containers_gpus_smart_and_ping_jitter_round_trip() {
+        let app = app();
+        let (id, _held) = connect(&app);
+        let mut session = Session::default();
+        let containers: Vec<serde_json::Value> = (0..40)
+            .map(|i| {
+                json!({
+                    "name": format!("svc-{i}<x>"),
+                    "image": "nginx:alpine\"tag",
+                    "state": "running",
+                    "status": "Up 2 hours",
+                    "cpu": 1.25,
+                    "mem": 25_165_824u64,
+                })
+            })
+            .collect();
+        let gpus: Vec<serde_json::Value> = (0..12)
+            .map(|i| {
+                json!({
+                    "name": format!("NVIDIA RTX 4090 #{i}<g>"),
+                    "util": 125.0,
+                    "mem_used": 8_000_000_000u64,
+                    "mem_total": 24_000_000_000u64,
+                    "temp": 64.0,
+                    "power_w": 315.0,
+                })
+            })
+            .collect();
+        let smart: Vec<serde_json::Value> = (0..20)
+            .map(|i| {
+                json!({
+                    "device": format!("nvme{i}n1<s>"),
+                    "model": "Samsung 990 PRO",
+                    "health": "ok",
+                    "temp": 41.0,
+                    "wear_pct": 120,
+                    "power_hours": 4280u64,
+                })
+            })
+            .collect();
+        let rep = json!({
+            "jsonrpc": "2.0",
+            "method": "report",
+            "params": {
+                "boot_id": "b1",
+                "cpu": 12.0,
+                "containers_running": 32,
+                "containers_total": 40,
+                "containers": containers,
+                "gpus": gpus,
+                "smart": smart,
+                "net_rx_total": 1000,
+                "net_tx_total": 1000,
+            }
+        });
+        send(&app, id, &mut session, 0, &rep.to_string()).unwrap();
+        let live = app.agents.read().unwrap()[&id].metrics_json();
+        assert_eq!(live["containers_running"], 32);
+        assert_eq!(live["containers_total"], 40);
+        assert_eq!(live["containers"].as_array().unwrap().len(), MAX_CONTAINERS);
+        assert_eq!(live["containers"][0]["name"], "svc-0x");
+        assert_eq!(live["containers"][0]["image"], "nginx:alpinetag");
+        assert_eq!(live["gpus"].as_array().unwrap().len(), MAX_GPUS);
+        assert_eq!(live["gpus"][0]["name"], "NVIDIA RTX 4090 #0g");
+        assert_eq!(live["gpus"][0]["util"], 100.0);
+        assert_eq!(live["smart"].as_array().unwrap().len(), MAX_SMART);
+        assert_eq!(live["smart"][0]["device"], "nvme0n1s");
+        assert_eq!(live["smart"][0]["wear_pct"], 100);
+
+        let task = app
+            .db
+            .save_ping_task(&PingTask {
+                name: "icmp-probe".into(),
+                target: "1.1.1.1".into(),
+                interval: 60,
+                kind: "icmp".into(),
+                nodes: vec![id],
+                ..Default::default()
+            })
+            .unwrap();
+        let ping_msg = json!({
+            "jsonrpc": "2.0",
+            "method": "ping",
+            "params": {
+                "task_id": task,
+                "latency_ms": 24,
+                "jitter_ms": 3,
+            }
+        });
+        send(&app, id, &mut session, 10, &ping_msg.to_string()).unwrap();
+        let saved = app.db.ping_tasks().unwrap().into_iter().find(|t| t.id == task).unwrap();
+        assert_eq!(saved.last_jitter, Some(3));
     }
 }

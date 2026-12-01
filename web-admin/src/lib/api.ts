@@ -7,6 +7,33 @@ export type DiskMount = {
   used: number
 }
 
+export type ContainerInfo = {
+  name: string
+  image?: string
+  state: string
+  status?: string
+  cpu?: number
+  mem?: number
+}
+
+export type GpuInfo = {
+  name: string
+  util: number
+  mem_used: number
+  mem_total: number
+  temp?: number
+  power_w?: number
+}
+
+export type SmartInfo = {
+  device: string
+  model: string
+  health: "ok" | "warn" | "crit"
+  temp?: number
+  wear_pct?: number
+  power_hours?: number
+}
+
 export type Metrics = {
   /** The agent's `--iface`, empty for the default rules; absent from an agent predating it. */
   iface?: string
@@ -26,6 +53,11 @@ export type Metrics = {
   disk_write?: number
   disks?: DiskMount[]
   temp?: number
+  containers_running?: number
+  containers_total?: number
+  containers?: ContainerInfo[]
+  gpus?: GpuInfo[]
+  smart?: SmartInfo[]
   net_rx: number
   net_tx: number
   total_rx: number
@@ -47,6 +79,7 @@ export type Node = {
   // against this browser's clock it is off by as much as that clock is.
   last_seen_ago: number | null
   metrics: Metrics | null
+  mute_until?: number
   sla_30d?: number | null
   uptime_bars?: number[] | null
   os: string
@@ -111,7 +144,7 @@ export type Node = {
   notify?: boolean
 }
 
-export type PingKind = "tcp" | "http"
+export type PingKind = "tcp" | "http" | "icmp"
 
 export type PingTask = {
   id: number
@@ -123,6 +156,7 @@ export type PingTask = {
   expect_keyword?: string
   last_cert_days?: number | null
   last_status?: number | null
+  last_jitter?: number | null
   nodes: number[]
   auto_join: boolean
 }
@@ -175,6 +209,7 @@ export type LatencyMatrixCell = {
   latest: number | null
   avg: number | null
   loss: number
+  jitter?: number | null
 }
 
 export type LatencyMatrixResponse = {
@@ -185,6 +220,7 @@ export type LatencyMatrixResponse = {
     kind: PingKind
     cert_days: number | null
     last_status: number | null
+    last_jitter?: number | null
   }[]
   nodes: {
     node_id: number
@@ -192,7 +228,7 @@ export type LatencyMatrixResponse = {
   }[]
 }
 
-export type BatchAction = "delete" | "set_public" | "set_group" | "set_notify" | "set_billing"
+export type BatchAction = "delete" | "set_public" | "set_group" | "set_notify" | "set_billing" | "set_mute"
 
 export type BatchNodesRequest =
   | { ids: number[]; action: "delete" }
@@ -200,6 +236,38 @@ export type BatchNodesRequest =
   | { ids: number[]; action: "set_group"; group: string }
   | { ids: number[]; action: "set_notify"; notify: boolean }
   | { ids: number[]; action: "set_billing"; billing_cycle: string; currency: string }
+  | { ids: number[]; action: "set_mute"; mute_until: number }
+
+export type NotifyChannelKind = "telegram" | "bark" | "feishu" | "dingtalk" | "wecom" | "discord" | "webhook"
+
+export type NotifyChannel = {
+  id: number
+  name: string
+  kind: NotifyChannelKind
+  target: string
+  secret_set: boolean
+  groups: string
+  events: string
+  enabled: boolean
+}
+
+export type NotifyChannelPayload = {
+  name: string
+  kind: NotifyChannelKind
+  target: string
+  secret?: string
+  clear_secret?: boolean
+  groups: string
+  events: string
+  enabled: boolean
+}
+
+export type PasskeyItem = {
+  id: number
+  name: string
+  created_at: number
+  last_used?: number | null
+}
 
 /** Every group in use, in the order of the first node carrying it: the node order decides the group order. */
 export function groupsOf(nodes: Pick<Node, "group">[]): string[] {
@@ -524,19 +592,32 @@ export function currentIface(node: Pick<Node, "metrics">): string | undefined {
 
 export class ApiError extends Error {
   status: number
-  constructor(status: number, message: string) {
+  data?: Record<string, unknown>
+  constructor(status: number, message: string, data?: Record<string, unknown>) {
     super(message)
     this.status = status
+    this.data = data
   }
 }
 
 /**
- * Every error the hub answers is one line of plain text written for the reader.
+ * Every error the hub answers is one line of plain text written for the reader,
+ * or structured JSON (such as HTTP 428 `{"totp_required": true, "error": "..."}`).
  * Anything else came from something in front of it -- a proxy's error page, a
  * CDN's challenge, an empty 502 -- and is described by its status instead.
  */
 async function failure(res: Response): Promise<ApiError> {
-  const text = res.headers.get("content-type")?.startsWith("text/plain") ? (await res.text()).trim() : ""
+  const ct = res.headers.get("content-type") ?? ""
+  if (ct.startsWith("application/json")) {
+    try {
+      const data = (await res.json()) as Record<string, unknown>
+      const msg = typeof data?.error === "string" ? data.error : typeof data?.message === "string" ? data.message : ""
+      if (msg || data) return new ApiError(res.status, msg || `请求未通过（HTTP ${res.status}）`, data)
+    } catch {
+      // Fall through to status summary below.
+    }
+  }
+  const text = ct.startsWith("text/plain") ? (await res.text()).trim() : ""
   if (text) return new ApiError(res.status, text)
   return new ApiError(
     res.status,
@@ -631,7 +712,7 @@ export async function batchNodes(body: BatchNodesRequest): Promise<void> {
  * `Update`) never re-render on routine metric ticks unless a node's identity, status,
  * group, version or alert flag actually changed.
  */
-export function staticNodeKey(n: Pick<Node, "id" | "name" | "public" | "online" | "agent_version" | "group" | "country" | "ip" | "ipv4" | "ipv6" | "ipv4_pin" | "ipv6_pin" | "notify">): string {
+export function staticNodeKey(n: Pick<Node, "id" | "name" | "public" | "online" | "agent_version" | "group" | "country" | "ip" | "ipv4" | "ipv6" | "ipv4_pin" | "ipv6_pin" | "notify" | "mute_until">): string {
   return [
     n.id,
     n.name,
@@ -646,6 +727,7 @@ export function staticNodeKey(n: Pick<Node, "id" | "name" | "public" | "online" 
     n.ipv4_pin ?? "",
     n.ipv6_pin ?? "",
     n.notify ? 1 : 0,
+    n.mute_until ?? 0,
   ].join("\u001f")
 }
 

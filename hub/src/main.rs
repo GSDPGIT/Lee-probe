@@ -76,6 +76,8 @@ pub struct App {
     pub live_tick: tokio::sync::watch::Sender<u64>,
     pub live_running: AtomicBool,
     pub throttle: auth::Throttle,
+    /// Single-use WebAuthn challenge pool for Passkey registration and sign-in.
+    pub challenges: auth::Challenges,
     /// Failed agent registrations, counted separately from failed sign-ins: the
     /// two have different threat models, and a batch install run with a stale
     /// key must not lock the operator out of the panel.
@@ -134,6 +136,7 @@ impl App {
             live_tick,
             live_running: AtomicBool::new(false),
             throttle: auth::Throttle::default(),
+            challenges: auth::Challenges::default(),
             registrations: auth::Throttle::default(),
             http,
             site,
@@ -778,13 +781,26 @@ fn router(app: Shared) -> Router {
         .route("/api/nodes", get(api::nodes))
         .route("/api/nodes/{id}/metrics", get(api::metrics))
         .route("/api/latency-matrix", get(api::latency_matrix))
+        .route("/api/badge/summary.svg", get(api::badge_summary))
+        .route("/api/badge/node/{tail}", get(api::badge_node))
         .route("/api/ws", get(api::live_ws))
         .route("/api/themes/{short}/config", get(api::theme_config))
-        // Sign-in.
+        // Sign-in, TOTP 2FA, WebAuthn Passkeys & SSO.
         .route("/api/auth/login", post(auth::login))
         .route("/api/auth/logout", post(auth::logout))
         .route("/api/auth/github", get(auth::github_start))
         .route("/api/auth/github/callback", get(auth::github_callback))
+        .route("/api/auth/oidc", get(auth::oidc_start))
+        .route("/api/auth/oidc/callback", get(auth::oidc_callback))
+        .route("/api/auth/totp/setup", post(auth::totp_setup))
+        .route("/api/auth/totp/enable", post(auth::totp_enable))
+        .route("/api/auth/totp/disable", post(auth::totp_disable))
+        .route("/api/auth/passkey/register/start", post(auth::passkey_register_start))
+        .route("/api/auth/passkey/register/finish", post(auth::passkey_register_finish))
+        .route("/api/auth/passkeys", get(auth::list_passkeys))
+        .route("/api/auth/passkeys/{id}", delete(auth::delete_passkey))
+        .route("/api/auth/passkey/login/start", post(auth::passkey_login_start))
+        .route("/api/auth/passkey/login/finish", post(auth::passkey_login_finish))
         // Panel.
         .route("/api/nodes", post(api::create_node))
         .route("/api/register-window", post(api::open_register).delete(api::close_register))
@@ -802,6 +818,9 @@ fn router(app: Shared) -> Router {
         .route("/api/settings", get(api::settings).put(api::save_settings))
         .route("/api/version", get(api::versions))
         .route("/api/notify/test", post(notify::test))
+        .route("/api/notify-channels", get(notify::list_channels).post(notify::create_channel))
+        .route("/api/notify-channels/{id}", put(notify::update_channel).delete(notify::delete_channel))
+        .route("/api/notify-channels/{id}/test", post(notify::test_channel))
         .route("/api/themes", get(api::themes))
         .route("/api/themes/{short}", delete(api::delete_theme))
         .route("/api/themes/{short}/preview", get(api::theme_preview))
@@ -1343,6 +1362,9 @@ mod tests {
             send("GET", "/api/nope", 0, "same-origin").await,
             (StatusCode::NOT_FOUND, "没有这个接口：/api/nope".into())
         );
+        assert_eq!(send("GET", "/api/badge/summary.svg", 0, "none").await.0, StatusCode::OK);
+        assert_eq!(send("GET", "/api/notify-channels", 0, "same-origin").await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(send("POST", "/api/auth/passkey/login/start", 0, "same-origin").await.0, StatusCode::OK);
 
         for upload in ["/api/db/restore", "/api/themes"] {
             assert_eq!(

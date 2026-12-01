@@ -277,11 +277,39 @@ export function deployed(node: { cpu_cores: number; mem_total: number }): boolea
   return node.cpu_cores > 0 || node.mem_total > 0
 }
 
-export function fleetParts(nodes: { online: boolean; cpu_cores: number; mem_total: number }[]): string[] {
+/** Whether the node is currently inside an active scheduled maintenance window (`mute_until > now`). */
+export function isInMaintenance(node: { mute_until?: number }, nowSec = Date.now() / 1000): boolean {
+  return typeof node.mute_until === "number" && node.mute_until > nowSec
+}
+
+export function muteRemainingText(muteUntil?: number, nowSec = Date.now() / 1000): string {
+  if (!muteUntil || muteUntil <= nowSec) return ""
+  return `计划维护中（剩余 ${uptime(Math.ceil(muteUntil - nowSec))}）`
+}
+
+/** Format S.M.A.R.T. `power_hours` into human-friendly lifespan text, e.g. `4,280h (178天)` or `19,500h (2.2年)`. */
+export function powerHoursText(hours?: number): string {
+  if (hours === undefined || hours === null || !Number.isFinite(hours) || hours < 0) return "—"
+  const h = Math.round(hours)
+  const hStr = `${h.toLocaleString("en-US")}h`
+  if (h >= 8760) return `${hStr} (${(h / 8760).toFixed(1)}年)`
+  if (h >= 48) return `${hStr} (${Math.floor(h / 24)}天)`
+  return hStr
+}
+
+export function fleetParts(
+  nodes: { online: boolean; cpu_cores: number; mem_total: number; mute_until?: number }[],
+  nowSec = Date.now() / 1000,
+): string[] {
   if (nodes.length === 0) return ["暂无节点"]
-  const absent = nodes.filter((n) => !n.online && deployed(n)).length
-  const pending = nodes.filter((n) => !n.online && !deployed(n)).length
-  const parts = [absent > 0 ? `${absent} 离线` : "", pending > 0 ? `${pending} 未接入` : ""].filter(Boolean)
+  const maint = nodes.filter((n) => isInMaintenance(n, nowSec)).length
+  const absent = nodes.filter((n) => !n.online && !isInMaintenance(n, nowSec) && deployed(n)).length
+  const pending = nodes.filter((n) => !n.online && !isInMaintenance(n, nowSec) && !deployed(n)).length
+  const parts = [
+    maint > 0 ? `${maint} 维护中` : "",
+    absent > 0 ? `${absent} 离线` : "",
+    pending > 0 ? `${pending} 未接入` : "",
+  ].filter(Boolean)
   return parts.length > 0 ? parts : ["全部在线"]
 }
 

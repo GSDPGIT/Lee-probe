@@ -2,20 +2,34 @@
 // in the theme's own page, it answers the public API reads a theme may make from
 // deterministic generated data through fetch, XMLHttpRequest and WebSocket.
 // Values follow the clock, so a theme polling or listening on the socket sees
-// them move. When the hub's public API changes, this file changes with it.
+// them move. Updated for Lee-probe v3.0 (GPUs, Containers, SMART, Maintenance,
+// ICMP/Jitter & live SVG Status Badges).
 
 (() => {
   "use strict"
 
   const HISTORY_DAYS = 365
   const GiB = 1 << 30
+  const MiB = 1 << 20
 
-  // Deterministic noise in [0, 1) from integers, so a metric at a given second is
-  // the same for every request.
   function noise(...xs) {
     let h = 2166136261
     for (const x of xs) h = Math.imul(h ^ (x | 0), 16777619) ^ (h >>> 13)
     return ((h >>> 0) % 100000) / 100000
+  }
+
+  function escXml(s) {
+    return String(s)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+  }
+
+  function fmtRate(b) {
+    if (!b || b < 1024) return "0 KB/s"
+    if (b < MiB) return `${(b / 1024).toFixed(1)} KB/s`
+    return `${(b / MiB).toFixed(1)} MB/s`
   }
 
   const DISTRO_LIST = [
@@ -29,29 +43,28 @@
 
   // name, country, group, cycle, currency, price, expires (days from today or null), public_remark, state
   const SEED = [
-    ["东京 · 软银旗舰", "JP", "亚太主力", "monthly", "CNY", 29.9, 12, "SoftBank | 2.5Gbps · 低延迟", "ok"],
+    ["东京 · 软银 AI 旗舰", "JP", "亚太主力", "monthly", "CNY", 89.9, 18, "SoftBank | RTX 4090 · 2.5Gbps", "ok"],
     ["香港 · CMI 直连", "HK", "亚太主力", "quarterly", "HKD", 120, 3, "CMI 优化 | BGP · 即将到期", "ok"],
     ["新加坡 · BGP", "SG", "亚太主力", "yearly", "USD", 49.99, -3, "Equinix SG1 | 三网直连", "offline"],
     ["首尔 · KT 原生", "KR", "亚太主力", "60m", "KRW", 150000, 900, "KT 独享 | 原生解锁", "ok"],
     ["洛杉矶 · CN2 GIA", "US", "北美核心", "yearly", "USD", 39.9, 285, "CN2 GIA | DMIT · 晚高峰零丢包", "ok"],
     ["圣何塞 · 9929", "US", "北美核心", "once", "USD", 120, null, "CUII 9929 | 买断传家宝", "ok"],
-    ["达拉斯 · 大盘存储节点", "US", "北美核心", "monthly", "USD", 7, 22, "RAID10 存储 | 10Gbps", "ok"],
-    ["法兰克福 · 欧洲互联", "DE", "欧洲互联", "biennial", "EUR", 79, 500, "9929 回程 | DE-CIX", "ok"],
+    ["达拉斯 · GPU 存储节点", "US", "北美核心", "monthly", "USD", 24, 22, "Dual T4 | RAID10 · 10Gbps", "ok"],
+    ["法兰克福 · 欧洲互联", "DE", "欧洲互联", "biennial", "EUR", 79, 500, "9929 回程 | DE-CIX · 维护演练", "maint"],
     ["阿姆斯特丹 · 新上架", "NL", "欧洲互联", "semiannual", "EUR", 18, 160, "AMS-IX | 待接入", "fresh"],
     ["伦敦 · 金融专线", "GB", "欧洲互联", "triennial", "GBP", 99, 820, "LINX | 超低抖动", "ok"],
     ["悉尼 · 南太节点", "AU", "", "monthly", "AUD", 8.5, 20, "Telstra 直连", "ok"],
-    ["家里 NAS 存储池", "CN", "", "once", "CNY", 0, null, "ZFS 存储池 | 万兆内网", "ok"],
+    ["家里 NAS 存储池", "CN", "", "once", "CNY", 0, null, "ZFS 存储池 | Docker 全家桶", "ok"],
   ]
 
   const PROBE_TASKS = [
-    { id: 1, name: "上海电信", kind: "tcp", cert_days: null, last_status: null },
-    { id: 2, name: "北京联通", kind: "tcp", cert_days: null, last_status: null },
-    { id: 3, name: "广州移动", kind: "tcp", cert_days: null, last_status: null },
-    { id: 4, name: "主站 HTTPS", kind: "http", cert_days: 58, last_status: 200 },
-    { id: 5, name: "API 网关", kind: "http", cert_days: 9, last_status: 200 },
+    { id: 1, name: "上海电信", kind: "tcp", cert_days: null, last_status: null, last_jitter: 2 },
+    { id: 2, name: "北京联通", kind: "tcp", cert_days: null, last_status: null, last_jitter: 3 },
+    { id: 3, name: "广州移动", kind: "icmp", cert_days: null, last_status: null, last_jitter: 2 },
+    { id: 4, name: "主站 HTTPS", kind: "http", cert_days: 58, last_status: 200, last_jitter: 4 },
+    { id: 5, name: "API 网关", kind: "http", cert_days: 9, last_status: 200, last_jitter: 5 },
   ]
 
-  // Thirty nodes: the seed list, then numbered copies to show a rich fleet.
   const NODES = Array.from({ length: 30 }, (_, i) => {
     const s = SEED[i % SEED.length]
     return {
@@ -89,7 +102,7 @@
 
   function sizes(id) {
     return {
-      memTotal: (1 + Math.floor(noise(id, 6) * 15)) * GiB,
+      memTotal: (2 + Math.floor(noise(id, 6) * 30)) * GiB,
       diskTotal: (40 + Math.floor(noise(id, 7) * 460)) * GiB,
     }
   }
@@ -109,6 +122,113 @@
     const avg = valid.reduce((a, b) => a + b, 0) / Math.max(valid.length, 1)
     const sla_30d = +(Math.min(100, avg - noise(id, 91) * 0.06)).toFixed(2)
     return { sla_30d, uptime_bars: bars }
+  }
+
+  function buildHardwareExtras(id, now) {
+    const tick = Math.floor(now / 2)
+    const extras = {}
+
+    // GPUs on node #1 (RTX 4090), #7 (Dual Tesla T4), #13
+    if (id === 1 || id === 13) {
+      const util = +(62 + 26 * noise(id, 201, tick)).toFixed(1)
+      extras.gpus = [
+        {
+          name: "NVIDIA GeForce RTX 4090",
+          util,
+          mem_used: Math.round(18.4 * GiB),
+          mem_total: 24 * GiB,
+          temp: +(56 + util * 0.22).toFixed(1),
+          power_w: +(265 + util * 1.1).toFixed(0),
+        },
+      ]
+    } else if (id === 7) {
+      const u1 = +(45 + 35 * noise(id, 202, tick)).toFixed(1)
+      const u2 = +(38 + 30 * noise(id, 203, tick)).toFixed(1)
+      extras.gpus = [
+        {
+          name: "NVIDIA Tesla T4 #0",
+          util: u1,
+          mem_used: Math.round(11.2 * GiB),
+          mem_total: 16 * GiB,
+          temp: +(52 + u1 * 0.2).toFixed(1),
+          power_w: 58,
+        },
+        {
+          name: "NVIDIA Tesla T4 #1",
+          util: u2,
+          mem_used: Math.round(9.6 * GiB),
+          mem_total: 16 * GiB,
+          temp: +(49 + u2 * 0.2).toFixed(1),
+          power_w: 52,
+        },
+      ]
+    }
+
+    // Containers on #1, #2, #5, #12
+    if (id === 1) {
+      extras.containers_running = 3
+      extras.containers_total = 3
+      extras.containers = [
+        { name: "vllm-qwen-engine", image: "vllm/vllm-openai:latest", state: "running", status: "Up 9 days", cpu: 24.5, mem: 4200 * MiB },
+        { name: "caddy-gateway", image: "caddy:2-alpine", state: "running", status: "Up 28 days", cpu: 0.8, mem: 42 * MiB },
+        { name: "node-exporter", image: "prom/node-exporter:latest", state: "running", status: "Up 28 days", cpu: 0.3, mem: 24 * MiB },
+      ]
+    } else if (id === 2 || id === 5) {
+      extras.containers_running = 4
+      extras.containers_total = 4
+      extras.containers = [
+        { name: "nginx-proxy", image: "nginx:1.27-alpine", state: "running", status: "Up 16 days", cpu: 1.4, mem: 36 * MiB },
+        { name: "postgres-16", image: "postgres:16-alpine", state: "running", status: "Up 16 days", cpu: 3.2, mem: 312 * MiB },
+        { name: "redis-cache", image: "redis:7-alpine", state: "running", status: "Up 16 days", cpu: 0.5, mem: 28 * MiB },
+        { name: "uptime-agent", image: "alpine:3.21", state: "running", status: "Up 5 days", cpu: 0.2, mem: 14 * MiB },
+      ]
+    } else if (id === 12) {
+      extras.containers_running = 5
+      extras.containers_total = 6
+      extras.containers = [
+        { name: "immich-server", image: "ghcr.io/immich-app/immich:release", state: "running", status: "Up 41 days", cpu: 6.8, mem: 1180 * MiB },
+        { name: "jellyfin-media", image: "jellyfin/jellyfin:latest", state: "running", status: "Up 41 days", cpu: 12.4, mem: 860 * MiB },
+        { name: "qbittorrent-nox", image: "linuxserver/qbittorrent:latest", state: "running", status: "Up 19 days", cpu: 4.1, mem: 540 * MiB },
+        { name: "home-assistant", image: "ghcr.io/home-assistant/home-assistant:stable", state: "running", status: "Up 41 days", cpu: 2.3, mem: 490 * MiB },
+        { name: "vaultwarden", image: "vaultwarden/server:latest", state: "running", status: "Up 41 days", cpu: 0.2, mem: 48 * MiB },
+        { name: "backup-restic", image: "restic/restic:latest", state: "exited", status: "Exited (0) 3 hours ago", cpu: 0.0, mem: 0 },
+      ]
+    }
+
+    // S.M.A.R.T. health & lifespan on #1, #5, #7, #10, #12
+    if (id === 1 || id === 5 || id === 10) {
+      extras.smart = [
+        {
+          device: "nvme0n1",
+          model: "Samsung SSD 990 PRO 2TB",
+          health: "ok",
+          temp: 41,
+          wear_pct: 3,
+          power_hours: 4280 + id * 120,
+        },
+      ]
+    } else if (id === 7 || id === 12) {
+      extras.smart = [
+        {
+          device: "nvme0n1",
+          model: "WD Black SN850X 2TB",
+          health: "ok",
+          temp: 39,
+          wear_pct: 6,
+          power_hours: 9420,
+        },
+        {
+          device: "sda",
+          model: "Seagate Exos X18 16TB",
+          health: id === 12 ? "warn" : "ok",
+          temp: 44,
+          wear_pct: id === 12 ? 84 : 18,
+          power_hours: 36850,
+        },
+      ]
+    }
+
+    return extras
   }
 
   function regionBaseLatency(country, taskId) {
@@ -132,7 +252,8 @@
     const month = 2 * Math.round(noise(n.id, 8) * 400) * GiB
     const total = month * 6
     const s = sample(n.id, now)
-    const online = state !== "offline"
+    const inMaint = state === "maint" && n.id === 8
+    const online = state === "ok" || (state === "maint" && n.id !== 8)
     const { sla_30d, uptime_bars } = buildSla(n.id, state)
 
     const memUsed = Math.round(memTotal * (0.22 + 0.48 * noise(n.id, 9)))
@@ -157,36 +278,36 @@
           ]
         : [{ mount: "/", fs: "ext4", total: diskTotal, used: diskUsed }]
 
-    const metrics =
-      state === "ok"
-        ? {
-            cpu: s.cpu,
-            cpu_steal: s.cpu_steal,
-            cpu_iowait: s.cpu_iowait,
-            disk_read: s.disk_read,
-            disk_write: s.disk_write,
-            disk_total: diskTotal,
-            disk_used: diskUsed,
-            disks,
-            load: [+(s.cpu / 45).toFixed(2), +(s.cpu / 55).toFixed(2), +(s.cpu / 65).toFixed(2)],
-            mem_cached: memCached,
-            mem_total: memTotal,
-            mem_used: memUsed,
-            month_rx: month,
-            month_tx: month / 2,
-            net_rx: s.rx,
-            net_tx: s.tx,
-            procs: 90 + n.id,
-            swap_total: GiB,
-            swap_used: Math.round(GiB * 0.12),
-            tcp: 24 + n.id * 2,
-            temp: s.temp,
-            total_rx: total,
-            total_tx: total / 2,
-            udp: 6 + (n.id % 9),
-            uptime: 86400 * (12 + n.id) + (now % 86400),
-          }
-        : null
+    const metrics = online
+      ? {
+          cpu: s.cpu,
+          cpu_steal: s.cpu_steal,
+          cpu_iowait: s.cpu_iowait,
+          disk_read: s.disk_read,
+          disk_write: s.disk_write,
+          disk_total: diskTotal,
+          disk_used: diskUsed,
+          disks,
+          load: [+(s.cpu / 45).toFixed(2), +(s.cpu / 55).toFixed(2), +(s.cpu / 65).toFixed(2)],
+          mem_cached: memCached,
+          mem_total: memTotal,
+          mem_used: memUsed,
+          month_rx: month,
+          month_tx: month / 2,
+          net_rx: s.rx,
+          net_tx: s.tx,
+          procs: 90 + n.id,
+          swap_total: GiB,
+          swap_used: Math.round(GiB * 0.12),
+          tcp: 24 + n.id * 2,
+          temp: s.temp,
+          total_rx: total,
+          total_tx: total / 2,
+          udp: 6 + (n.id % 9),
+          uptime: 86400 * (12 + n.id) + (now % 86400),
+          ...buildHardwareExtras(n.id, now),
+        }
+      : null
 
     return {
       id: n.id,
@@ -194,6 +315,7 @@
       sort: n.id,
       public: true,
       online,
+      mute_until: inMaint ? now + 7200 : 0,
       metrics,
       country,
       group,
@@ -205,11 +327,11 @@
       arch,
       virt,
       cpu_name: n.id % 2 === 0 ? "AMD EPYC 9654 96-Core Processor" : "Intel(R) Xeon(R) Gold 6430",
-      cpu_cores: 1 + (n.id % 8),
+      cpu_cores: 2 + (n.id % 8),
       mem_total: memTotal,
       swap_total: GiB,
       disk_total: diskTotal,
-      agent_version: "2.0.0",
+      agent_version: "3.0.0",
       ...(state === "fresh"
         ? { last_seen: 0, last_seen_ago: null }
         : { last_seen: online ? now : now - OFFLINE_FOR, last_seen_ago: online ? 0 : OFFLINE_FOR }),
@@ -243,19 +365,21 @@
     const nowBucket = Math.floor(Date.now() / 10000)
     const nodes = NODES.map((n) => {
       const [, country, , , , , , , state] = n.seed
+      const online = state === "ok" || (state === "maint" && n.id !== 8)
       const cells = {}
       for (const task of PROBE_TASKS) {
-        if (state !== "ok") {
-          cells[task.id] = { latest: -1, avg: null, loss: 100 }
+        if (!online) {
+          cells[task.id] = { latest: -1, avg: null, loss: 100, jitter: null }
           continue
         }
         const baseLat = regionBaseLatency(country, task.id)
-        const jitter = Math.round(18 * noise(n.id, task.id, nowBucket) - 6)
-        const latest = Math.max(4, Math.round(baseLat + jitter + 22 * noise(n.id, task.id)))
+        const jitterVal = 1 + Math.round(5 * noise(n.id, task.id, 66))
+        const delta = Math.round(16 * noise(n.id, task.id, nowBucket) - 5)
+        const latest = Math.max(4, Math.round(baseLat + delta + 20 * noise(n.id, task.id)))
         const avg = Math.max(4, Math.round(baseLat + 18 * noise(n.id, task.id)))
         const rawLoss = noise(n.id, task.id, 77)
-        const loss = rawLoss > 0.82 ? +((rawLoss - 0.8) * 28).toFixed(1) : 0
-        cells[task.id] = { latest, avg, loss }
+        const loss = rawLoss > 0.84 ? +((rawLoss - 0.82) * 24).toFixed(1) : 0
+        cells[task.id] = { latest, avg, loss, jitter: jitterVal }
       }
       return { node_id: n.id, cells }
     })
@@ -271,7 +395,8 @@
     const now = Math.floor(Date.now() / 1000)
     const since = Math.floor((now - hours * 3600) / step) * step
     const [, country, , , , , , , state] = n.seed
-    const until = state === "fresh" ? since - 1 : state === "offline" ? now - OFFLINE_FOR : now
+    const isOff = state === "offline" || (state === "maint" && n.id === 8)
+    const until = state === "fresh" ? since - 1 : isOff ? now - OFFLINE_FOR : now
     const { memTotal, diskTotal } = sizes(n.id)
     const series = q.get("series")
     const metrics = []
@@ -322,7 +447,6 @@
             ping.push({ ts, task_id, latency: null, loss: 100 })
             continue
           }
-          // Inject occasional isolated outlier spikes to showcase Hampel despike filter
           const spike = dropChance > 0.988 ? 160 + Math.round(180 * noise(n.id, ts, 99)) : 0
           const latency = Math.round(baseLat + 22 * noise(n.id, task_id) + 12 * noise(n.id, ts, task_id, 1) + spike)
           const spread = Math.round(3 + 14 * noise(n.id, ts, task_id, 2))
@@ -344,10 +468,68 @@
     return { metrics, ping, step, probes, loss }
   }
 
+  // ---- v3.0 Live SVG Status Badges ----
+
+  function renderBadgeSvg(leftText, rightText, dotColor, isDark) {
+    const bgLeft = isDark ? "#161b26" : "#f1f5f9"
+    const bgRight = isDark ? "#0d1117" : "#ffffff"
+    const border = isDark ? "#2d3748" : "#cbd5e1"
+    const fgLeft = isDark ? "#e2e8f0" : "#1e293b"
+    const fgRight = isDark ? "#94a3b8" : "#475569"
+    const lw = Math.max(90, leftText.length * 8.2 + 28)
+    const rw = Math.max(160, rightText.length * 7.1 + 24)
+    const w = Math.round(lw + rw)
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="32" viewBox="0 0 ${w} 32">
+  <rect x="0.5" y="0.5" width="${w - 1}" height="31" rx="7" fill="${bgRight}" stroke="${border}"/>
+  <path d="M8 0.5H${lw}V31.5H8A7.5 7.5 0 0 1 0.5 24V8A7.5 7.5 0 0 1 8 0.5Z" fill="${bgLeft}"/>
+  <circle cx="14" cy="16" r="4" fill="${dotColor}"/>
+  <text x="24" y="20" fill="${fgLeft}" font-family="system-ui,-apple-system,sans-serif" font-size="12" font-weight="600">${escXml(leftText)}</text>
+  <text x="${lw + 12}" y="20" fill="${fgRight}" font-family="ui-monospace,SFMono-Regular,monospace" font-size="11.5" font-weight="500">${escXml(rightText)}</text>
+</svg>`
+  }
+
+  function summaryBadge(url) {
+    const isDark = url.searchParams.get("theme") !== "light"
+    const label = url.searchParams.get("label") || "Aurora Fleet"
+    const snap = snapshot().nodes
+    const online = snap.filter((n) => n.online)
+    const slaList = snap.filter((n) => typeof n.sla_30d === "number")
+    const avgSla = slaList.length ? (slaList.reduce((a, b) => a + b.sla_30d, 0) / slaList.length).toFixed(2) : "99.9"
+    const rx = online.reduce((a, n) => a + (n.metrics?.net_rx || 0), 0)
+    const tx = online.reduce((a, n) => a + (n.metrics?.net_tx || 0), 0)
+    const right = `在线 ${online.length}/${snap.length} · SLA ${avgSla}% · ↓${fmtRate(rx)} ↑${fmtRate(tx)}`
+    return {
+      status: 200,
+      type: "image/svg+xml; charset=utf-8",
+      body: renderBadgeSvg(label, right, "#10b981", isDark),
+    }
+  }
+
+  function nodeBadge(target, url) {
+    const isDark = url.searchParams.get("theme") !== "light"
+    const now = Math.floor(Date.now() / 1000)
+    const n = node(target, now)
+    const inMaint = n.mute_until > now
+    const dot = inMaint ? "#38bdf8" : n.online ? "#10b981" : "#f43f5e"
+    const left = `${n.country ? `[${n.country}] ` : ""}${n.name}`
+    const m = n.metrics
+    const memPct = m ? ((m.mem_used / m.mem_total) * 100).toFixed(0) : "—"
+    const right = inMaint
+      ? `维护中 · SLA ${n.sla_30d ?? "—"}%`
+      : n.online && m
+        ? `在线 · CPU ${m.cpu.toFixed(0)}% · MEM ${memPct}% · SLA ${n.sla_30d ?? "—"}%`
+        : `离线 · SLA ${n.sla_30d ?? "—"}%`
+    return {
+      status: 200,
+      type: "image/svg+xml; charset=utf-8",
+      body: renderBadgeSvg(left, right, dot, isDark),
+    }
+  }
+
   // ---- routing ----
 
   const json = (body) => ({ status: 200, type: "application/json", body: JSON.stringify(body) })
-  const text = (status, body) => ({ status, type: "text/plain; charset=utf-8", body })
+  const text = (status, body) => ({ status: status, type: "text/plain; charset=utf-8", body })
 
   function answer(method, url) {
     if (url.origin !== location.origin || !url.pathname.startsWith("/api/")) return null
@@ -360,11 +542,21 @@
         history_days: HISTORY_DAYS,
         public_page: true,
         site: url.origin,
-        site_name: "Aurora Flagship · 预览站",
+        site_name: "Aurora Flagship v3.0 · 预览站",
+        totp_enabled: true,
+        passkey_enabled: true,
+        oidc_enabled: false,
+        oidc_name: "",
       })
     }
     if (path === "/api/nodes") return json(snapshot())
     if (path === "/api/latency-matrix") return json(latencyMatrix(url))
+    if (path === "/api/badge/summary.svg") return summaryBadge(url)
+    const bm = /^\/api\/badge\/node\/(\d+)\.svg$/.exec(path)
+    if (bm) {
+      const t = NODES.find((x) => x.id === +bm[1])
+      return t ? nodeBadge(t, url) : text(404, "节点不存在")
+    }
     if (path === "/api/ws") return text(426, "需要 WebSocket")
     const m = /^\/api\/nodes\/(\d+)\/metrics$/.exec(path)
     const target = m && NODES.find((n) => n.id === +m[1])
@@ -375,7 +567,7 @@
         default_view: "grid",
         show_billing: true,
         target_currency: "CNY",
-        notice: "欢迎体验新一代 Aurora Flagship 旗舰主题：支持四视图无缝切换、四图十字准星联动与多币种资产剩余价值折算。",
+        notice: "Lee-probe v3.0 旗舰升级：新增全球脉冲世界地图、一键生成 2x 超清剩余价值出鸡海报、GPU / Docker 容器 / S.M.A.R.T. 硬盘寿命全景监控！",
       })
     }
     return text(404, "主题预览站没有这个接口")

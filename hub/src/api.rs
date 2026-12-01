@@ -126,6 +126,13 @@ pub(crate) fn answer(status: StatusCode, text: impl Into<String>) -> Response {
     response
 }
 
+/// A structured JSON error/precondition response that bypasses [`plain_errors`].
+pub(crate) fn json_answer(status: StatusCode, body: Value) -> Response {
+    let mut response = (status, Json(body)).into_response();
+    response.extensions_mut().insert(Written);
+    response
+}
+
 /// What a failure this hub cannot explain to the reader says instead.
 pub(crate) const INTERNAL: &str = "hub 内部出错，详细原因见 hub 日志";
 
@@ -186,7 +193,10 @@ pub async fn plain_errors(response: Response) -> Response {
 /// entire lifetime traffic, plus the four traffic figures `node_view` fills in.
 /// The panel additionally sees `iface`.
 /// In sorted order, the order [`MetricsView`] writes them in.
-pub(crate) const PUBLIC_METRICS: [&str; 25] = [
+pub(crate) const PUBLIC_METRICS: [&str; 30] = [
+    "containers",
+    "containers_running",
+    "containers_total",
     "cpu",
     "cpu_iowait",
     "cpu_steal",
@@ -195,6 +205,7 @@ pub(crate) const PUBLIC_METRICS: [&str; 25] = [
     "disk_used",
     "disk_write",
     "disks",
+    "gpus",
     "load",
     "mem_cached",
     "mem_total",
@@ -204,6 +215,7 @@ pub(crate) const PUBLIC_METRICS: [&str; 25] = [
     "net_rx",
     "net_tx",
     "procs",
+    "smart",
     "swap_total",
     "swap_used",
     "tcp",
@@ -319,6 +331,7 @@ struct NodeView<'a> {
     month_start: &'a str,
     month_tx: i64,
     month_used: i64,
+    mute_until: i64,
     name: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     notify: Option<bool>,
@@ -390,6 +403,18 @@ impl Serialize for MetricsView<'_> {
                 if let Some(disks) = self.report.disks() {
                     map.serialize_entry(key, disks)?;
                 }
+            } else if key == "containers" {
+                if let Some(containers) = self.report.containers() {
+                    map.serialize_entry(key, containers)?;
+                }
+            } else if key == "gpus" {
+                if let Some(gpus) = self.report.gpus() {
+                    map.serialize_entry(key, gpus)?;
+                }
+            } else if key == "smart" {
+                if let Some(smart) = self.report.smart() {
+                    map.serialize_entry(key, smart)?;
+                }
             } else if let Some(value) = self.report.figure(key) {
                 map.serialize_entry(key, value)?;
             }
@@ -405,7 +430,7 @@ fn node_view<'a>(
     node: &'a Node,
     current: Option<&'a Agent>,
     traffic: &'a Traffic,
-    sla: (Option<f64>, Option<[u8; 30]>),
+    sla: db::NodeSla,
     full: bool,
     now: DateTime<Utc>,
     hub: &Zone,
@@ -504,6 +529,7 @@ fn node_view<'a>(
         month_start: &traffic.month_start,
         month_tx: traffic.month_tx,
         month_used: traffic.month_used(&node.traffic_mode),
+        mute_until: node.mute_until,
         name: &node.name,
         notify: full.then_some(node.notify),
         online: current.is_some(),
@@ -535,14 +561,14 @@ fn node_view<'a>(
 #[derive(Default)]
 pub struct SlaCache {
     at_sec: i64,
-    by_node: std::collections::HashMap<i64, (Option<f64>, Option<[u8; 30]>)>,
+    by_node: std::collections::HashMap<i64, db::NodeSla>,
 }
 
 fn sla_for_nodes(
     app: &App,
     now: DateTime<Utc>,
     hub: &Zone,
-) -> std::collections::HashMap<i64, (Option<f64>, Option<[u8; 30]>)> {
+) -> std::collections::HashMap<i64, db::NodeSla> {
     let now_sec = now.timestamp();
     if let Ok(cache) = app.sla_cache.read() {
         if cache.at_sec != 0 && (0..60).contains(&(now_sec - cache.at_sec)) {
@@ -745,6 +771,243 @@ pub async fn latency_matrix(
         Err(e) => fail(e),
     };
     cors_public(res)
+}
+
+// ---- Dynamic Public SVG Status Badges ----
+
+#[derive(Deserialize, Default)]
+pub struct BadgeQuery {
+    #[serde(default)]
+    theme: Option<String>,
+    #[serde(default)]
+    label: Option<String>,
+}
+
+/// Strictly escapes all five XML special characters and strips control chars so
+/// operator/agent strings rendered into SVG badges can never inject elements or
+/// attributes (eliminating stored/reflected SVG XSS).
+fn svg_escape(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 8);
+    for ch in raw.chars().filter(|c| !c.is_control()) {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn svg_text_width(text: &str) -> u32 {
+    let px: f64 = text
+        .chars()
+        .filter(|c| !c.is_control())
+        .map(|c| if c.is_ascii() { 6.7 } else { 12.2 })
+        .sum();
+    px.ceil() as u32
+}
+
+fn format_rate_short(bytes_per_sec: f64) -> String {
+    let b = if bytes_per_sec.is_finite() && bytes_per_sec > 0.0 { bytes_per_sec } else { 0.0 };
+    if b >= 1_073_741_824.0 {
+        format!("{:.1}G/s", b / 1_073_741_824.0)
+    } else if b >= 1_048_576.0 {
+        format!("{:.1}M/s", b / 1_048_576.0)
+    } else if b >= 1_024.0 {
+        format!("{:.0}K/s", b / 1_024.0)
+    } else {
+        format!("{:.0}B/s", b)
+    }
+}
+
+fn render_pill_svg(label_raw: &str, status_raw: &str, dot_color: &str, light_theme: bool) -> String {
+    let label_trimmed: String = label_raw.trim().chars().take(36).collect();
+    let label_clean = if label_trimmed.is_empty() { "Lee-Probe" } else { label_trimmed.as_str() };
+    let left_w = svg_text_width(label_clean).saturating_add(24).max(56);
+    let right_w = svg_text_width(status_raw).saturating_add(34).max(80);
+    let total_w = left_w + right_w;
+
+    let (bg_a, bg_b, right_bg, border, text_main, text_sub) = if light_theme {
+        ("#ffffff", "#f8fafc", "#f1f5f9", "#cbd5e1", "#0f172a", "#334155")
+    } else {
+        ("#0f172a", "#1e293b", "#111827", "#334155", "#f8fafc", "#cbd5e1")
+    };
+
+    let label_xml = svg_escape(label_clean);
+    let status_xml = svg_escape(status_raw);
+    let dot_x = left_w + 13;
+    let status_x = left_w + 23;
+
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{total_w}" height="28" viewBox="0 0 {total_w} 28" role="img" aria-label="{label_xml}: {status_xml}"><defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="{bg_a}"/><stop offset="100%" stop-color="{bg_b}"/></linearGradient><clipPath id="r"><rect width="{total_w}" height="28" rx="7"/></clipPath></defs><g clip-path="url(#r)"><rect width="{left_w}" height="28" fill="url(#bg)"/><rect x="{left_w}" width="{right_w}" height="28" fill="{right_bg}"/><line x1="{left_w}" y1="0" x2="{left_w}" y2="28" stroke="{border}" stroke-width="1"/></g><rect x="0.5" y="0.5" width="{border_w}" height="27" rx="6.5" fill="none" stroke="{border}"/><g font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif" font-size="11.5" font-weight="600"><text x="12" y="18" fill="{text_sub}">{label_xml}</text><circle cx="{dot_x}" cy="14" r="4" fill="{dot_color}"/><text x="{status_x}" y="18" fill="{text_main}">{status_xml}</text></g></svg>"##,
+        border_w = total_w - 1,
+    )
+}
+
+fn svg_response(svg: String) -> Response {
+    cors_public((
+        [
+            (header::CONTENT_TYPE, "image/svg+xml; charset=utf-8"),
+            (header::CACHE_CONTROL, "public, max-age=15"),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+            ),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        svg,
+    ))
+}
+
+/// `GET /api/badge/summary.svg?theme=dark|light&label=...`
+pub async fn badge_summary(
+    State(app): State<Shared>,
+    Query(query): Query<BadgeQuery>,
+) -> Response {
+    if !app.public_page() {
+        return cors_public(answer(StatusCode::NOT_FOUND, "请求的内容不存在"));
+    }
+    let light = query.theme.as_deref().is_some_and(|t| t.eq_ignore_ascii_case("light"));
+    let default_label = app
+        .db
+        .get("site_name")
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "Lee-Probe".to_owned());
+    let label = query.label.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or(&default_label);
+
+    let built = with_visible_nodes(&app, false, |views| {
+        let total = views.len();
+        let mut online = 0usize;
+        let mut sla_sum = 0.0f64;
+        let mut sla_cnt = 0usize;
+        let mut rx_rate = 0.0f64;
+        let mut tx_rate = 0.0f64;
+        for v in views {
+            if v.online {
+                online += 1;
+            }
+            if let Some(s) = v.sla_30d {
+                sla_sum += s;
+                sla_cnt += 1;
+            }
+            if let Some(m) = &v.metrics {
+                if let Some(rx) = m.report.figure("net_rx").and_then(serde_json::Number::as_f64) {
+                    rx_rate += rx;
+                }
+                if let Some(tx) = m.report.figure("net_tx").and_then(serde_json::Number::as_f64) {
+                    tx_rate += tx;
+                }
+            }
+        }
+        let sla_part = if sla_cnt > 0 {
+            format!("SLA {:.2}%", sla_sum / sla_cnt as f64)
+        } else {
+            "SLA --".to_owned()
+        };
+        let status = format!(
+            "在线 {online}/{total} · {sla_part} · ↓{} ↑{}",
+            format_rate_short(rx_rate),
+            format_rate_short(tx_rate),
+        );
+        let dot = if total == 0 {
+            "#94a3b8"
+        } else if online == total {
+            "#10b981"
+        } else if online > 0 {
+            "#f59e0b"
+        } else {
+            "#ef4444"
+        };
+        render_pill_svg(label, &status, dot, light)
+    });
+
+    match built {
+        Ok(svg) => svg_response(svg),
+        Err(e) => cors_public(fail(e)),
+    }
+}
+
+/// `GET /api/badge/node/{id}.svg?theme=dark|light&label=...`
+pub async fn badge_node(
+    State(app): State<Shared>,
+    Path(tail): Path<String>,
+    Query(query): Query<BadgeQuery>,
+) -> Response {
+    if !app.public_page() {
+        return cors_public(answer(StatusCode::NOT_FOUND, "请求的内容不存在"));
+    }
+    let Some(id) = tail.strip_suffix(".svg").and_then(|s| s.parse::<i64>().ok()) else {
+        return cors_public(answer(StatusCode::NOT_FOUND, "请求的内容不存在"));
+    };
+    let node = match app.db.node(id) {
+        Ok(Some(n)) if n.public => n,
+        Ok(_) => return cors_public(answer(StatusCode::NOT_FOUND, "请求的内容不存在")),
+        Err(e) => return cors_public(fail(e)),
+    };
+
+    let light = query.theme.as_deref().is_some_and(|t| t.eq_ignore_ascii_case("light"));
+    let now = Utc::now();
+    let hub = app.db.hub_zone();
+    let sla = sla_for_nodes(&app, now, &hub).get(&id).and_then(|s| s.0);
+    let country = if node.country_pin.is_empty() { &node.country } else { &node.country_pin };
+    let auto_label = if country.is_empty() {
+        node.name.clone()
+    } else {
+        format!("[{country}] {}", node.name)
+    };
+    let label = query.label.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or(&auto_label);
+
+    let (online, cpu_pct, mem_pct) = {
+        let agents = app.agents.read().unwrap_or_else(|e| e.into_inner());
+        if let Some(agent) = agents.get(&id) {
+            let cpu = agent
+                .metrics
+                .as_ref()
+                .and_then(|r| r.figure("cpu"))
+                .and_then(serde_json::Number::as_f64);
+            let mem = agent.metrics.as_ref().and_then(|r| {
+                let used = r.figure("mem_used")?.as_f64()?;
+                let total = r
+                    .figure("mem_total")
+                    .and_then(serde_json::Number::as_f64)
+                    .or_else(|| (node.mem_total > 0).then_some(node.mem_total as f64))?;
+                (total > 0.0).then_some(used * 100.0 / total)
+            });
+            (true, cpu, mem)
+        } else {
+            (false, None, None)
+        }
+    };
+
+    let muted = node.mute_until > now.timestamp();
+    let sla_str = sla.map(|s| format!(" · SLA {s:.1}%")).unwrap_or_default();
+    let (dot, status) = if muted {
+        let mut s = "维护中".to_owned();
+        if online {
+            if let Some(c) = cpu_pct {
+                s.push_str(&format!(" · CPU {c:.0}%"));
+            }
+        }
+        s.push_str(&sla_str);
+        ("#06b6d4", s)
+    } else if online {
+        let mut s = "在线".to_owned();
+        if let Some(c) = cpu_pct {
+            s.push_str(&format!(" · CPU {c:.0}%"));
+        }
+        if let Some(m) = mem_pct {
+            s.push_str(&format!(" · 内存 {m:.0}%"));
+        }
+        s.push_str(&sla_str);
+        ("#10b981", s)
+    } else {
+        ("#ef4444", format!("离线{sla_str}"))
+    };
+
+    svg_response(render_pill_svg(label, &status, dot, light))
 }
 
 /// The window a chart request is answered with: `hours` back from `now`,
@@ -1263,6 +1526,9 @@ fn patch_error(node: &mut NodePatch) -> Option<&'static str> {
             return Some("公开备注最多 100 个字，不能含控制字符");
         }
     }
+    if node.mute_until.is_some_and(|m| m < 0) {
+        return Some("维护截止时间不能是负数");
+    }
     node_limits(node.traffic_reset_day, node.price, node.traffic_limit)
         .or_else(|| base_error(node.traffic_base))
         .or_else(|| billing_error(node.currency.as_mut(), node.billing_cycle.as_mut()))
@@ -1350,6 +1616,10 @@ pub async fn me(State(app): State<Shared>, headers: HeaderMap) -> Response {
     let body = Json(json!({
         "authed": full,
         "github": app.db.get("github_client_id").is_some_and(|v| !v.is_empty()),
+        "totp_enabled": crate::auth::totp_enabled(&app),
+        "passkey_enabled": app.db.has_passkeys(),
+        "oidc_enabled": crate::auth::oidc_enabled(&app),
+        "oidc_name": crate::auth::oidc_name(&app),
         "site_name": app.db.get("site_name").unwrap_or_else(|| "Monitor".into()),
         "public_page": app.public_page(),
         "history_days": app.db.retention_days(),
@@ -1672,6 +1942,8 @@ pub struct BatchActionRequest {
     traffic_reset_day: Option<u32>,
     #[serde(default)]
     traffic_base: Option<u32>,
+    #[serde(default)]
+    mute_until: Option<i64>,
 }
 
 /// `POST /api/nodes/batch`: action-based batch management (`delete`,
@@ -1750,6 +2022,12 @@ pub async fn batch_nodes(
                 traffic_base: req.traffic_base,
                 ..Default::default()
             }
+        }
+        "set_mute" => {
+            let Some(mute_until) = req.mute_until else {
+                return bad("请指定维护截止时间");
+            };
+            NodePatch { mute_until: Some(mute_until), ..Default::default() }
         }
         _ => return bad("不支持的批量操作"),
     };
@@ -1919,6 +2197,62 @@ fn valid_http_target(target: &str) -> bool {
         && url.password().is_none()
 }
 
+fn normalize_icmp_target(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    let host = if let Some(rest) = raw.strip_prefix('[') {
+        if let Some((v6, port)) = rest.split_once("]:") {
+            if !port.parse::<u16>().is_ok_and(|p| p > 0) {
+                return None;
+            }
+            v6
+        } else {
+            rest.strip_suffix(']')?
+        }
+    } else if let Some((h, port)) = raw.rsplit_once(':') {
+        if !h.contains(':') {
+            if !port.parse::<u16>().is_ok_and(|p| p > 0) {
+                return None;
+            }
+            h
+        } else {
+            raw
+        }
+    } else {
+        raw
+    };
+
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        let canon = ip.to_canonical();
+        return agent_ws::public(canon).then(|| canon.to_string());
+    }
+
+    let domain = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();
+    if domain.is_empty()
+        || domain.len() > 253
+        || !domain.contains('.')
+        || domain == "localhost"
+        || domain.ends_with(".localhost")
+        || domain.ends_with(".local")
+        || domain.ends_with(".internal")
+    {
+        return None;
+    }
+    let labels: Vec<&str> = domain.split('.').collect();
+    if labels.iter().any(|l| {
+        l.is_empty()
+            || l.len() > 63
+            || l.starts_with('-')
+            || l.ends_with('-')
+            || !l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    }) {
+        return None;
+    }
+    if labels.last().is_some_and(|tld| tld.bytes().all(|b| b.is_ascii_digit())) {
+        return None;
+    }
+    Some(domain)
+}
+
 pub async fn save_ping_task(_: Admin, State(app): State<Shared>, Json(mut task): Json<PingTask>) -> Response {
     task.name = task.name.trim().to_owned();
     task.target = task.target.trim().to_owned();
@@ -1926,8 +2260,8 @@ pub async fn save_ping_task(_: Admin, State(app): State<Shared>, Json(mut task):
     if task.kind.is_empty() {
         task.kind = "tcp".into();
     }
-    if !matches!(task.kind.as_str(), "tcp" | "http") {
-        return bad("探测类型只能是 tcp 或 http");
+    if !matches!(task.kind.as_str(), "tcp" | "http" | "icmp") {
+        return bad("探测类型只能是 tcp、http 或 icmp");
     }
     if task.name.is_empty() || task.target.is_empty() {
         return bad("请填写名称和目标");
@@ -1941,22 +2275,33 @@ pub async fn save_ping_task(_: Admin, State(app): State<Shared>, Json(mut task):
     if task.target.chars().any(char::is_control) {
         return bad("目标里有不可见的字符，删掉重新输入");
     }
-    if task.kind == "http" {
-        if !valid_http_target(&task.target) {
-            return bad("HTTP 探测目标要写成完整的 http:// 或 https:// 地址");
+    match task.kind.as_str() {
+        "http" => {
+            if !valid_http_target(&task.target) {
+                return bad("HTTP 探测目标要写成完整的 http:// 或 https:// 地址");
+            }
+            if task.expect_code != 0 && !(100..=599).contains(&task.expect_code) {
+                return bad("期望状态码要填 0（默认 2xx/3xx）或 100 到 599 之间的整数");
+            }
+            if task.expect_keyword.chars().count() > 128 || task.expect_keyword.chars().any(char::is_control) {
+                return bad("响应关键字最多 128 个字，不能含控制字符");
+            }
         }
-        if task.expect_code != 0 && !(100..=599).contains(&task.expect_code) {
-            return bad("期望状态码要填 0（默认 2xx/3xx）或 100 到 599 之间的整数");
+        "icmp" => {
+            let Some(clean_host) = normalize_icmp_target(&task.target) else {
+                return bad("ICMP 探测目标必须是合法的公网 IP 或域名（若带端口会自动剥离）");
+            };
+            task.target = clean_host;
+            task.expect_code = 0;
+            task.expect_keyword.clear();
         }
-        if task.expect_keyword.chars().count() > 128 || task.expect_keyword.chars().any(char::is_control) {
-            return bad("响应关键字最多 128 个字，不能含控制字符");
+        _ => {
+            if !valid_target(&task.target) {
+                return bad("目标要写成「主机:端口」，例如 1.1.1.1:443 或 [2606:4700:4700::1111]:443");
+            }
+            task.expect_code = 0;
+            task.expect_keyword.clear();
         }
-    } else {
-        if !valid_target(&task.target) {
-            return bad("目标要写成「主机:端口」，例如 1.1.1.1:443 或 [2606:4700:4700::1111]:443");
-        }
-        task.expect_code = 0;
-        task.expect_keyword.clear();
     }
     if !(Db::MIN_PROBE_INTERVAL..=3_600).contains(&task.interval) {
         return bad(&format!("间隔要在 {} 到 3600 秒之间", Db::MIN_PROBE_INTERVAL));
@@ -2024,6 +2369,12 @@ const READABLE_SETTINGS: &[&str] = &[
     "public_page",
     "github_client_id",
     "github_allowed_users",
+    "oidc_name",
+    "oidc_auth_url",
+    "oidc_token_url",
+    "oidc_userinfo_url",
+    "oidc_client_id",
+    "oidc_allowed_users",
     "retention_days",
     "theme",
     "github_proxy",
@@ -2808,6 +3159,10 @@ pub async fn settings(
         "github_secret_set".into(),
         json!(app.db.get("github_client_secret").is_some_and(|v| !v.is_empty())),
     );
+    out.insert(
+        "oidc_client_secret_set".into(),
+        json!(app.db.get("oidc_client_secret").is_some_and(|v| !v.is_empty())),
+    );
     // Read-only here. A window is opened and closed through its own route, so the
     // key is always one the hub generated, and `save_settings` continues to refuse
     // both stored names.
@@ -2822,6 +3177,28 @@ pub async fn settings(
     out.insert("timezones_unresolved".into(), json!(unresolved));
     crate::notify::settings(&app, &mut out);
     Json(Value::Object(out))
+}
+
+fn valid_public_https_url(raw: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(raw.trim()) else { return false };
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    let Some(host) = url.host_str() else { return false };
+    let bare = host.trim_start_matches('[').trim_end_matches(']').trim_end_matches('.');
+    let lower = bare.to_ascii_lowercase();
+    if lower.is_empty()
+        || lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower.ends_with(".local")
+        || lower.ends_with(".internal")
+    {
+        return false;
+    }
+    if let Ok(ip) = bare.parse::<IpAddr>() {
+        return agent_ws::public(ip.to_canonical());
+    }
+    true
 }
 
 /// Why one setting cannot be stored, or `None` when it can.
@@ -2857,6 +3234,14 @@ fn setting_error(app: &App, key: &str, value: &Value) -> Option<String> {
         "github_proxy" if !(value.is_empty() || value.starts_with("https://")) => {
             Some("GitHub 代理必须以 https:// 开头：agent 程序经它下载，再安装到每个节点".into())
         }
+        "oidc_auth_url" | "oidc_token_url" | "oidc_userinfo_url"
+            if !(value.trim().is_empty() || valid_public_https_url(value)) =>
+        {
+            Some("OIDC 端点地址必须是合法的公网 https:// URL".into())
+        }
+        "oidc_name" if value.chars().count() > 32 || value.chars().any(char::is_control) => {
+            Some("OIDC 登录按钮名称最多 32 个字，不能含控制字符".into())
+        }
         "favicon" | "touch_icon" if !value.is_empty() => {
             crate::frontend::site_icon(value).err().map(Into::into)
         }
@@ -2872,7 +3257,9 @@ fn setting_error(app: &App, key: &str, value: &Value) -> Option<String> {
             Some(zone_refusal("时区要填 IANA 时区名，如 Asia/Shanghai；留空跟随系统").into())
         }
         k if k.starts_with("notify_") => crate::notify::setting_error(k, value),
-        k if READABLE_SETTINGS.contains(&k) || k == "github_client_secret" => None,
+        k if READABLE_SETTINGS.contains(&k) || matches!(k, "github_client_secret" | "oidc_client_secret") => {
+            None
+        }
         _ => Some(format!("没有这个设置项：{key}")),
     }
 }
@@ -3385,14 +3772,17 @@ mod tests {
             "iface": "eth0",
             "load": [0.1, 0.2, 0.3],
             "disks": [{"fs": "ext4", "mount": "/", "total": 100, "used": 50}],
+            "containers": [{"cpu": 0.5, "image": "nginx:alpine", "mem": 1024, "name": "web", "state": "running", "status": "Up 1d"}],
+            "gpus": [{"mem_total": 24000, "mem_used": 4000, "name": "RTX 4090", "power_w": 120.0, "temp": 55.0, "util": 25.0}],
+            "smart": [{"device": "nvme0n1", "health": "ok", "model": "990 PRO", "power_hours": 100, "temp": 40.0, "wear_pct": 1}],
             "net_rx_total": 1,
             "net_tx_total": 1,
             "cpu": 12.5
         });
-        for key in PUBLIC_METRICS
-            .iter()
-            .filter(|k| !agent_ws::INJECTED.contains(k) && !["load", "disks", "cpu"].contains(k))
-        {
+        for key in PUBLIC_METRICS.iter().filter(|k| {
+            !agent_ws::INJECTED.contains(k)
+                && !["load", "disks", "containers", "gpus", "smart", "cpu"].contains(k)
+        }) {
             report[key] = json!(1);
         }
         report
@@ -4300,6 +4690,7 @@ mod tests {
             "month_start",
             "month_tx",
             "month_used",
+            "mute_until",
             "name",
             "online",
             "os",
@@ -5064,6 +5455,8 @@ mod tests {
             "notify_expiry_sent",
             "theme_config:default",
             crate::auth::GITHUB_IDS,
+            crate::auth::TOTP_SECRET,
+            crate::auth::TOTP_RECOVERY,
             crate::db::ROLLED,
             crate::notify::TRAFFIC_ALERTED,
             "no_such_key",
@@ -5088,6 +5481,8 @@ mod tests {
     async fn settings_never_hand_back_a_secret() {
         let app = app();
         app.db.set("github_client_secret", "super-secret").unwrap();
+        app.db.set("oidc_client_secret", "oidc-super-secret").unwrap();
+        app.db.set(crate::auth::TOTP_SECRET, "TOTPSECRETBASE32").unwrap();
         app.db.set("github_client_id", "public-id").unwrap();
         app.db.set("notify_telegram_token", "123:bot-secret").unwrap();
         app.db.set("notify_webhook_url", "https://hooks.example/url-secret").unwrap();
@@ -5097,9 +5492,18 @@ mod tests {
             settings(Admin, axum::extract::State(std::sync::Arc::new(app)), peer(), HeaderMap::new()).await;
         assert_eq!(body["github_client_id"], "public-id");
         assert_eq!(body["github_secret_set"], true);
+        assert_eq!(body["oidc_client_secret_set"], true);
         assert_eq!(body["notify_webhook_url_set"], true);
         assert!(body.get("github_client_secret").is_none());
-        for secret in ["super-secret", "bot-secret", "url-secret", "header-secret"] {
+        assert!(body.get("oidc_client_secret").is_none());
+        for secret in [
+            "super-secret",
+            "oidc-super-secret",
+            "TOTPSECRETBASE32",
+            "bot-secret",
+            "url-secret",
+            "header-secret",
+        ] {
             assert!(!body.to_string().contains(secret), "{secret}");
         }
     }
@@ -5236,5 +5640,130 @@ mod tests {
         assert_eq!(del_res.status(), StatusCode::OK);
         assert!(app.db.node(n1).unwrap().is_none());
         assert!(app.db.node(n2).unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn v3_svg_badges_xss_escaping_icmp_probes_mute_batch_and_auth_flags_work() {
+        let app = std::sync::Arc::new(app());
+        let xss_name = r#"HK <script>alert("xss"&'1')</script>"#;
+        let pub_id = node(&app, xss_name, true);
+        let priv_id = node(&app, "priv-node", false);
+        let _held = connect(&app, pub_id, full_report());
+
+        // 1. Node & summary SVG badges strictly escape XML entities and hide private nodes
+        let node_svg_res = badge_node(
+            State(app.clone()),
+            Path(format!("{pub_id}.svg")),
+            Query(BadgeQuery { theme: Some("dark".into()), label: None }),
+        )
+        .await;
+        assert_eq!(node_svg_res.status(), StatusCode::OK);
+        assert_eq!(node_svg_res.headers()[header::CONTENT_TYPE], "image/svg+xml; charset=utf-8");
+        assert_eq!(node_svg_res.headers()[header::CACHE_CONTROL], "public, max-age=15");
+        assert_eq!(
+            node_svg_res.headers()[header::CONTENT_SECURITY_POLICY],
+            "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+        );
+        let svg_body =
+            String::from_utf8(axum::body::to_bytes(node_svg_res.into_body(), 16_384).await.unwrap().to_vec())
+                .unwrap();
+        assert!(!svg_body.contains("<script>"), "raw <script> must never appear in SVG: {svg_body}");
+        assert!(svg_body.contains("&lt;script&gt;alert(&quot;xss&quot;&amp;&#39;1&#39;)&lt;/script&gt;"));
+        assert!(svg_body.contains("在线"));
+
+        // Private node returns 404
+        let priv_svg = badge_node(
+            State(app.clone()),
+            Path(format!("{priv_id}.svg")),
+            Query(BadgeQuery::default()),
+        )
+        .await;
+        assert_eq!(priv_svg.status(), StatusCode::NOT_FOUND);
+
+        // Summary badge escapes malicious ?label= query parameter
+        let sum_res = badge_summary(
+            State(app.clone()),
+            Query(BadgeQuery {
+                theme: Some("light".into()),
+                label: Some(r#""><onload=alert(1)>"#.into()),
+            }),
+        )
+        .await;
+        assert_eq!(sum_res.status(), StatusCode::OK);
+        let sum_svg =
+            String::from_utf8(axum::body::to_bytes(sum_res.into_body(), 16_384).await.unwrap().to_vec())
+                .unwrap();
+        assert!(!sum_svg.contains("<onload="));
+        assert!(sum_svg.contains("&quot;&gt;&lt;onload=alert(1)&gt;"));
+
+        // 2. Batch set_mute marks maintenance window and badge shows 维护中
+        let future_mute = Utc::now().timestamp() + 3600;
+        let mute_res = batch_nodes(
+            Admin,
+            State(app.clone()),
+            Ok(Json(
+                serde_json::from_value(json!({
+                    "ids": [pub_id],
+                    "action": "set_mute",
+                    "mute_until": future_mute
+                }))
+                .unwrap(),
+            )),
+        )
+        .await;
+        assert_eq!(mute_res.status(), StatusCode::OK);
+        assert_eq!(app.db.node(pub_id).unwrap().unwrap().mute_until, future_mute);
+        let muted_svg_res = badge_node(
+            State(app.clone()),
+            Path(format!("{pub_id}.svg")),
+            Query(BadgeQuery::default()),
+        )
+        .await;
+        let muted_svg = String::from_utf8(
+            axum::body::to_bytes(muted_svg_res.into_body(), 16_384).await.unwrap().to_vec(),
+        )
+        .unwrap();
+        assert!(muted_svg.contains("维护中"));
+
+        // 3. ICMP target strips port and rejects private/loopback IPs
+        for bad_icmp in ["127.0.0.1", "10.0.0.1:443", "::1", "localhost", "db.internal"] {
+            let t = PingTask {
+                name: "icmp-bad".into(),
+                target: bad_icmp.into(),
+                interval: 60,
+                kind: "icmp".into(),
+                ..Default::default()
+            };
+            assert_eq!(
+                save_ping_task(Admin, State(app.clone()), Json(t)).await.status(),
+                StatusCode::BAD_REQUEST,
+                "{bad_icmp}"
+            );
+        }
+        let ok_icmp = PingTask {
+            name: "Cloudflare ICMP".into(),
+            target: "1.1.1.1:443".into(),
+            interval: 60,
+            kind: "icmp".into(),
+            nodes: vec![pub_id],
+            ..Default::default()
+        };
+        assert_eq!(save_ping_task(Admin, State(app.clone()), Json(ok_icmp)).await.status(), StatusCode::OK);
+        assert_eq!(app.db.ping_tasks().unwrap()[0].target, "1.1.1.1");
+
+        // 4. GET /api/me exposes totp_enabled, passkey_enabled, oidc_enabled, oidc_name
+        app.db.set("oidc_name", "企业飞书 SSO").unwrap();
+        app.db.set("oidc_auth_url", "https://idp.example.com/authorize").unwrap();
+        app.db.set("oidc_token_url", "https://idp.example.com/token").unwrap();
+        app.db.set("oidc_userinfo_url", "https://idp.example.com/userinfo").unwrap();
+        app.db.set("oidc_client_id", "cid").unwrap();
+        app.db.set("oidc_client_secret", "csec").unwrap();
+        let me_res = me(State(app.clone()), HeaderMap::new()).await;
+        let me_json: Value =
+            serde_json::from_slice(&axum::body::to_bytes(me_res.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(me_json["totp_enabled"], false);
+        assert_eq!(me_json["passkey_enabled"], false);
+        assert_eq!(me_json["oidc_enabled"], true);
+        assert_eq!(me_json["oidc_name"], "企业飞书 SSO");
     }
 }

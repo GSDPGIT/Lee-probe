@@ -3,6 +3,7 @@ import type { ComponentType } from "preact"
 import { api, groupsOf, useNodes, type MeResponse, type Node } from "@/lib/api"
 import { loadConfig, type TargetCurrency, type ThemeConfig, type ViewMode } from "@/lib/config"
 import {
+  IconGlobe,
   IconGrid,
   IconMatrix,
   IconMegaphone,
@@ -10,6 +11,7 @@ import {
   IconRows,
   IconSearch,
   IconSettings,
+  IconShare,
   IconSort,
   IconSun,
   IconSystem,
@@ -31,6 +33,7 @@ type DetailProps = {
   showBilling: boolean
   targetCurrency: TargetCurrency
   onBack: () => void
+  onShare: (node: Node) => void
 }
 
 type SecondaryViewsProps = {
@@ -39,23 +42,46 @@ type SecondaryViewsProps = {
   showBilling: boolean
   targetCurrency: TargetCurrency
   onOpen: (id: number) => void
+  onShare: (node: Node) => void
   onWarmDetail: () => void
+}
+
+type WorldMapProps = {
+  nodes: Node[]
+  onOpen: (id: number) => void
+  onShare: (node: Node) => void
+  onWarmDetail: () => void
+}
+
+type ShareModalProps = {
+  node: Node | null
+  siteName: string
+  defaultCurrency: TargetCurrency
+  onClose: () => void
 }
 
 let detailPromise: Promise<ComponentType<DetailProps>> | null = null
 function fetchDetailChunk() {
-  if (!detailPromise) {
-    detailPromise = import("@/components/NodeDetail").then((m) => m.NodeDetail)
-  }
+  if (!detailPromise) detailPromise = import("@/components/NodeDetail").then((m) => m.NodeDetail)
   return detailPromise
 }
 
 let viewsPromise: Promise<ComponentType<SecondaryViewsProps>> | null = null
 function fetchViewsChunk() {
-  if (!viewsPromise) {
-    viewsPromise = import("@/components/SecondaryViews").then((m) => m.SecondaryViews)
-  }
+  if (!viewsPromise) viewsPromise = import("@/components/SecondaryViews").then((m) => m.SecondaryViews)
   return viewsPromise
+}
+
+let mapPromise: Promise<ComponentType<WorldMapProps>> | null = null
+function fetchMapChunk() {
+  if (!mapPromise) mapPromise = import("@/components/WorldMap").then((m) => m.WorldMap)
+  return mapPromise
+}
+
+let sharePromise: Promise<ComponentType<ShareModalProps>> | null = null
+function fetchShareChunk() {
+  if (!sharePromise) sharePromise = import("@/components/ShareModal").then((m) => m.ShareModal)
+  return sharePromise
 }
 
 function useNodeRoute() {
@@ -138,10 +164,27 @@ export function App() {
   const { nodes, error, closed } = useNodes()
   const [openId, navigate] = useNodeRoute()
 
-  // Lazy-loaded Detail Component (loaded only on card hover or direct `/node/{id}` entry)
+  // Lazy-loaded chunks (zero entry-bundle overhead)
   const [DetailComp, setDetailComp] = useState<ComponentType<DetailProps> | null>(null)
+  const [ViewsComp, setViewsComp] = useState<ComponentType<SecondaryViewsProps> | null>(null)
+  const [MapComp, setMapComp] = useState<ComponentType<WorldMapProps> | null>(null)
+  const [ShareComp, setShareComp] = useState<ComponentType<ShareModalProps> | null>(null)
+
+  // `shareTarget === undefined`: closed; `null`: summary badge modal; `Node`: node poster/badge modal
+  const [shareTarget, setShareTarget] = useState<Node | null | undefined>(undefined)
+
   const warmDetail = useCallback(() => {
     void fetchDetailChunk().then((Comp) => setDetailComp(() => Comp))
+  }, [])
+
+  const warmViews = useCallback(() => {
+    void fetchViewsChunk().then((Comp) => setViewsComp(() => Comp))
+    void fetchMapChunk().then((Comp) => setMapComp(() => Comp))
+  }, [])
+
+  const openShare = useCallback((target: Node | null) => {
+    setShareTarget(target)
+    void fetchShareChunk().then((Comp) => setShareComp(() => Comp))
   }, [])
 
   useEffect(() => {
@@ -152,20 +195,22 @@ export function App() {
   const [userView, setUserView] = useState<ViewMode | null>(() => {
     try {
       const saved = localStorage.getItem("view_mode")
-      return saved === "grid" || saved === "compact" || saved === "table" || saved === "matrix" ? saved : null
+      return saved === "grid" || saved === "compact" || saved === "table" || saved === "matrix" || saved === "map"
+        ? saved
+        : null
     } catch {
       return null
     }
   })
   const activeView: ViewMode = userView ?? config?.default_view ?? "grid"
-  const [ViewsComp, setViewsComp] = useState<ComponentType<SecondaryViewsProps> | null>(null)
-  const warmViews = useCallback(() => {
-    void fetchViewsChunk().then((Comp) => setViewsComp(() => Comp))
-  }, [])
 
   useEffect(() => {
-    if (activeView !== "grid") warmViews()
-  }, [activeView, warmViews])
+    if (activeView === "map") {
+      void fetchMapChunk().then((Comp) => setMapComp(() => Comp))
+    } else if (activeView !== "grid") {
+      void fetchViewsChunk().then((Comp) => setViewsComp(() => Comp))
+    }
+  }, [activeView])
 
   const selectView = (v: ViewMode) => {
     setUserView(v)
@@ -182,7 +227,6 @@ export function App() {
   const [sortAsc, setSortAsc] = useState(false)
   const searchInputRef = useRef<HTMLInputElement>(null)
 
-  // Notice dismiss state keyed by notice text
   const [dismissedNotice, setDismissedNotice] = useState<string>(() => {
     try {
       return sessionStorage.getItem("dismissed_notice") ?? ""
@@ -194,7 +238,7 @@ export function App() {
   // Global `/` shortcut to focus search
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "/" && openId === null) {
+      if (e.key === "/" && openId === null && shareTarget === undefined) {
         const tag = (e.target as HTMLElement | null)?.tagName
         if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return
         e.preventDefault()
@@ -203,7 +247,7 @@ export function App() {
     }
     addEventListener("keydown", onKeyDown)
     return () => removeEventListener("keydown", onKeyDown)
-  }, [openId])
+  }, [openId, shareTarget])
 
   const loadMe = useCallback(() => {
     return api<MeResponse>("/me")
@@ -243,19 +287,16 @@ export function App() {
     document.title = [selectedNode?.name, me?.site_name || "Aurora Monitor"].filter(Boolean).join(" · ")
   }, [selectedNode?.name, me?.site_name])
 
-  // Group tabs & validation
   const groups = useMemo(() => groupsOf(baseSorted), [baseSorted])
   const ungroupedCount = useMemo(() => baseSorted.filter((n) => !n.group).length, [baseSorted])
   const validGroup =
     group === null || (group === "" ? ungroupedCount > 0 : groups.includes(group)) ? group : null
 
-  // Group-filtered list (drives Summary)
   const groupNodes = useMemo(
     () => (validGroup === null ? baseSorted : baseSorted.filter((n) => (n.group ?? "") === validGroup)),
     [baseSorted, validGroup],
   )
 
-  // Search + Status + Sort filtered list
   const targetCurrency = config?.target_currency ?? "CNY"
   const filteredNodes = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -267,7 +308,9 @@ export function App() {
         if (d === null || d > 7) return false
       }
       if (!q) return true
-      const hay = `${n.name} ${n.group ?? ""} ${n.country} ${n.os} ${n.virt} ${n.cpu_name} ${n.public_remark ?? ""} ${n.remark ?? ""}`.toLowerCase()
+      const gpuNames = n.metrics?.gpus?.map((g) => g.name).join(" ") ?? ""
+      const containerNames = n.metrics?.containers?.map((c) => c.name).join(" ") ?? ""
+      const hay = `${n.name} ${n.group ?? ""} ${n.country} ${n.os} ${n.virt} ${n.cpu_name} ${n.public_remark ?? ""} ${n.remark ?? ""} ${gpuNames} ${containerNames}`.toLowerCase()
       return hay.includes(q)
     })
 
@@ -295,7 +338,6 @@ export function App() {
             return 0
         }
       }
-      // For expiry, default descending = soonest first
       const effectiveDir = sortBy === "expiry" ? -dir : dir
       return (score(a) - score(b)) * effectiveDir
     })
@@ -357,7 +399,7 @@ export function App() {
             )}
           </div>
 
-          {/* Right Controls: 4-View Switcher, 3-State Theme Switcher & Admin Link */}
+          {/* Right Controls: 5-View Switcher, Fleet SVG Badge, 3-State Theme Switcher & Admin Link */}
           <div className="flex shrink-0 items-center gap-2">
             {openId === null && (
               <div
@@ -372,6 +414,7 @@ export function App() {
                     ["compact", "紧凑", IconRows],
                     ["table", "表格", IconTable],
                     ["matrix", "矩阵", IconMatrix],
+                    ["map", "地图", IconGlobe],
                   ] as const
                 ).map(([mode, label, Icon]) => (
                   <button
@@ -388,10 +431,23 @@ export function App() {
                     )}
                   >
                     <Icon className="size-3.5" />
-                    <span className="hidden md:inline">{label}</span>
+                    <span className="hidden lg:inline">{label}</span>
                   </button>
                 ))}
               </div>
+            )}
+
+            {/* Fleet Dynamic SVG Status Badge Button */}
+            {openId === null && (
+              <button
+                type="button"
+                title="获取全站动态 SVG 状态徽章 (签名档 / GitHub 嵌入)"
+                onClick={() => openShare(null)}
+                className="hidden items-center gap-1 rounded-lg border bg-card px-2.5 py-1.5 text-xs font-medium text-foreground shadow-2xs transition-colors hover:bg-accent sm:inline-flex"
+              >
+                <IconShare className="size-3.5 text-brand" />
+                <span className="hidden xl:inline">状态徽章</span>
+              </button>
             )}
 
             {/* Tri-state Theme Switcher (Light / Dark / System) */}
@@ -482,6 +538,7 @@ export function App() {
                 showBilling={config.show_billing}
                 targetCurrency={config.target_currency}
                 onBack={() => navigate(null)}
+                onShare={(n) => openShare(n)}
               />
             ) : (
               <div className="space-y-4">
@@ -568,7 +625,7 @@ export function App() {
                         searchInputRef.current?.blur()
                       }
                     }}
-                    placeholder="搜索节点 / 地区 / 标签 (/)"
+                    placeholder="搜索节点 / GPU / 容器 (/)"
                     className="h-8 w-full rounded-lg border bg-background/70 pr-7 pl-8 text-xs text-foreground placeholder:text-muted-foreground focus:border-brand focus:outline-none"
                   />
                   {query ? (
@@ -613,7 +670,7 @@ export function App() {
                 </div>
 
                 {/* Sort Selector */}
-                {activeView !== "matrix" && (
+                {activeView !== "matrix" && activeView !== "map" && (
                   <div className="inline-flex items-center gap-1">
                     <select
                       aria-label="排序方式"
@@ -673,10 +730,22 @@ export function App() {
                     showBilling={config.show_billing}
                     targetCurrency={config.target_currency}
                     onOpen={navigate}
+                    onShare={(target) => openShare(target)}
                     onWarmDetail={warmDetail}
                   />
                 ))}
               </div>
+            ) : activeView === "map" ? (
+              MapComp ? (
+                <MapComp
+                  nodes={filteredNodes}
+                  onOpen={navigate}
+                  onShare={(target) => openShare(target)}
+                  onWarmDetail={warmDetail}
+                />
+              ) : (
+                <div className="surface h-96 animate-pulse bg-muted/40" />
+              )
             ) : ViewsComp ? (
               <ViewsComp
                 mode={activeView}
@@ -684,6 +753,7 @@ export function App() {
                 showBilling={config.show_billing}
                 targetCurrency={config.target_currency}
                 onOpen={navigate}
+                onShare={(target) => openShare(target)}
                 onWarmDetail={warmDetail}
               />
             ) : (
@@ -692,6 +762,16 @@ export function App() {
           </>
         )}
       </main>
+
+      {/* On-demand Lazy Share Poster & SVG Status Badge Modal */}
+      {shareTarget !== undefined && ShareComp && config && (
+        <ShareComp
+          node={shareTarget === null ? null : (baseSorted.find((n) => n.id === shareTarget.id) ?? shareTarget)}
+          siteName={me.site_name || "Aurora Monitor"}
+          defaultCurrency={config.target_currency}
+          onClose={() => setShareTarget(undefined)}
+        />
+      )}
     </div>
   )
 }

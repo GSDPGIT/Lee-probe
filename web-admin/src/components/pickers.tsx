@@ -317,7 +317,7 @@ export function ProbePicker({ tasks, chosen, onPick }: {
     >
       {(t) => <>
         <Badge variant="outline" className="px-1.5 py-0 text-[10px] font-medium uppercase">
-          {t.kind === "http" ? "HTTP" : "TCP"}
+          {t.kind === "http" ? "HTTP" : t.kind === "icmp" ? "ICMP" : "TCP"}
         </Badge>
         <span className="min-w-0 flex-1 truncate">{t.name}</span>
         <span className="tnum max-w-[42%] shrink-0 truncate text-xs text-muted-foreground">{t.target}</span>

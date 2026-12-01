@@ -51,6 +51,9 @@ pub struct Db {
     /// In-memory cache of active `session` rows (`token_hash -> expires_at`) so
     /// WebSocket audience checks never touch SQLite.
     sessions: RwLock<HashMap<String, i64>>,
+    /// True whenever at least one WebAuthn passkey row exists, so `GET /api/me`
+    /// never touches SQLite.
+    has_passkeys: AtomicBool,
     /// Set when the reports' batch was rolled back; see [`Db::batch_lost`].
     lost: AtomicBool,
     /// Monotonic counter incremented on every batch rollback so concurrent
@@ -154,6 +157,7 @@ CREATE TABLE IF NOT EXISTS node (
   -- rather than held in memory so that a hub restart neither repeats the alert
   -- nor loses the recovery that pairs with it.
   down_since INTEGER NOT NULL DEFAULT 0,
+  mute_until INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
 );
 
@@ -198,7 +202,8 @@ CREATE TABLE IF NOT EXISTS ping_task (
   expect_code INTEGER NOT NULL DEFAULT 0,
   expect_keyword TEXT NOT NULL DEFAULT '',
   last_cert_days INTEGER,
-  last_status INTEGER
+  last_status INTEGER,
+  last_jitter INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS ping_node (
@@ -259,6 +264,29 @@ CREATE TABLE IF NOT EXISTS session (
   token_hash TEXT    PRIMARY KEY,
   expires_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS notify_channel (
+  id         INTEGER PRIMARY KEY,
+  name       TEXT    NOT NULL,
+  kind       TEXT    NOT NULL,
+  target     TEXT    NOT NULL,
+  secret     TEXT    NOT NULL DEFAULT '',
+  groups     TEXT    NOT NULL DEFAULT '',
+  events     TEXT    NOT NULL DEFAULT '',
+  enabled    INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS passkey (
+  id         INTEGER PRIMARY KEY,
+  name       TEXT    NOT NULL,
+  cred_id    TEXT    NOT NULL UNIQUE,
+  alg        INTEGER NOT NULL,
+  public_key BLOB    NOT NULL,
+  sign_count INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  last_used  INTEGER NOT NULL DEFAULT 0
+);
 "#;
 
 /// Schema revision this build expects, stamped into `PRAGMA user_version`.
@@ -275,7 +303,7 @@ CREATE TABLE IF NOT EXISTS session (
 /// cannot: `open` runs `SCHEMA` before migrating, and on an older file the
 /// column is not there yet. `an_upgraded_release_matches_a_fresh_database`
 /// holds every migration to these rules, starting from v1.0.0's schema.
-const SCHEMA_VERSION: i64 = 16;
+const SCHEMA_VERSION: i64 = 17;
 
 /// Adds a column older databases lack. A duplicate column indicates the
 /// migration has already run; every other error must propagate.
@@ -485,6 +513,37 @@ fn migrate_to_16(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// v3.0: maintenance mute windows, probe jitter, named notification channels,
+/// and WebAuthn passkeys.
+fn migrate_to_17(conn: &Connection) -> Result<()> {
+    add_column(conn, "node", "mute_until INTEGER NOT NULL DEFAULT 0")?;
+    add_column(conn, "ping_task", "last_jitter INTEGER")?;
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS notify_channel (
+           id         INTEGER PRIMARY KEY,
+           name       TEXT    NOT NULL,
+           kind       TEXT    NOT NULL,
+           target     TEXT    NOT NULL,
+           secret     TEXT    NOT NULL DEFAULT '',
+           groups     TEXT    NOT NULL DEFAULT '',
+           events     TEXT    NOT NULL DEFAULT '',
+           enabled    INTEGER NOT NULL DEFAULT 1,
+           created_at INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS passkey (
+           id         INTEGER PRIMARY KEY,
+           name       TEXT    NOT NULL,
+           cred_id    TEXT    NOT NULL UNIQUE,
+           alg        INTEGER NOT NULL,
+           public_key BLOB    NOT NULL,
+           sign_count INTEGER NOT NULL DEFAULT 0,
+           created_at INTEGER NOT NULL,
+           last_used  INTEGER NOT NULL DEFAULT 0
+         );",
+    )?;
+    Ok(())
+}
+
 /// Brings a database already in service up to `SCHEMA_VERSION` and stamps it.
 /// `from` is its current version, so a fresh file passes `SCHEMA_VERSION` and
 /// receives only the stamp.
@@ -546,13 +605,16 @@ fn migrate(conn: &Connection, from: i64) -> Result<()> {
     if from < 16 {
         migrate_to_16(&tx)?;
     }
+    if from < 17 {
+        migrate_to_17(&tx)?;
+    }
     tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
     tx.commit()?;
     Ok(())
 }
 
 /// Every table this build keeps.
-const TABLES: [&str; 10] = [
+const TABLES: [&str; 12] = [
     "setting",
     "node",
     "traffic",
@@ -563,11 +625,13 @@ const TABLES: [&str; 10] = [
     "session",
     "metric_hour",
     "ping_hour",
+    "notify_channel",
+    "passkey",
 ];
 
-/// The tables `migrate_to_11` adds. A backup taken before it lacks them and is
-/// still a backup this build restores.
-const HOURLY_TABLES: [&str; 2] = ["metric_hour", "ping_hour"];
+/// Tables added by migrations after v1.0.0. A backup taken before they existed
+/// lacks them and is still restored by this build.
+const ADDED_TABLES: [&str; 4] = ["metric_hour", "ping_hour", "notify_channel", "passkey"];
 
 /// One node's stored configuration and last known facts.
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
@@ -678,6 +742,10 @@ pub struct Node {
     /// install command on demand; it never leaves the admin view.
     #[serde(default)]
     pub token: String,
+    /// Planned maintenance window end (Unix seconds). Alerts are muted while
+    /// `mute_until > now`.
+    #[serde(default)]
+    pub mute_until: i64,
 }
 
 fn yes() -> bool {
@@ -709,6 +777,7 @@ pub struct NodePatch {
     pub ipv4_pin: Option<String>,
     pub ipv6_pin: Option<String>,
     pub group: Option<String>,
+    pub mute_until: Option<i64>,
 }
 
 fn expiry_patch<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
@@ -796,6 +865,8 @@ pub struct PingTask {
     pub last_cert_days: Option<i64>,
     #[serde(default, skip_deserializing)]
     pub last_status: Option<i64>,
+    #[serde(default, skip_deserializing)]
+    pub last_jitter: Option<i64>,
     /// The assignments the editor started from. When given on an update, only
     /// the difference between it and `nodes` is applied, so an assignment made
     /// while the editor was open -- a node joining through `auto_join` -- is
@@ -818,9 +889,56 @@ impl Default for PingTask {
             expect_keyword: String::new(),
             last_cert_days: None,
             last_status: None,
+            last_jitter: None,
             base: None,
         }
     }
+}
+
+/// Stored row in `notify_channel` (includes plaintext `secret` for delivery).
+#[derive(Debug, Clone)]
+pub struct NotifyChannelRow {
+    pub id: i64,
+    pub name: String,
+    pub kind: String,
+    pub target: String,
+    pub secret: String,
+    pub groups: String,
+    pub events: String,
+    pub enabled: bool,
+    pub created_at: i64,
+}
+
+/// Write payload for creating or updating a `notify_channel` row.
+#[derive(Debug, Clone, Default)]
+pub struct NotifyChannelInput {
+    pub name: String,
+    pub kind: String,
+    pub target: String,
+    pub secret: String,
+    pub clear_secret: bool,
+    pub groups: String,
+    pub events: String,
+    pub enabled: bool,
+}
+
+/// Public-safe summary of a registered WebAuthn passkey.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct PasskeyInfo {
+    pub id: i64,
+    pub name: String,
+    pub created_at: i64,
+    pub last_used: i64,
+}
+
+/// Full stored passkey row used during WebAuthn assertion verification.
+#[derive(Debug, Clone)]
+pub struct PasskeyRecord {
+    pub id: i64,
+    pub name: String,
+    pub alg: i64,
+    pub public_key: Vec<u8>,
+    pub sign_count: i64,
 }
 
 /// Points SQLite's temporary files -- the copy `VACUUM` rebuilds the database
@@ -890,7 +1008,13 @@ fn read_only(file: &str) -> Result<Connection> {
     Ok(conn)
 }
 
-fn load_caches(conn: &Connection) -> Result<(HashMap<String, String>, HashMap<String, i64>)> {
+struct LoadedCaches {
+    settings: HashMap<String, String>,
+    sessions: HashMap<String, i64>,
+    has_passkeys: bool,
+}
+
+fn load_caches(conn: &Connection) -> Result<LoadedCaches> {
     let settings = conn
         .prepare("SELECT key, value FROM setting")?
         .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
@@ -900,7 +1024,8 @@ fn load_caches(conn: &Connection) -> Result<(HashMap<String, String>, HashMap<St
         .prepare("SELECT token_hash, expires_at FROM session WHERE expires_at > ?1")?
         .query_map([now], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
         .collect::<rusqlite::Result<HashMap<_, _>>>()?;
-    Ok((settings, sessions))
+    let has_passkeys: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM passkey)", [], |r| r.get(0))?;
+    Ok(LoadedCaches { settings, sessions, has_passkeys })
 }
 
 /// The `main` database's path as SQLite reports it, empty for `:memory:`.
@@ -1225,14 +1350,15 @@ impl Db {
                 .collect::<Result<Vec<_>>>()?;
             (pool, format!("{file}-wal"))
         };
-        let (settings, sessions) = load_caches(&conn)?;
+        let caches = load_caches(&conn)?;
         Ok(Self {
             readers,
             next_reader: AtomicUsize::new(0),
             wal_path,
             conn: Mutex::new(conn),
-            settings: RwLock::new(settings),
-            sessions: RwLock::new(sessions),
+            settings: RwLock::new(caches.settings),
+            sessions: RwLock::new(caches.sessions),
+            has_passkeys: AtomicBool::new(caches.has_passkeys),
             lost: AtomicBool::new(false),
             rollback_gen: AtomicU64::new(0),
             failing: Recurring::new("committing the reports' writes"),
@@ -1240,9 +1366,10 @@ impl Db {
     }
 
     fn reload_caches(&self, conn: &Connection) -> Result<()> {
-        let (settings, sessions) = load_caches(conn)?;
-        *self.settings.write().unwrap_or_else(|e| e.into_inner()) = settings;
-        *self.sessions.write().unwrap_or_else(|e| e.into_inner()) = sessions;
+        let caches = load_caches(conn)?;
+        *self.settings.write().unwrap_or_else(|e| e.into_inner()) = caches.settings;
+        *self.sessions.write().unwrap_or_else(|e| e.into_inner()) = caches.sessions;
+        self.has_passkeys.store(caches.has_passkeys, Ordering::Relaxed);
         Ok(())
     }
 
@@ -1466,9 +1593,9 @@ impl Db {
             // placed first.
             "INSERT INTO node (id, name, token, sort, public, price, currency, billing_cycle,
                                expires_at, remark, traffic_limit, traffic_mode, traffic_reset_day, created_at,
-                               group_name, traffic_reset_time, billing_timezone, traffic_base)
+                               group_name, traffic_reset_time, billing_timezone, traffic_base, mute_until)
              VALUES (?14,?1,?2,(SELECT COALESCE(MIN(sort),1)-1 FROM node),?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,
-                     ?15,?16,?17)",
+                     ?15,?16,?17,?18)",
             params![
                 n.name,
                 token,
@@ -1486,7 +1613,8 @@ impl Db {
                 id,
                 n.traffic_reset_time,
                 n.billing_timezone,
-                n.traffic_base
+                n.traffic_base,
+                n.mute_until
             ],
         )?;
         // Created in a group, it joins that group's rows as a node moved into it
@@ -1564,7 +1692,8 @@ impl Db {
                                  public_remark=COALESCE(?18,public_remark),
                                  traffic_reset_time=COALESCE(?19,traffic_reset_time),
                                  billing_timezone=COALESCE(?20,billing_timezone),
-                                 traffic_base=COALESCE(?21,traffic_base)
+                                 traffic_base=COALESCE(?21,traffic_base),
+                                 mute_until=COALESCE(?22,mute_until)
                  WHERE id=?1",
             )?;
             for id in ids {
@@ -1589,7 +1718,8 @@ impl Db {
                     n.public_remark,
                     n.traffic_reset_time,
                     n.billing_timezone,
-                    n.traffic_base
+                    n.traffic_base,
+                    n.mute_until
                 ])?;
                 // Dropping the transaction uncommitted rolls back the nodes
                 // already updated.
@@ -2456,7 +2586,7 @@ impl Db {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT id, name, target, interval, auto_join, kind, expect_code, expect_keyword,
-                    last_cert_days, last_status
+                    last_cert_days, last_status, last_jitter
              FROM ping_task ORDER BY sort, id",
         )?;
         let tasks: Vec<PingTask> = stmt
@@ -2473,6 +2603,7 @@ impl Db {
                     expect_keyword: r.get(7)?,
                     last_cert_days: r.get(8)?,
                     last_status: r.get(9)?,
+                    last_jitter: r.get(10)?,
                     base: None,
                 })
             })?
@@ -2524,6 +2655,7 @@ impl Db {
                 "UPDATE ping_task
                  SET last_cert_days = CASE WHEN target=?3 AND kind=?6 THEN last_cert_days ELSE NULL END,
                      last_status = CASE WHEN target=?3 AND kind=?6 THEN last_status ELSE NULL END,
+                     last_jitter = CASE WHEN target=?3 AND kind=?6 THEN last_jitter ELSE NULL END,
                      name=?2, target=?3, interval=?4, auto_join=?5, kind=?6,
                      expect_code=?7, expect_keyword=?8
                  WHERE id=?1",
@@ -2721,26 +2853,28 @@ impl Db {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Updates `last_status` and/or `last_cert_days` reported by an assigned
-    /// node for an HTTP/HTTPS probe task inside the open write batch.
+    /// Updates `last_status`, `last_cert_days`, and/or `last_jitter` reported
+    /// by an assigned node for a probe task inside the open write batch.
     pub fn update_ping_task_meta(
         &self,
         node_id: i64,
         task_id: i64,
         status_code: Option<i64>,
         cert_days: Option<i64>,
+        jitter_ms: Option<i64>,
     ) -> Result<()> {
-        if status_code.is_none() && cert_days.is_none() {
+        if status_code.is_none() && cert_days.is_none() && jitter_ms.is_none() {
             return Ok(());
         }
         self.batched()?
             .prepare_cached(
                 "UPDATE ping_task
                  SET last_status = COALESCE(?3, last_status),
-                     last_cert_days = COALESCE(?4, last_cert_days)
+                     last_cert_days = COALESCE(?4, last_cert_days),
+                     last_jitter = COALESCE(?5, last_jitter)
                  WHERE id = ?1 AND EXISTS (SELECT 1 FROM ping_node WHERE task_id = ?1 AND node_id = ?2)",
             )?
-            .execute(params![task_id, node_id, status_code, cert_days])?;
+            .execute(params![task_id, node_id, status_code, cert_days, jitter_ms])?;
         Ok(())
     }
 
@@ -3072,9 +3206,9 @@ impl Db {
         if plotted > 0 {
             refuse!("文件里有视图或触发器，不是 hub 导出的备份");
         }
-        // The hourly tables are created by the migration below; their columns are
-        // compared with the rest once it has run.
-        for table in TABLES.iter().filter(|t| !HOURLY_TABLES.contains(t)) {
+        // Tables added by later migrations are created by the migration below;
+        // their columns are compared with the rest once it has run.
+        for table in TABLES.iter().filter(|t| !ADDED_TABLES.contains(t)) {
             let found: i64 = candidate.query_row(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
                 [table],
@@ -3399,9 +3533,10 @@ impl Db {
 
         let mut tasks_json = Vec::new();
         let mut visible_tasks = HashSet::new();
+        let mut task_jitter: HashMap<i64, Option<i64>> = HashMap::new();
         {
             let mut stmt = conn.prepare_cached(
-                "SELECT id, name, kind, last_status, last_cert_days FROM ping_task ORDER BY sort, id",
+                "SELECT id, name, kind, last_status, last_cert_days, last_jitter FROM ping_task ORDER BY sort, id",
             )?;
             let mut rows = stmt.query([])?;
             while let Some(r) = rows.next()? {
@@ -3409,13 +3544,18 @@ impl Db {
                 if !full && !assigned_tasks.contains(&id) {
                     continue;
                 }
+                let cert_days: Option<i64> = r.get(4)?;
+                let last_jitter: Option<i64> = r.get(5)?;
                 visible_tasks.insert(id);
+                task_jitter.insert(id, last_jitter);
                 tasks_json.push(serde_json::json!({
                     "id": id,
                     "name": r.get::<_, String>(1)?,
                     "kind": r.get::<_, String>(2)?,
                     "last_status": r.get::<_, Option<i64>>(3)?,
-                    "last_cert_days": r.get::<_, Option<i64>>(4)?,
+                    "last_cert_days": cert_days,
+                    "cert_days": cert_days,
+                    "last_jitter": last_jitter,
                 }));
             }
         }
@@ -3424,24 +3564,32 @@ impl Db {
         struct CellAcc {
             answered: u64,
             lost: u64,
+            sum_ms: u64,
+            latest_ms: Option<i64>,
+            prev_lat: Option<i64>,
+            diff_sum: u64,
+            diff_count: u64,
             samples: Vec<(i64, u64)>,
         }
 
         let mut cells_json = Vec::new();
+        let mut nodes_json = Vec::with_capacity(nodes.len());
         let mut newest_stmt =
             conn.prepare_cached("SELECT MAX(ts) FROM ping_record WHERE node_id = ?1")?;
         let mut hour_stmt = conn.prepare_cached(
             "SELECT task_id, answered, lost, latency, hi FROM ping_hour
              WHERE node_id = ?1 AND ts >= ?2 AND ts < ?3
-               AND task_id IN (SELECT task_id FROM ping_node WHERE node_id = ?1)",
+               AND task_id IN (SELECT task_id FROM ping_node WHERE node_id = ?1)
+             ORDER BY ts",
         )?;
         let mut raw_stmt = conn.prepare_cached(
             "SELECT task_id, latency FROM ping_record
              WHERE node_id = ?1 AND ts >= ?2
-               AND task_id IN (SELECT task_id FROM ping_node WHERE node_id = ?1)",
+               AND task_id IN (SELECT task_id FROM ping_node WHERE node_id = ?1)
+             ORDER BY ts",
         )?;
 
-        for &(node_id, _, _) in &nodes {
+        for (node_id, name, country) in nodes {
             let mut by_task: HashMap<i64, CellAcc> = HashMap::new();
             let raw_from = if hours > DETAIL_DAYS * 24 {
                 let newest: Option<i64> = newest_stmt.query_row([node_id], |r| r.get(0))?;
@@ -3466,15 +3614,23 @@ impl Db {
                     acc.lost += lost;
                     if answered > 0 {
                         if let Some(m) = median {
+                            let m_pos = m.max(0) as u64;
+                            acc.latest_ms = Some(m);
                             if answered > 1 {
                                 if let Some(h) = hi.filter(|&h| h > m) {
                                     acc.samples.push((m, answered - 1));
                                     acc.samples.push((h, 1));
+                                    acc.sum_ms = acc
+                                        .sum_ms
+                                        .saturating_add(m_pos.saturating_mul(answered - 1))
+                                        .saturating_add(h.max(0) as u64);
                                 } else {
                                     acc.samples.push((m, answered));
+                                    acc.sum_ms = acc.sum_ms.saturating_add(m_pos.saturating_mul(answered));
                                 }
                             } else {
                                 acc.samples.push((m, 1));
+                                acc.sum_ms = acc.sum_ms.saturating_add(m_pos);
                             }
                         }
                     }
@@ -3493,10 +3649,18 @@ impl Db {
                     acc.lost += 1;
                 } else {
                     acc.answered += 1;
+                    acc.latest_ms = Some(latency);
+                    acc.sum_ms = acc.sum_ms.saturating_add(latency as u64);
+                    if let Some(prev) = acc.prev_lat {
+                        acc.diff_sum = acc.diff_sum.saturating_add(latency.abs_diff(prev));
+                        acc.diff_count += 1;
+                    }
+                    acc.prev_lat = Some(latency);
                     acc.samples.push((latency, 1));
                 }
             }
 
+            let mut node_cells = serde_json::Map::new();
             let mut task_ids: Vec<i64> = by_task.keys().copied().collect();
             task_ids.sort_unstable();
             for task_id in task_ids {
@@ -3506,32 +3670,59 @@ impl Db {
                     continue;
                 }
                 let loss_pct = (acc.lost as f64 * 10_000.0 / total as f64).round() / 100.0;
-                let (median_ms, p95_ms) = if acc.answered == 0 || acc.samples.is_empty() {
-                    (None, None)
+                let (median_ms, p95_ms, avg_ms, jitter_ms) = if acc.answered == 0 || acc.samples.is_empty() {
+                    (None, None, None, None)
                 } else {
                     acc.samples.sort_unstable_by_key(|&(lat, _)| lat);
+                    let avg = (acc.sum_ms as f64 * 10.0 / acc.answered as f64).round() / 10.0;
+                    let jitter = if acc.diff_count > 0 {
+                        Some(((acc.diff_sum + acc.diff_count / 2) / acc.diff_count) as i64)
+                    } else {
+                        task_jitter.get(&task_id).copied().flatten()
+                    };
                     (
                         Some(weighted_median(&acc.samples, acc.answered)),
                         Some(weighted_percentile(&acc.samples, acc.answered, 95)),
+                        Some(avg),
+                        jitter,
                     )
                 };
+                node_cells.insert(
+                    task_id.to_string(),
+                    serde_json::json!({
+                        "latest": acc.latest_ms,
+                        "avg": avg_ms,
+                        "median_ms": median_ms,
+                        "p95_ms": p95_ms,
+                        "loss": loss_pct,
+                        "loss_pct": loss_pct,
+                        "samples": total,
+                        "jitter": jitter_ms,
+                    }),
+                );
                 cells_json.push(serde_json::json!({
                     "node_id": node_id,
                     "task_id": task_id,
+                    "latest": acc.latest_ms,
+                    "avg": avg_ms,
                     "median_ms": median_ms,
                     "p95_ms": p95_ms,
                     "loss_pct": loss_pct,
                     "samples": total,
+                    "jitter": jitter_ms,
                 }));
             }
+            nodes_json.push(serde_json::json!({
+                "id": node_id,
+                "node_id": node_id,
+                "name": name,
+                "country": country,
+                "cells": node_cells,
+            }));
         }
 
-        let nodes_json: Vec<serde_json::Value> = nodes
-            .into_iter()
-            .map(|(id, name, country)| serde_json::json!({"id": id, "name": name, "country": country}))
-            .collect();
-
         Ok(serde_json::json!({
+            "hours": hours,
             "nodes": nodes_json,
             "tasks": tasks_json,
             "cells": cells_json,
@@ -3590,6 +3781,211 @@ impl Db {
             }
         }
         Ok(out)
+    }
+
+    // ---- named notification channels & WebAuthn passkeys ----
+
+    pub const MAX_NOTIFY_CHANNELS: i64 = 64;
+    pub const MAX_PASSKEYS: i64 = 32;
+
+    pub fn notify_channels(&self) -> Result<Vec<NotifyChannelRow>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, name, kind, target, secret, groups, events, enabled, created_at
+             FROM notify_channel ORDER BY id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(NotifyChannelRow {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                kind: r.get(2)?,
+                target: r.get(3)?,
+                secret: r.get(4)?,
+                groups: r.get(5)?,
+                events: r.get(6)?,
+                enabled: r.get::<_, i64>(7)? != 0,
+                created_at: r.get(8)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn notify_channel(&self, id: i64) -> Result<Option<NotifyChannelRow>> {
+        Ok(self
+            .conn()
+            .prepare_cached(
+                "SELECT id, name, kind, target, secret, groups, events, enabled, created_at
+                 FROM notify_channel WHERE id = ?1",
+            )?
+            .query_row([id], |r| {
+                Ok(NotifyChannelRow {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    kind: r.get(2)?,
+                    target: r.get(3)?,
+                    secret: r.get(4)?,
+                    groups: r.get(5)?,
+                    events: r.get(6)?,
+                    enabled: r.get::<_, i64>(7)? != 0,
+                    created_at: r.get(8)?,
+                })
+            })
+            .optional()?)
+    }
+
+    pub fn create_notify_channel(&self, input: &NotifyChannelInput) -> Result<i64> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let count: i64 = tx.query_row("SELECT COUNT(*) FROM notify_channel", [], |r| r.get(0))?;
+        if count >= Self::MAX_NOTIFY_CHANNELS {
+            refuse!("通知通道最多创建 {} 个", Self::MAX_NOTIFY_CHANNELS);
+        }
+        let id = next_id(&tx, "notify_channel")?;
+        tx.execute(
+            "INSERT INTO notify_channel (id, name, kind, target, secret, groups, events, enabled, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                id,
+                input.name,
+                input.kind,
+                input.target,
+                input.secret,
+                input.groups,
+                input.events,
+                i64::from(input.enabled),
+                Utc::now().timestamp()
+            ],
+        )?;
+        tx.commit()?;
+        self.settings
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert("notify_channel_id_issued".to_owned(), id.to_string());
+        Ok(id)
+    }
+
+    pub fn update_notify_channel(&self, id: i64, input: &NotifyChannelInput) -> Result<bool> {
+        let replace_secret = !input.secret.is_empty() || input.clear_secret;
+        let changed = self.conn().execute(
+            "UPDATE notify_channel
+             SET name = ?2,
+                 kind = ?3,
+                 target = ?4,
+                 secret = CASE WHEN ?5 THEN ?6 ELSE secret END,
+                 groups = ?7,
+                 events = ?8,
+                 enabled = ?9
+             WHERE id = ?1",
+            params![
+                id,
+                input.name,
+                input.kind,
+                input.target,
+                replace_secret,
+                input.secret,
+                input.groups,
+                input.events,
+                i64::from(input.enabled),
+            ],
+        )?;
+        Ok(changed > 0)
+    }
+
+    pub fn delete_notify_channel(&self, id: i64) -> Result<bool> {
+        let changed = self.conn().execute("DELETE FROM notify_channel WHERE id = ?1", [id])?;
+        Ok(changed > 0)
+    }
+
+    pub fn has_passkeys(&self) -> bool {
+        self.has_passkeys.load(Ordering::Relaxed)
+    }
+
+    pub fn passkeys(&self) -> Result<Vec<PasskeyInfo>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, name, created_at, last_used FROM passkey ORDER BY id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(PasskeyInfo { id: r.get(0)?, name: r.get(1)?, created_at: r.get(2)?, last_used: r.get(3)? })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn passkey_cred_ids(&self) -> Result<Vec<String>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached("SELECT cred_id FROM passkey ORDER BY id")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn passkey_by_cred_id(&self, cred_id: &str) -> Result<Option<PasskeyRecord>> {
+        Ok(self
+            .conn()
+            .prepare_cached(
+                "SELECT id, name, alg, public_key, sign_count
+                 FROM passkey WHERE cred_id = ?1",
+            )?
+            .query_row([cred_id], |r| {
+                Ok(PasskeyRecord {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    alg: r.get(2)?,
+                    public_key: r.get(3)?,
+                    sign_count: r.get(4)?,
+                })
+            })
+            .optional()?)
+    }
+
+    pub fn insert_passkey(
+        &self,
+        name: &str,
+        cred_id: &str,
+        alg: i64,
+        public_key: &[u8],
+        sign_count: i64,
+    ) -> Result<i64> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let count: i64 = tx.query_row("SELECT COUNT(*) FROM passkey", [], |r| r.get(0))?;
+        if count >= Self::MAX_PASSKEYS {
+            refuse!("Passkey 最多绑定 {} 把", Self::MAX_PASSKEYS);
+        }
+        let id = next_id(&tx, "passkey")?;
+        tx.execute(
+            "INSERT INTO passkey (id, name, cred_id, alg, public_key, sign_count, created_at, last_used)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0)",
+            params![id, name, cred_id, alg, public_key, sign_count, Utc::now().timestamp()],
+        )
+        .map_err(|e| match e.sqlite_error_code() {
+            Some(rusqlite::ErrorCode::ConstraintViolation) => {
+                anyhow::Error::from(e).context(crate::Shown("这把安全密钥已经绑定过了".to_owned()))
+            }
+            _ => e.into(),
+        })?;
+        tx.commit()?;
+        self.settings
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert("passkey_id_issued".to_owned(), id.to_string());
+        self.has_passkeys.store(true, Ordering::Relaxed);
+        Ok(id)
+    }
+
+    pub fn touch_passkey(&self, id: i64, sign_count: i64, now: i64) -> Result<()> {
+        self.conn().execute(
+            "UPDATE passkey SET sign_count = ?2, last_used = ?3 WHERE id = ?1",
+            params![id, sign_count, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_passkey(&self, id: i64) -> Result<bool> {
+        let conn = self.conn();
+        let changed = conn.execute("DELETE FROM passkey WHERE id = ?1", [id])?;
+        let any: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM passkey)", [], |r| r.get(0))?;
+        self.has_passkeys.store(any, Ordering::Relaxed);
+        Ok(changed > 0)
     }
 }
 
@@ -3679,7 +4075,7 @@ fn issued(conn: &Connection, table: &str) -> Result<i64> {
 }
 
 /// The tables whose ids [`next_id`] issues.
-pub(crate) const ID_TABLES: [&str; 2] = ["node", "ping_task"];
+pub(crate) const ID_TABLES: [&str; 4] = ["node", "ping_task", "notify_channel", "passkey"];
 
 fn setting(conn: &Connection, key: &str) -> Result<Option<String>> {
     Ok(conn.query_row("SELECT value FROM setting WHERE key = ?1", [key], |r| r.get(0)).optional()?)
@@ -3703,7 +4099,7 @@ fn put_setting(conn: &Connection, key: &str, value: &str) -> Result<()> {
 const NODE_COLUMNS: &str = "id, name, public, sort, price, currency, billing_cycle, expires_at, remark, \
      public_remark, traffic_limit, traffic_base, traffic_mode, traffic_reset_day, traffic_reset_time, billing_timezone, hostname, os, kernel, arch, virt, cpu_name, \
      cpu_cores, mem_total, swap_total, disk_total, agent_version, ip, ip_other, ipv4, ipv6, country, country_pin, \
-     group_name, ipv4_pin, ipv6_pin, last_seen, notify, down_since, token";
+     group_name, ipv4_pin, ipv6_pin, last_seen, notify, down_since, token, mute_until";
 
 fn row_to_node(r: &rusqlite::Row<'_>) -> Node {
     // A struct expression evaluates its fields in the order written, which is
@@ -3754,6 +4150,7 @@ fn row_to_node(r: &rusqlite::Row<'_>) -> Node {
         notify: n() != 0,
         down_since: n(),
         token: s(),
+        mute_until: n(),
     };
     debug_assert_eq!(next.get(), r.as_ref().column_count(), "row_to_node reads every column of NODE_COLUMNS");
     node
@@ -3885,6 +4282,7 @@ mod tests {
             (n.disk_total, "disk_total"),
             (n.last_seen, "last_seen"),
             (n.down_since, "down_since"),
+            (n.mute_until, "mute_until"),
         ];
         checked.extend(numbers.iter().map(|t| t.1));
         for (got, want) in numbers {
@@ -5548,7 +5946,7 @@ mod tests {
         // One row per table, plus the id high marks `open` records.
         assert_eq!(
             upgraded.len(),
-            TABLES.len() - HOURLY_TABLES.len() + ID_TABLES.len(),
+            TABLES.len() - ADDED_TABLES.len() + ID_TABLES.len(),
             "every row survives: {upgraded:#?}"
         );
 
@@ -5939,7 +6337,7 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        db.update_ping_task_meta(pub_node, http_task, Some(200), Some(21)).unwrap();
+        db.update_ping_task_meta(pub_node, http_task, Some(200), Some(21), Some(4)).unwrap();
         db.insert_pings(
             pub_node,
             &[(http_task, now_ts - 60, 10), (http_task, now_ts - 30, 20), (http_task, now_ts - 10, -1)],
@@ -5953,12 +6351,92 @@ mod tests {
         assert!(pub_matrix["tasks"][0].get("target").is_none(), "target never exposed");
         assert_eq!(pub_matrix["tasks"][0]["last_status"], 200);
         assert_eq!(pub_matrix["tasks"][0]["last_cert_days"], 21);
+        assert_eq!(pub_matrix["tasks"][0]["last_jitter"], 4);
         assert_eq!(pub_matrix["cells"].as_array().unwrap().len(), 1);
         assert_eq!(pub_matrix["cells"][0]["samples"], 3);
         assert_eq!(pub_matrix["cells"][0]["median_ms"], 15.0);
         assert_eq!(pub_matrix["cells"][0]["loss_pct"], 33.33);
+        assert_eq!(pub_matrix["cells"][0]["jitter"], 10);
+        assert_eq!(pub_matrix["nodes"][0]["cells"][http_task.to_string()]["jitter"], 10);
 
         let loss = db.recent_ping_loss(&[pub_node], now_ts).unwrap();
         assert!((loss[&pub_node].1 - 100.0 / 3.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn v17_mute_until_notify_channels_and_passkeys_round_trip() {
+        let db = db();
+        let node_id = db
+            .create_node(&Node { name: "tokyo".into(), mute_until: 1_900_000_000, ..Default::default() }, "tok")
+            .unwrap();
+        assert_eq!(db.node(node_id).unwrap().unwrap().mute_until, 1_900_000_000);
+        db.update_node(node_id, &NodePatch { mute_until: Some(0), ..Default::default() }).unwrap();
+        assert_eq!(db.node(node_id).unwrap().unwrap().mute_until, 0);
+
+        let ch_id = db
+            .create_notify_channel(&NotifyChannelInput {
+                name: "飞书主力群".into(),
+                kind: "feishu".into(),
+                target: "https://open.feishu.cn/open-apis/bot/v2/hook/abc".into(),
+                secret: "sec-123".into(),
+                clear_secret: false,
+                groups: "亚太主力".into(),
+                events: "offline,hardware".into(),
+                enabled: true,
+            })
+            .unwrap();
+        assert_eq!(db.notify_channel(ch_id).unwrap().unwrap().secret, "sec-123");
+        // Empty secret without clear_secret preserves the stored secret.
+        assert!(
+            db.update_notify_channel(
+                ch_id,
+                &NotifyChannelInput {
+                    name: "飞书主力群-改".into(),
+                    kind: "feishu".into(),
+                    target: "https://open.feishu.cn/open-apis/bot/v2/hook/abc".into(),
+                    secret: String::new(),
+                    clear_secret: false,
+                    groups: String::new(),
+                    events: String::new(),
+                    enabled: false,
+                },
+            )
+            .unwrap()
+        );
+        let updated = db.notify_channel(ch_id).unwrap().unwrap();
+        assert_eq!(updated.secret, "sec-123");
+        assert!(!updated.enabled);
+        // clear_secret = true wipes the secret.
+        assert!(
+            db.update_notify_channel(
+                ch_id,
+                &NotifyChannelInput {
+                    name: "飞书主力群-改".into(),
+                    kind: "feishu".into(),
+                    target: "https://open.feishu.cn/open-apis/bot/v2/hook/abc".into(),
+                    secret: String::new(),
+                    clear_secret: true,
+                    groups: String::new(),
+                    events: String::new(),
+                    enabled: true,
+                },
+            )
+            .unwrap()
+        );
+        assert_eq!(db.notify_channel(ch_id).unwrap().unwrap().secret, "");
+        assert!(db.delete_notify_channel(ch_id).unwrap());
+        assert!(db.notify_channels().unwrap().is_empty());
+
+        assert!(!db.has_passkeys());
+        let pk_id = db.insert_passkey("MacBook TouchID", "cred-b64url", -7, &[4u8; 65], 1).unwrap();
+        assert!(db.has_passkeys());
+        assert_eq!(db.passkey_cred_ids().unwrap(), vec!["cred-b64url".to_owned()]);
+        let rec = db.passkey_by_cred_id("cred-b64url").unwrap().unwrap();
+        assert_eq!((rec.id, rec.alg, rec.sign_count, rec.public_key.len()), (pk_id, -7, 1, 65));
+        db.touch_passkey(pk_id, 5, 1_800_000_000).unwrap();
+        assert_eq!(db.passkeys().unwrap()[0].last_used, 1_800_000_000);
+        assert_eq!(db.passkey_by_cred_id("cred-b64url").unwrap().unwrap().sign_count, 5);
+        assert!(db.delete_passkey(pk_id).unwrap());
+        assert!(!db.has_passkeys());
     }
 }

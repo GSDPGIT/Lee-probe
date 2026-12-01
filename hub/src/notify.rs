@@ -12,17 +12,21 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use anyhow::Result;
-use axum::extract::State;
+use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use base64::engine::general_purpose::STANDARD as BASE64_STD;
+use base64::Engine as _;
 use chrono::{DateTime, NaiveDate, TimeZone, Timelike, Utc};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
-use crate::api::{answer, Admin};
+use crate::api::{answer, fail, Admin};
+use crate::db::{NotifyChannelInput, NotifyChannelRow};
 use crate::recurring::Recurring;
 use crate::zone::Zone;
 use crate::{App, Shared};
@@ -33,6 +37,7 @@ use crate::{App, Shared};
 pub struct Note {
     pub event: &'static str,
     pub node: String,
+    pub groups: Vec<String>,
     pub title: String,
     pub message: String,
     /// Unix seconds, stamped when queued: delivery can trail the event by minutes
@@ -123,6 +128,8 @@ pub fn settings(app: &App, out: &mut serde_json::Map<String, Value>) {
         out.insert(key.into(), json!(number(app, key).to_string()));
     }
     out.insert("notify_login".into(), json!(if login_alerts(app) { "on" } else { "off" }));
+    out.insert("notify_container".into(), json!(if container_alerts(app) { "on" } else { "off" }));
+    out.insert("notify_smart".into(), json!(if smart_alerts(app) { "on" } else { "off" }));
     out.insert("notify_telegram_chat".into(), json!(app.db.get("notify_telegram_chat").unwrap_or_default()));
     out.insert("notify_telegram_text".into(), json!(template(app, "notify_telegram_text", DEFAULT_TEXT)));
     out.insert("notify_webhook_body".into(), json!(template(app, "notify_webhook_body", DEFAULT_BODY)));
@@ -166,6 +173,8 @@ pub fn setting_error(key: &str, value: &str) -> Option<String> {
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     let problem = match key {
         "notify_login" => (!matches!(value, "on" | "off")).then_some("登录提醒只能是 on 或 off"),
+        "notify_container" => (!matches!(value, "on" | "off")).then_some("容器异常提醒只能是 on 或 off"),
+        "notify_smart" => (!matches!(value, "on" | "off")).then_some("硬盘 S.M.A.R.T. 提醒只能是 on 或 off"),
         "notify_webhook_headers" => return parse_headers(value).err(),
         // Empty clears a channel's field, or restores a template's default.
         "notify_telegram_token"
@@ -273,25 +282,127 @@ fn render(template: &str, note: &Note, site: &str, zone: Zone, json: bool) -> St
 }
 
 enum Channel {
-    Telegram { token: String, chat: String, text: String },
-    Webhook { url: String, headers: String, body: String },
+    Telegram { label: String, token: String, chat: String, text: String },
+    Bark { label: String, url: String, secret: String },
+    Feishu { label: String, url: String, secret: String },
+    Dingtalk { label: String, url: String, secret: String },
+    Wecom { label: String, url: String },
+    Discord { label: String, url: String },
+    Webhook { label: String, url: String, headers: String, body: String },
 }
 
 impl Channel {
-    fn name(&self) -> &'static str {
+    fn name(&self) -> &str {
         match self {
-            Channel::Telegram { .. } => "Telegram",
-            Channel::Webhook { .. } => "Webhook",
+            Channel::Telegram { label, .. }
+            | Channel::Bark { label, .. }
+            | Channel::Feishu { label, .. }
+            | Channel::Dingtalk { label, .. }
+            | Channel::Wecom { label, .. }
+            | Channel::Discord { label, .. }
+            | Channel::Webhook { label, .. } => label.as_str(),
         }
+    }
+
+    fn is_telegram(&self) -> bool {
+        matches!(self, Channel::Telegram { .. })
     }
 }
 
-fn channels(app: &App) -> Vec<Channel> {
+fn event_category(event: &str) -> &'static str {
+    match event {
+        "offline" | "online" => "offline",
+        "traffic" => "traffic",
+        "expiry" | "renew" => "expiry",
+        "cpu" | "cpu_ok" | "mem" | "mem_ok" | "disk" | "disk_ok" | "loss" | "loss_ok" => "load",
+        "cert" => "cert",
+        "container" | "smart" => "hardware",
+        "login" => "login",
+        _ => "other",
+    }
+}
+
+pub(crate) fn channel_matches(row: &NotifyChannelRow, note: &Note) -> bool {
+    if !row.enabled {
+        return false;
+    }
+    if note.event == "test" {
+        return true;
+    }
+    if !row.events.trim().is_empty() {
+        let cat = event_category(note.event);
+        let ok = row.events.split(',').map(str::trim).filter(|s| !s.is_empty()).any(|e| {
+            e.eq_ignore_ascii_case(note.event) || e.eq_ignore_ascii_case(cat)
+        });
+        if !ok {
+            return false;
+        }
+    }
+    let allowed_groups: Vec<&str> =
+        row.groups.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+    if !allowed_groups.is_empty() && !note.node.is_empty() {
+        let matched = note.groups.iter().any(|g| {
+            !g.is_empty() && allowed_groups.iter().any(|ag| ag.eq_ignore_ascii_case(g))
+        });
+        if !matched {
+            return false;
+        }
+    }
+    true
+}
+
+fn channel_from_row(app: &App, row: &NotifyChannelRow) -> Option<Channel> {
+    let label = if row.name.trim().is_empty() {
+        row.kind.clone()
+    } else {
+        row.name.clone()
+    };
+    match row.kind.as_str() {
+        "telegram" => {
+            if row.target.trim().is_empty() || row.secret.trim().is_empty() {
+                return None;
+            }
+            Some(Channel::Telegram {
+                label,
+                token: row.secret.trim().to_owned(),
+                chat: row.target.trim().to_owned(),
+                text: template(app, "notify_telegram_text", DEFAULT_TEXT),
+            })
+        }
+        "bark" => Some(Channel::Bark {
+            label,
+            url: row.target.trim().to_owned(),
+            secret: row.secret.trim().to_owned(),
+        }),
+        "feishu" => Some(Channel::Feishu {
+            label,
+            url: row.target.trim().to_owned(),
+            secret: row.secret.trim().to_owned(),
+        }),
+        "dingtalk" => Some(Channel::Dingtalk {
+            label,
+            url: row.target.trim().to_owned(),
+            secret: row.secret.trim().to_owned(),
+        }),
+        "wecom" => Some(Channel::Wecom { label, url: row.target.trim().to_owned() }),
+        "discord" => Some(Channel::Discord { label, url: row.target.trim().to_owned() }),
+        "webhook" => Some(Channel::Webhook {
+            label,
+            url: row.target.trim().to_owned(),
+            headers: row.secret.clone(),
+            body: template(app, "notify_webhook_body", DEFAULT_BODY),
+        }),
+        _ => None,
+    }
+}
+
+fn legacy_channels(app: &App) -> Vec<Channel> {
     let mut out = Vec::new();
     if let (Some(token), Some(chat)) =
         (setting(app, "notify_telegram_token"), setting(app, "notify_telegram_chat"))
     {
         out.push(Channel::Telegram {
+            label: "Telegram".into(),
             token,
             chat,
             text: template(app, "notify_telegram_text", DEFAULT_TEXT),
@@ -299,9 +410,67 @@ fn channels(app: &App) -> Vec<Channel> {
     }
     if let Some(url) = setting(app, "notify_webhook_url") {
         let headers = app.db.get("notify_webhook_headers").unwrap_or_default();
-        out.push(Channel::Webhook { url, headers, body: template(app, "notify_webhook_body", DEFAULT_BODY) });
+        out.push(Channel::Webhook {
+            label: "Webhook".into(),
+            url,
+            headers,
+            body: template(app, "notify_webhook_body", DEFAULT_BODY),
+        });
     }
     out
+}
+
+fn has_any_channel(app: &App) -> bool {
+    if !legacy_channels(app).is_empty() {
+        return true;
+    }
+    app.db
+        .notify_channels()
+        .is_ok_and(|rows| rows.iter().any(|r| r.enabled && channel_from_row(app, r).is_some()))
+}
+
+fn channels_for(app: &App, note: &Note) -> Vec<Channel> {
+    let mut out = legacy_channels(app);
+    if let Ok(rows) = app.db.notify_channels() {
+        for row in rows {
+            if channel_matches(&row, note) {
+                if let Some(ch) = channel_from_row(app, &row) {
+                    out.push(ch);
+                }
+            }
+        }
+    }
+    out
+}
+
+pub(crate) fn feishu_sign(timestamp: i64, secret: &str) -> String {
+    let string_to_sign = format!("{timestamp}\n{secret}");
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, string_to_sign.as_bytes());
+    BASE64_STD.encode(ring::hmac::sign(&key, b"").as_ref())
+}
+
+pub(crate) fn dingtalk_signed_url(base_url: &str, timestamp_ms: i64, secret: &str) -> String {
+    let string_to_sign = format!("{timestamp_ms}\n{secret}");
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes());
+    let sig_b64 = BASE64_STD.encode(ring::hmac::sign(&key, string_to_sign.as_bytes()).as_ref());
+    let encoded: String = sig_b64
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect();
+    let sep = if base_url.contains('?') { '&' } else { '?' };
+    format!("{base_url}{sep}timestamp={timestamp_ms}&sign={encoded}")
+}
+
+fn alert_colors(event: &str) -> (&'static str, u32) {
+    match event {
+        "offline" | "container" | "smart" => ("red", 0xEF4444),
+        "online" | "cpu_ok" | "mem_ok" | "disk_ok" | "loss_ok" | "test" => ("green", 0x10B981),
+        "traffic" | "expiry" | "cpu" | "mem" | "disk" | "loss" | "cert" => ("orange", 0xF59E0B),
+        _ => ("blue", 0x3B82F6),
+    }
 }
 
 /// Why a delivery failed, and whether another attempt could change that. A
@@ -336,13 +505,96 @@ fn client() -> &'static reqwest::Client {
 
 async fn post(app: &App, channel: &Channel, note: &Note) -> Result<(), Failure> {
     let site = site_name(app);
+    let zone = app.db.hub_zone();
+    let time_str = clock(note.time, zone);
+    let full_title = format!("[{site}] {}", note.title);
+    let (feishu_tpl, discord_color) = alert_colors(note.event);
+
     let request = match channel {
         // Plain text: under a parse mode Telegram rejects a message whose node
         // name happens to contain markup.
-        Channel::Telegram { token, chat, text } => client()
+        Channel::Telegram { token, chat, text, .. } => client()
             .post(format!("https://api.telegram.org/bot{token}/sendMessage"))
-            .json(&json!({"chat_id": chat, "text": render(text, note, &site, app.db.hub_zone(), false)})),
-        Channel::Webhook { url, headers, body } => {
+            .json(&json!({"chat_id": chat, "text": render(text, note, &site, zone, false)})),
+        Channel::Bark { url, secret, .. } => {
+            let mut payload = json!({
+                "title": full_title,
+                "body": note.message,
+                "group": "Lee-Probe",
+                "sound": "minuet",
+            });
+            if !secret.is_empty() {
+                payload["device_key"] = json!(secret);
+            }
+            client().post(url).json(&payload)
+        }
+        Channel::Feishu { url, secret, .. } => {
+            let mut payload = json!({
+                "msg_type": "interactive",
+                "card": {
+                    "header": {
+                        "title": { "tag": "plain_text", "content": full_title },
+                        "template": feishu_tpl,
+                    },
+                    "elements": [
+                        {
+                            "tag": "div",
+                            "text": {
+                                "tag": "lark_md",
+                                "content": format!("{}\n\n🕒 {}", note.message, time_str),
+                            }
+                        }
+                    ]
+                }
+            });
+            if !secret.is_empty() {
+                let ts = Utc::now().timestamp();
+                payload["timestamp"] = json!(ts.to_string());
+                payload["sign"] = json!(feishu_sign(ts, secret));
+            }
+            client().post(url).json(&payload)
+        }
+        Channel::Dingtalk { url, secret, .. } => {
+            let target_url = if secret.is_empty() {
+                url.clone()
+            } else {
+                dingtalk_signed_url(url, Utc::now().timestamp_millis(), secret)
+            };
+            let md_body = format!(
+                "### {}\n\n{}\n\n> {}",
+                full_title,
+                note.message.replace('\n', "\n\n"),
+                time_str
+            );
+            client().post(target_url).json(&json!({
+                "msgtype": "markdown",
+                "markdown": {
+                    "title": full_title,
+                    "text": md_body,
+                }
+            }))
+        }
+        Channel::Wecom { url, .. } => {
+            let content = format!(
+                "**{}**\n{}\n> <font color=\"comment\">{}</font>",
+                full_title, note.message, time_str
+            );
+            client().post(url).json(&json!({
+                "msgtype": "markdown",
+                "markdown": { "content": content }
+            }))
+        }
+        Channel::Discord { url, .. } => client().post(url).json(&json!({
+            "embeds": [
+                {
+                    "title": full_title,
+                    "description": note.message,
+                    "color": discord_color,
+                    "footer": { "text": format!("Lee-Probe · {}", time_str) }
+                }
+            ]
+        })),
+        Channel::Webhook { url, headers, body, .. } => {
             // `insert` into one map: `RequestBuilder::header` and `HeaderMap::extend`
             // both append, which would send a configured Content-Type alongside the
             // default instead of in its place.
@@ -356,7 +608,7 @@ async fn post(app: &App, channel: &Channel, note: &Note) -> Result<(), Failure> 
             for (name, value) in headers {
                 map.insert(name, value);
             }
-            client().post(url).headers(map).body(render(body, note, &site, app.db.hub_zone(), true))
+            client().post(url).headers(map).body(render(body, note, &site, zone, true))
         }
     };
     // The URL is stripped from the error: Telegram's carries the bot token and a
@@ -368,18 +620,39 @@ async fn post(app: &App, channel: &Channel, note: &Note) -> Result<(), Failure> 
         reason: format!("{:#}", anyhow::Error::from(e.without_url())),
     })?;
     let status = response.status();
+    let head = response.chunk().await.ok().flatten().unwrap_or_default();
     if status.is_success() {
+        // Feishu (`code != 0`) and DingTalk / WeCom (`errcode != 0`) return HTTP 200
+        // even when signature verification or token lookup fails.
+        if matches!(channel, Channel::Feishu { .. } | Channel::Dingtalk { .. } | Channel::Wecom { .. }) {
+            if let Ok(resp_json) = serde_json::from_slice::<Value>(&head) {
+                let err_code = resp_json
+                    .get("code")
+                    .and_then(Value::as_i64)
+                    .or_else(|| resp_json.get("errcode").and_then(Value::as_i64))
+                    .unwrap_or(0);
+                if err_code != 0 {
+                    let detail = resp_json
+                        .get("msg")
+                        .or_else(|| resp_json.get("errmsg"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown error");
+                    return Err(Failure {
+                        retry: false,
+                        shown: format!("机器人接口返回错误码 {err_code}，请检查 Webhook 地址或加签密钥"),
+                        reason: format!("errcode {err_code}: {detail}"),
+                    });
+                }
+            }
+        }
         return Ok(());
     }
-    // The first chunk carries the reason (Telegram's `description`, Discord's
-    // `message`) without reading an error page of arbitrary length.
-    let head = response.chunk().await.ok().flatten().unwrap_or_default();
     let code = status.as_u16();
-    let why = match (channel, code) {
+    let why = match (channel.is_telegram(), code) {
         (_, 300..=399) => "地址发生了跳转，请填写跳转后的地址",
-        (Channel::Telegram { .. }, 401 | 404) => "Bot Token 不对",
-        (Channel::Telegram { .. }, 400) => "Chat ID 不对，或者 bot 还没有加入这个会话",
-        (Channel::Telegram { .. }, 403) => "bot 被这个会话移除或屏蔽了",
+        (true, 401 | 404) => "Bot Token 不对",
+        (true, 400) => "Chat ID 不对，或者 bot 还没有加入这个会话",
+        (true, 403) => "bot 被这个会话移除或屏蔽了",
         (_, 401 | 403) => "对方拒绝了鉴权，检查 URL 或请求头里的凭据",
         (_, 404) => "地址不存在，检查 URL",
         (_, 429) => "发送太频繁，被对方限流",
@@ -412,7 +685,7 @@ pub fn send(app: &App, mut note: Note) {
 /// records it as sent, so it is not raised again.
 pub async fn deliver(app: Shared, mut inbox: mpsc::Receiver<Note>) {
     while let Some(note) = inbox.recv().await {
-        for channel in channels(&app) {
+        for channel in channels_for(&app, &note) {
             for attempt in 1..=ATTEMPTS {
                 match post(&app, &channel, &note).await {
                     Ok(()) => break,
@@ -433,10 +706,6 @@ pub async fn deliver(app: Shared, mut inbox: mpsc::Receiver<Note>) {
 /// `POST /api/notify/test`: one alert through every configured channel, past the
 /// queue and its retries, so each channel's own error reaches the panel.
 pub async fn test(_: Admin, State(app): State<Shared>) -> Response {
-    let channels = channels(&app);
-    if channels.is_empty() {
-        return answer(StatusCode::BAD_REQUEST, "还没有配置通知渠道");
-    }
     let note = Note {
         event: "test",
         title: "✅ 测试通知".into(),
@@ -444,6 +713,10 @@ pub async fn test(_: Admin, State(app): State<Shared>) -> Response {
         time: Utc::now().timestamp(),
         ..Default::default()
     };
+    let channels = channels_for(&app, &note);
+    if channels.is_empty() {
+        return answer(StatusCode::BAD_REQUEST, "还没有配置通知渠道");
+    }
     let mut failed = Vec::new();
     for channel in &channels {
         if let Err(f) = post(&app, channel, &note).await {
@@ -458,11 +731,196 @@ pub async fn test(_: Admin, State(app): State<Shared>) -> Response {
     }
 }
 
+// ---- Named Notification Channels CRUD (`/api/notify-channels`) ----
+
+const CHANNEL_KINDS: [&str; 7] =
+    ["telegram", "bark", "feishu", "dingtalk", "wecom", "discord", "webhook"];
+
+#[derive(Deserialize)]
+pub struct ChannelWriteBody {
+    pub name: String,
+    pub kind: String,
+    pub target: String,
+    #[serde(default)]
+    pub secret: String,
+    #[serde(default)]
+    pub clear_secret: bool,
+    #[serde(default)]
+    pub groups: String,
+    #[serde(default)]
+    pub events: String,
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+}
+
+fn default_enabled() -> bool {
+    true
+}
+
+fn validate_channel(body: &ChannelWriteBody, has_existing_secret: bool) -> Result<NotifyChannelInput, &'static str> {
+    let name = crate::db::reported_text(body.name.trim(), 64);
+    if name.is_empty() {
+        return Err("通知通道名称不能为空");
+    }
+    let kind = body.kind.trim().to_ascii_lowercase();
+    if !CHANNEL_KINDS.contains(&kind.as_str()) {
+        return Err("不支持的通知通道类型");
+    }
+    let target = body.target.trim().to_owned();
+    if target.is_empty() {
+        return Err("通知目标地址或 Chat ID 不能为空");
+    }
+    let secret = body.secret.trim().to_owned();
+    if kind == "telegram" {
+        if setting_error("notify_telegram_chat", &target).is_some() {
+            return Err("Telegram Chat ID 要填数字 ID 或 @用户名");
+        }
+        let will_have_secret = !secret.is_empty() || (has_existing_secret && !body.clear_secret);
+        if !will_have_secret {
+            return Err("Telegram 通道必须填写 Bot Token");
+        }
+        if !secret.is_empty() && setting_error("notify_telegram_token", &secret).is_some() {
+            return Err("Telegram Bot Token 的格式应为 123456:ABC-DEF");
+        }
+    } else {
+        let valid_url =
+            reqwest::Url::parse(&target).is_ok_and(|u| matches!(u.scheme(), "http" | "https"));
+        if !valid_url {
+            return Err("通知目标 URL 必须以 http:// 或 https:// 开头");
+        }
+        if kind == "webhook" && !secret.is_empty() && parse_headers(&secret).is_err() {
+            return Err("Webhook 请求头每行要写成「名称: 值」");
+        }
+    }
+    let groups = crate::db::reported_text(body.groups.trim(), 512);
+    let events = crate::db::reported_text(body.events.trim(), 256);
+    Ok(NotifyChannelInput {
+        name,
+        kind,
+        target,
+        secret: body.secret.clone(),
+        clear_secret: body.clear_secret,
+        groups,
+        events,
+        enabled: body.enabled,
+    })
+}
+
+fn channel_view(row: &NotifyChannelRow) -> Value {
+    json!({
+        "id": row.id,
+        "name": row.name,
+        "kind": row.kind,
+        "target": row.target,
+        "secret_set": !row.secret.is_empty(),
+        "groups": row.groups,
+        "events": row.events,
+        "enabled": row.enabled,
+        "created_at": row.created_at,
+    })
+}
+
+pub async fn list_channels(_: Admin, State(app): State<Shared>) -> Response {
+    match app.db.notify_channels() {
+        Ok(rows) => {
+            let views: Vec<Value> = rows.iter().map(channel_view).collect();
+            Json(json!({ "channels": views })).into_response()
+        }
+        Err(e) => fail(e),
+    }
+}
+
+pub async fn create_channel(
+    _: Admin,
+    State(app): State<Shared>,
+    Json(body): Json<ChannelWriteBody>,
+) -> Response {
+    let input = match validate_channel(&body, false) {
+        Ok(v) => v,
+        Err(msg) => return answer(StatusCode::BAD_REQUEST, msg),
+    };
+    match app.db.create_notify_channel(&input) {
+        Ok(id) => Json(json!({ "id": id })).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+pub async fn update_channel(
+    _: Admin,
+    State(app): State<Shared>,
+    Path(id): Path<i64>,
+    Json(body): Json<ChannelWriteBody>,
+) -> Response {
+    let existing = match app.db.notify_channel(id) {
+        Ok(Some(r)) => r,
+        Ok(None) => return answer(StatusCode::NOT_FOUND, "通知通道不存在"),
+        Err(e) => return fail(e),
+    };
+    let input = match validate_channel(&body, !existing.secret.is_empty()) {
+        Ok(v) => v,
+        Err(msg) => return answer(StatusCode::BAD_REQUEST, msg),
+    };
+    match app.db.update_notify_channel(id, &input) {
+        Ok(true) => Json(json!({ "ok": true, "id": id })).into_response(),
+        Ok(false) => answer(StatusCode::NOT_FOUND, "通知通道不存在"),
+        Err(e) => fail(e),
+    }
+}
+
+pub async fn delete_channel(
+    _: Admin,
+    State(app): State<Shared>,
+    Path(id): Path<i64>,
+) -> Response {
+    match app.db.delete_notify_channel(id) {
+        Ok(true) => Json(json!({ "ok": true })).into_response(),
+        Ok(false) => answer(StatusCode::NOT_FOUND, "通知通道不存在"),
+        Err(e) => fail(e),
+    }
+}
+
+pub async fn test_channel(
+    _: Admin,
+    State(app): State<Shared>,
+    Path(id): Path<i64>,
+) -> Response {
+    let row = match app.db.notify_channel(id) {
+        Ok(Some(r)) => r,
+        Ok(None) => return answer(StatusCode::NOT_FOUND, "通知通道不存在"),
+        Err(e) => return fail(e),
+    };
+    let Some(channel) = channel_from_row(&app, &row) else {
+        return answer(StatusCode::BAD_REQUEST, "该通知通道配置不完整");
+    };
+    let note = Note {
+        event: "test",
+        title: "✅ 测试通知".into(),
+        message: format!("通道「{}」连接正常", row.name),
+        time: Utc::now().timestamp(),
+        ..Default::default()
+    };
+    match post(&app, &channel, &note).await {
+        Ok(()) => Json(json!({ "ok": true, "sent": [channel.name()] })).into_response(),
+        Err(f) => {
+            warn!("{} test alert not delivered: {}", channel.name(), f.reason);
+            answer(StatusCode::BAD_GATEWAY, format!("{}：{}", channel.name(), f.shown))
+        }
+    }
+}
+
 /// Whether sign-ins are announced: unless switched off, so a hub that never
 /// saved the switch announces them. One rule for the panel's readback and for
 /// sending.
 fn login_alerts(app: &App) -> bool {
     app.db.get("notify_login").as_deref() != Some("off")
+}
+
+fn container_alerts(app: &App) -> bool {
+    app.db.get("notify_container").as_deref() == Some("on")
+}
+
+fn smart_alerts(app: &App) -> bool {
+    app.db.get("notify_smart").as_deref() != Some("off")
 }
 
 pub fn signed_in(app: &App, how: &str, ip: IpAddr) {
@@ -495,52 +953,68 @@ pub fn expiry_digest(app: &App, now: DateTime<impl TimeZone>) -> Result<Option<N
     if days == 0
         || local.hour() < 9
         || app.db.get("notify_expiry_sent") == Some(today.to_string())
-        || channels(app).is_empty()
+        || !has_any_channel(app)
     {
         return Ok(None);
     }
-    let mut soon: Vec<(NaiveDate, i64, String)> = app
+    let mut soon: Vec<(NaiveDate, i64, String, String)> = app
         .db
         .nodes()?
         .into_iter()
         .filter_map(|n| {
             let date = n.expires_at.as_deref()?.parse::<NaiveDate>().ok()?;
             let left = (date - Zone::billing(&n.billing_timezone, &hub).date(now)).num_days();
-            (0..=days).contains(&left).then_some((date, left, n.name))
+            (0..=days).contains(&left).then_some((date, left, n.name, n.group))
         })
         .collect();
     soon.sort();
     app.db.set("notify_expiry_sent", &today.to_string())?;
     let items = soon
         .iter()
-        .map(|(date, left, name)| {
+        .map(|(date, left, name, group)| {
             let left = match *left {
                 0 => "今天到期".into(),
                 d => format!("还剩 {d} 天"),
             };
-            (name.as_str(), format!("{date} {left}"))
+            (name.as_str(), group.as_str(), format!("{date} {left}"))
         })
         .collect();
-    Ok(batch("expiry", "⏳", "即将到期", items))
+    Ok(batch_grouped("expiry", "⏳", "即将到期", items))
 }
 
 /// One alert for any number of nodes: a list in the message, the names in
 /// `node`. `None` when there is nothing to say.
 fn batch(event: &'static str, mark: &str, what: &str, items: Vec<(&str, String)>) -> Option<Note> {
+    let grouped = items.into_iter().map(|(name, detail)| (name, "", detail)).collect();
+    batch_grouped(event, mark, what, grouped)
+}
+
+fn batch_grouped(
+    event: &'static str,
+    mark: &str,
+    what: &str,
+    items: Vec<(&str, &str, String)>,
+) -> Option<Note> {
     let (title, message) = match items.as_slice() {
         [] => return None,
-        [(name, detail)] => (format!("{mark} {name} {what}"), detail.clone()),
+        [(name, _, detail)] => (format!("{mark} {name} {what}"), detail.clone()),
         _ => {
             let mut lines: Vec<String> =
-                items.iter().take(LISTED).map(|(name, detail)| format!("{name} · {detail}")).collect();
+                items.iter().take(LISTED).map(|(name, _, detail)| format!("{name} · {detail}")).collect();
             if items.len() > LISTED {
                 lines.push(format!("……另外 {} 台", items.len() - LISTED));
             }
             (format!("{mark} {} 台节点{what}", items.len()), lines.join("\n"))
         }
     };
-    let node = items.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(", ");
-    Some(Note { event, node, title, message, ..Default::default() })
+    let node = items.iter().map(|(name, _, _)| *name).collect::<Vec<_>>().join(", ");
+    let mut groups = Vec::new();
+    for (_, g, _) in &items {
+        if !g.is_empty() && !groups.iter().any(|existing: &String| existing == g) {
+            groups.push((*g).to_owned());
+        }
+    }
+    Some(Note { event, node, groups, title, message, ..Default::default() })
 }
 
 /// Per node, the billing period and the traffic step last announced in it, as
@@ -612,6 +1086,10 @@ pub struct Watch {
     thresholds: HashMap<(i64, MetricKind), ThresholdState>,
     /// Last date (in hub zone) and expired-state announced per `ping_task.id` for SSL certs.
     cert_alerted: HashMap<i64, (NaiveDate, bool)>,
+    /// Per `node_id`, container names currently in an alerted abnormal state.
+    container_alerted: HashMap<i64, HashSet<String>>,
+    /// Per `node_id`, S.M.A.R.T. device names currently in an alerted critical/worn state.
+    smart_alerted: HashMap<i64, HashSet<String>>,
     /// The traffic section of a sweep, which fails apart from the rest of it.
     steps: Recurring,
 }
@@ -623,6 +1101,8 @@ impl Default for Watch {
             returned: HashMap::new(),
             thresholds: HashMap::new(),
             cert_alerted: HashMap::new(),
+            container_alerted: HashMap::new(),
+            smart_alerted: HashMap::new(),
             steps: Recurring::new("recording the traffic steps announced"),
         }
     }
@@ -709,8 +1189,10 @@ fn sweep(app: &App, watch: &mut Watch, now: i64, steady: i64) -> Result<Vec<Note
     watch.absent.retain(|id, _| ids.contains(id));
     watch.returned.retain(|id, _| ids.contains(id));
     watch.thresholds.retain(|(id, _), _| ids.contains(id));
+    watch.container_alerted.retain(|id, _| ids.contains(id));
+    watch.smart_alerted.retain(|id, _| ids.contains(id));
     let grace = number(app, "notify_grace") * 60;
-    let armed = !channels(app).is_empty();
+    let armed = has_any_channel(app);
     // Taken after the reads above, which a vacuum can hold for minutes: a list
     // taken before them would announce as back a node that dropped meanwhile.
     let live_reports: HashMap<i64, Option<crate::agent_ws::Report>> = app
@@ -723,14 +1205,26 @@ fn sweep(app: &App, watch: &mut Watch, now: i64, steady: i64) -> Result<Vec<Note
     let online: HashSet<i64> = live_reports.keys().copied().collect();
     let (mut down, mut up) = (Vec::new(), Vec::new());
     for node in &nodes {
+        let muted = node.mute_until > now;
         if online.contains(&node.id) {
             if watch.absent.remove(&node.id).is_some_and(|since| steady - since >= grace) {
                 watch.returned.insert(node.id, steady);
             }
             if node.down_since > 0 {
                 app.db.set_down_since(node.id, 0)?;
-                up.push((node.name.as_str(), format!("离线 {}", span(now - node.down_since))));
+                if !muted {
+                    up.push((
+                        node.name.as_str(),
+                        node.group.as_str(),
+                        format!("离线 {}", span(now - node.down_since)),
+                    ));
+                }
             }
+            continue;
+        }
+        // Planned maintenance window: suppress offline tracking and alerts.
+        if muted {
+            watch.absent.remove(&node.id);
             continue;
         }
         // A node that has never reported cannot be announced, and tracking its
@@ -746,13 +1240,20 @@ fn sweep(app: &App, watch: &mut Watch, now: i64, steady: i64) -> Result<Vec<Note
             // a time yet to come and make the outage read as none.
             let last = node.last_seen.min(now);
             app.db.set_down_since(node.id, last)?;
-            down.push((node.name.as_str(), format!("最后上报 {}", clock(last, app.db.hub_zone()))));
+            down.push((
+                node.name.as_str(),
+                node.group.as_str(),
+                format!("最后上报 {}", clock(last, app.db.hub_zone())),
+            ));
         }
     }
-    let mut notes: Vec<Note> = [batch("offline", "🔴", "离线", down), batch("online", "🟢", "恢复在线", up)]
-        .into_iter()
-        .flatten()
-        .collect();
+    let mut notes: Vec<Note> = [
+        batch_grouped("offline", "🔴", "离线", down),
+        batch_grouped("online", "🟢", "恢复在线", up),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
 
     let percent = number(app, "notify_traffic");
     let mut metered = Vec::new();
@@ -775,7 +1276,7 @@ fn sweep(app: &App, watch: &mut Watch, now: i64, steady: i64) -> Result<Vec<Note
     let primed = alerted.is_some();
     let mut alerted = alerted.unwrap_or_default();
     alerted.retain(|id, _| ids.contains(id));
-    for node in nodes.iter().filter(|n| n.traffic_limit > 0) {
+    for node in nodes.iter().filter(|n| n.traffic_limit > 0 && n.mute_until <= now) {
         let Some(t) = traffic.get(&node.id) else { continue };
         let used = t.month_used(&node.traffic_mode);
         // i128: 100 × a limit near i64::MAX would overflow.
@@ -807,7 +1308,7 @@ fn sweep(app: &App, watch: &mut Watch, now: i64, steady: i64) -> Result<Vec<Note
             gb(node.traffic_limit, node.traffic_base),
             t.month_start
         );
-        metered.push((node.name.as_str(), detail));
+        metered.push((node.name.as_str(), node.group.as_str(), detail));
     }
     // Announced only once recorded: unrecorded, the next sweep would announce
     // the same step again, every 30 seconds while writes fail.
@@ -819,9 +1320,37 @@ fn sweep(app: &App, watch: &mut Watch, now: i64, steady: i64) -> Result<Vec<Note
         }
     }
     watch.steps.succeeded();
-    notes.extend(batch("traffic", "⚠️", "流量提醒", metered));
+    notes.extend(batch_grouped("traffic", "⚠️", "流量提醒", metered));
     sweep_thresholds(app, watch, &nodes, &live_reports, armed, now, &mut notes);
     Ok(notes)
+}
+
+fn is_container_crashed(c: &crate::agent_ws::ContainerInfo) -> bool {
+    let state = c.state.trim().to_ascii_lowercase();
+    let status_lc = c.status.to_ascii_lowercase();
+    if state == "dead" || status_lc.contains("unhealthy") {
+        return true;
+    }
+    if state == "exited" {
+        return !c.status.starts_with("Exited (0)") && !c.status.contains("(0)");
+    }
+    false
+}
+
+fn smart_issue(s: &crate::agent_ws::SmartInfo) -> Option<String> {
+    let h = s.health.trim().to_ascii_lowercase();
+    let label = if s.model.is_empty() {
+        s.device.clone()
+    } else {
+        format!("{} ({})", s.device, s.model)
+    };
+    if matches!(h.as_str(), "crit" | "bad" | "failed") {
+        return Some(format!("硬盘 {label} 健康状态危急（{}）", s.health));
+    }
+    if let Some(wear) = s.wear_pct.filter(|&w| w >= 90) {
+        return Some(format!("硬盘 {label} 寿命已磨损 {wear}%"));
+    }
+    None
 }
 
 fn sweep_thresholds(
@@ -838,6 +1367,8 @@ fn sweep_thresholds(
     let disk_th = number(app, "notify_disk");
     let loss_th = number(app, "notify_loss");
     let cert_th = number(app, "notify_cert");
+    let check_containers = container_alerts(app);
+    let check_smart = smart_alerts(app);
 
     watch.thresholds.retain(|(_, kind), _| match kind {
         MetricKind::Cpu => cpu_th > 0,
@@ -848,6 +1379,12 @@ fn sweep_thresholds(
     if cert_th <= 0 {
         watch.cert_alerted.clear();
     }
+    if !check_containers {
+        watch.container_alerted.clear();
+    }
+    if !check_smart {
+        watch.smart_alerted.clear();
+    }
     if !armed {
         return;
     }
@@ -857,7 +1394,9 @@ fn sweep_thresholds(
             for kind in [MetricKind::Cpu, MetricKind::Mem, MetricKind::Disk, MetricKind::Loss] {
                 watch.thresholds.remove(&(node.id, kind));
             }
-        } else if !live_reports.contains_key(&node.id) {
+            watch.container_alerted.remove(&node.id);
+            watch.smart_alerted.remove(&node.id);
+        } else if !live_reports.contains_key(&node.id) || node.mute_until > now {
             for kind in [MetricKind::Cpu, MetricKind::Mem, MetricKind::Disk, MetricKind::Loss] {
                 if let Some(state) = watch.thresholds.get_mut(&(node.id, kind)) {
                     state.consecutive = 0;
@@ -870,18 +1409,21 @@ fn sweep_thresholds(
     let (mut mem_hi, mut mem_ok) = (Vec::new(), Vec::new());
     let (mut disk_hi, mut disk_ok) = (Vec::new(), Vec::new());
     let (mut loss_hi, mut loss_ok) = (Vec::new(), Vec::new());
+    let mut container_bad = Vec::new();
+    let mut smart_bad = Vec::new();
 
-    for node in nodes.iter().filter(|n| n.notify) {
+    for node in nodes.iter().filter(|n| n.notify && n.mute_until <= now) {
         let Some(Some(rep)) = live_reports.get(&node.id) else { continue };
+        let grp = node.group.as_str();
 
         if cpu_th > 0 {
             if let Some(pct) = rep.figure("cpu").and_then(serde_json::Number::as_f64) {
                 let state = watch.thresholds.entry((node.id, MetricKind::Cpu)).or_default();
                 match state.step(pct, cpu_th) {
                     Some(true) => {
-                        cpu_hi.push((node.name.as_str(), format!("当前 {pct:.1}%（阈值 {cpu_th}%）")));
+                        cpu_hi.push((node.name.as_str(), grp, format!("当前 {pct:.1}%（阈值 {cpu_th}%）")));
                     }
-                    Some(false) => cpu_ok.push((node.name.as_str(), format!("当前 {pct:.1}%"))),
+                    Some(false) => cpu_ok.push((node.name.as_str(), grp, format!("当前 {pct:.1}%"))),
                     None => {}
                 }
             }
@@ -898,9 +1440,9 @@ fn sweep_thresholds(
                 let state = watch.thresholds.entry((node.id, MetricKind::Mem)).or_default();
                 match state.step(pct, mem_th) {
                     Some(true) => {
-                        mem_hi.push((node.name.as_str(), format!("当前 {pct:.1}%（阈值 {mem_th}%）")));
+                        mem_hi.push((node.name.as_str(), grp, format!("当前 {pct:.1}%（阈值 {mem_th}%）")));
                     }
-                    Some(false) => mem_ok.push((node.name.as_str(), format!("当前 {pct:.1}%"))),
+                    Some(false) => mem_ok.push((node.name.as_str(), grp, format!("当前 {pct:.1}%"))),
                     None => {}
                 }
             }
@@ -919,7 +1461,9 @@ fn sweep_thresholds(
             for d in rep.disks().into_iter().flatten() {
                 if d.total > 0 {
                     let p = d.used as f64 * 100.0 / d.total as f64;
-                    if best.is_none_or(|(cur, mount)| p > cur || (mount.is_none() && p >= disk_th as f64 && (p - cur).abs() < 1e-6)) {
+                    if best.is_none_or(|(cur, mount)| {
+                        p > cur || (mount.is_none() && p >= disk_th as f64 && (p - cur).abs() < 1e-6)
+                    }) {
                         best = Some((p, Some(d.mount.as_str())));
                     }
                 }
@@ -932,30 +1476,77 @@ fn sweep_thresholds(
                             Some(m) => format!("分区 {m} 已用 {pct:.1}%（阈值 {disk_th}%）"),
                             None => format!("当前 {pct:.1}%（阈值 {disk_th}%）"),
                         };
-                        disk_hi.push((node.name.as_str(), detail));
+                        disk_hi.push((node.name.as_str(), grp, detail));
                     }
-                    Some(false) => disk_ok.push((node.name.as_str(), format!("当前 {pct:.1}%"))),
+                    Some(false) => disk_ok.push((node.name.as_str(), grp, format!("当前 {pct:.1}%"))),
                     None => {}
                 }
+            }
+        }
+
+        if check_containers {
+            if let Some(containers) = rep.containers() {
+                let mut current_bad = HashSet::new();
+                let alerted = watch.container_alerted.entry(node.id).or_default();
+                for c in containers {
+                    if !c.name.is_empty() && is_container_crashed(c) {
+                        current_bad.insert(c.name.clone());
+                        if alerted.insert(c.name.clone()) {
+                            let detail = if c.status.is_empty() {
+                                format!("容器 {} 异常（{}）", c.name, c.state)
+                            } else {
+                                format!("容器 {} 异常（{} · {}）", c.name, c.state, c.status)
+                            };
+                            container_bad.push((node.name.as_str(), grp, detail));
+                        }
+                    }
+                }
+                alerted.retain(|name| current_bad.contains(name));
+            }
+        }
+
+        if check_smart {
+            if let Some(disks) = rep.smart() {
+                let mut current_bad = HashSet::new();
+                let alerted = watch.smart_alerted.entry(node.id).or_default();
+                for s in disks {
+                    if !s.device.is_empty() {
+                        if let Some(detail) = smart_issue(s) {
+                            current_bad.insert(s.device.clone());
+                            if alerted.insert(s.device.clone()) {
+                                smart_bad.push((node.name.as_str(), grp, detail));
+                            }
+                        }
+                    }
+                }
+                alerted.retain(|dev| current_bad.contains(dev));
             }
         }
     }
 
     if loss_th > 0 {
-        let candidates: Vec<i64> =
-            nodes.iter().filter(|n| n.notify && live_reports.contains_key(&n.id)).map(|n| n.id).collect();
+        let candidates: Vec<i64> = nodes
+            .iter()
+            .filter(|n| n.notify && n.mute_until <= now && live_reports.contains_key(&n.id))
+            .map(|n| n.id)
+            .collect();
         if let Ok(losses) = app.db.recent_ping_loss(&candidates, now) {
-            for node in nodes.iter().filter(|n| n.notify && live_reports.contains_key(&n.id)) {
+            for node in
+                nodes.iter().filter(|n| n.notify && n.mute_until <= now && live_reports.contains_key(&n.id))
+            {
                 if let Some((probe_name, pct)) = losses.get(&node.id) {
                     let state = watch.thresholds.entry((node.id, MetricKind::Loss)).or_default();
                     match state.step(*pct, loss_th) {
                         Some(true) => loss_hi.push((
                             node.name.as_str(),
+                            node.group.as_str(),
                             format!("{probe_name} 丢包 {pct:.1}%（阈值 {loss_th}%）"),
                         )),
-                        Some(false) => {
-                            loss_ok.push((node.name.as_str(), format!("{probe_name} 丢包 {pct:.1}%")));
-                        }
+                        Some(false) => loss_ok.push((
+                            node.name.as_str(),
+                            node.group.as_str(),
+                            format!("{probe_name} 丢包 {pct:.1}%"),
+                        )),
                         None => {}
                     }
                 }
@@ -963,14 +1554,16 @@ fn sweep_thresholds(
         }
     }
 
-    notes.extend(batch("cpu", "🔥", "CPU 持续过高", cpu_hi));
-    notes.extend(batch("cpu_ok", "🟢", "CPU 已恢复", cpu_ok));
-    notes.extend(batch("mem", "⚠️", "内存占用过高", mem_hi));
-    notes.extend(batch("mem_ok", "🟢", "内存已恢复", mem_ok));
-    notes.extend(batch("disk", "💾", "磁盘空间告警", disk_hi));
-    notes.extend(batch("disk_ok", "🟢", "磁盘空间已恢复", disk_ok));
-    notes.extend(batch("loss", "📉", "探测丢包告警", loss_hi));
-    notes.extend(batch("loss_ok", "🟢", "探测丢包已恢复", loss_ok));
+    notes.extend(batch_grouped("cpu", "🔥", "CPU 持续过高", cpu_hi));
+    notes.extend(batch_grouped("cpu_ok", "🟢", "CPU 已恢复", cpu_ok));
+    notes.extend(batch_grouped("mem", "⚠️", "内存占用过高", mem_hi));
+    notes.extend(batch_grouped("mem_ok", "🟢", "内存已恢复", mem_ok));
+    notes.extend(batch_grouped("disk", "💾", "磁盘空间告警", disk_hi));
+    notes.extend(batch_grouped("disk_ok", "🟢", "磁盘空间已恢复", disk_ok));
+    notes.extend(batch_grouped("loss", "📉", "探测丢包告警", loss_hi));
+    notes.extend(batch_grouped("loss_ok", "🟢", "探测丢包已恢复", loss_ok));
+    notes.extend(batch_grouped("container", "🐳", "容器异常退出", container_bad));
+    notes.extend(batch_grouped("smart", "🚨", "硬盘 S.M.A.R.T. 预警", smart_bad));
 
     if cert_th > 0 {
         if let Ok(tasks) = app.db.ping_tasks() {
@@ -1578,7 +2171,7 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        app.db.update_ping_task_meta(id, task, Some(200), Some(7)).unwrap();
+        app.db.update_ping_task_meta(id, task, Some(200), Some(7), None).unwrap();
         app.db
             .insert_pings(id, &[(task, now - 60, -1), (task, now - 30, 20), (task, now - 10, -1)])
             .unwrap();
@@ -1632,5 +2225,101 @@ mod tests {
         let next_day = now + 86_400;
         let n5 = sweep(&app, &mut watch, next_day, 300).unwrap();
         assert_eq!(n5.iter().map(|n| n.event).collect::<Vec<_>>(), ["cert"]);
+    }
+
+    #[test]
+    fn v17_channel_routing_hmac_signing_maintenance_mute_and_hardware_alerts_work() {
+        let app = app();
+        // Named channel only (no legacy setting channel!) still arms sweeps.
+        let ch_apac = app
+            .db
+            .create_notify_channel(&NotifyChannelInput {
+                name: "亚太硬件群".into(),
+                kind: "feishu".into(),
+                target: "https://open.feishu.cn/open-apis/bot/v2/hook/apac".into(),
+                secret: "feishu-sec".into(),
+                clear_secret: false,
+                groups: "亚太主力".into(),
+                events: "offline,hardware".into(),
+                enabled: true,
+            })
+            .unwrap();
+        let ch_eu = app
+            .db
+            .create_notify_channel(&NotifyChannelInput {
+                name: "欧洲负载群".into(),
+                kind: "dingtalk".into(),
+                target: "https://oapi.dingtalk.com/robot/send?access_token=xyz".into(),
+                secret: "SEC-ding".into(),
+                clear_secret: false,
+                groups: "欧洲备份".into(),
+                events: "load".into(),
+                enabled: true,
+            })
+            .unwrap();
+        assert!(has_any_channel(&app));
+
+        // Verify Feishu & DingTalk HMAC-SHA256 signatures are deterministic and non-empty
+        let fs_sig = feishu_sign(1_700_000_000, "feishu-sec");
+        assert!(!fs_sig.is_empty());
+        assert_eq!(fs_sig, feishu_sign(1_700_000_000, "feishu-sec"));
+        let dt_url = dingtalk_signed_url(
+            "https://oapi.dingtalk.com/robot/send?access_token=xyz",
+            1_700_000_000_000,
+            "SEC-ding",
+        );
+        assert!(dt_url.contains("&timestamp=1700000000000&sign="));
+
+        // Maintenance mute suppresses offline & hardware alerts while active
+        let now = 1_800_000_000;
+        let muted_id = node(&app, "hk-muted", true, now - 600);
+        app.db
+            .update_node(
+                muted_id,
+                &NodePatch { group: Some("亚太主力".into()), mute_until: Some(now + 3600), ..Default::default() },
+            )
+            .unwrap();
+        let mut watch = Watch::default();
+        assert!(sweep(&app, &mut watch, now, 0).unwrap().is_empty());
+        assert!(
+            sweep(&app, &mut watch, now + 300, 300).unwrap().is_empty(),
+            "muted node does not fire offline alert"
+        );
+
+        // Active node in 亚太主力 triggers container & SMART hardware alerts, deduplicated
+        app.db.set("notify_container", "on").unwrap();
+        app.db.set("notify_smart", "on").unwrap();
+        let live_id = node(&app, "sg-prod", true, now);
+        app.db
+            .update_node(live_id, &NodePatch { group: Some("亚太主力".into()), ..Default::default() })
+            .unwrap();
+        connect(&app, live_id);
+        let rep: crate::agent_ws::Report = serde_json::from_value(json!({
+            "cpu": 10.0,
+            "containers": [
+                {"name": "web", "image": "nginx", "state": "running", "status": "Up 2d", "cpu": 1.0, "mem": 100},
+                {"name": "worker", "image": "app", "state": "exited", "status": "Exited (137) 1m ago", "cpu": 0.0, "mem": 0}
+            ],
+            "smart": [
+                {"device": "nvme0n1", "model": "990 PRO", "health": "crit", "temp": 55.0, "wear_pct": 95}
+            ]
+        }))
+        .unwrap();
+        app.agents.write().unwrap().get_mut(&live_id).unwrap().metrics = Some(rep);
+
+        let notes = sweep(&app, &mut watch, now + 330, 330).unwrap();
+        assert_eq!(notes.iter().map(|n| n.event).collect::<Vec<_>>(), ["container", "smart"]);
+        assert!(notes[0].message.contains("worker"));
+        assert!(notes[1].message.contains("nvme0n1"));
+
+        // Group & event routing check: 亚太硬件群 matches, 欧洲负载群 does NOT match
+        let apac_row = app.db.notify_channel(ch_apac).unwrap().unwrap();
+        let eu_row = app.db.notify_channel(ch_eu).unwrap().unwrap();
+        assert!(channel_matches(&apac_row, &notes[0]));
+        assert!(channel_matches(&apac_row, &notes[1]));
+        assert!(!channel_matches(&eu_row, &notes[0]));
+
+        // Next sweep with same broken container/disk does NOT repeat the alerts
+        assert!(sweep(&app, &mut watch, now + 360, 360).unwrap().is_empty());
     }
 }

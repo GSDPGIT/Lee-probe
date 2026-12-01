@@ -3,6 +3,7 @@ import { api, type LatencyMatrixResponse, type MatrixCell, type Node } from "@/l
 import { CountryFlag } from "@/components/Badges"
 import { IconLock, IconRefresh } from "@/components/Icons"
 import { cn } from "@/lib/cn"
+import { isInMaintenance } from "@/lib/format"
 
 const MATRIX_WINDOWS = [
   { hours: 1, label: "1 小时" },
@@ -32,6 +33,12 @@ function statusBadgeTone(code: number): string {
   if (code >= 200 && code < 300) return "bg-online/14 text-online ring-online/25"
   if (code >= 300 && code < 400) return "bg-brand/14 text-brand ring-brand/25"
   return "bg-danger/14 text-danger ring-danger/25"
+}
+
+function kindBadgeTone(kind: string): string {
+  if (kind === "icmp") return "bg-[oklch(0.68_0.16_165/0.14)] text-online ring-1 ring-inset ring-online/25"
+  if (kind === "http") return "bg-brand/12 text-brand ring-1 ring-inset ring-brand/25"
+  return "bg-muted text-muted-foreground"
 }
 
 export function LatencyMatrix({
@@ -95,6 +102,7 @@ export function LatencyMatrix({
             <span className="inline-flex items-center gap-1">
               <span className="size-2 rounded-xs bg-danger" /> &ge;220ms / 丢包
             </span>
+            <span className="text-muted-foreground/75">· ±ms 为往返抖动 (Jitter)</span>
           </div>
         </div>
 
@@ -137,7 +145,7 @@ export function LatencyMatrix({
         <div className="surface h-64 animate-pulse bg-muted/40" />
       ) : !data || data.tasks.length === 0 ? (
         <div className="surface py-14 text-center text-sm text-muted-foreground">
-          暂未配置探测任务，可在管理后台「探测任务」中添加三网 TCP 或 HTTPS 服务监控。
+          暂未配置探测任务，可在管理后台「探测任务」中添加三网 TCP / ICMP 或 HTTPS 服务监控。
         </div>
       ) : (
         <div className="surface overflow-x-auto">
@@ -148,16 +156,21 @@ export function LatencyMatrix({
                   监控节点 ({nodes.length})
                 </th>
                 {data.tasks.map((task) => (
-                  <th key={task.id} className="min-w-34 px-2.5 py-2.5 text-center align-top">
+                  <th key={task.id} className="min-w-36 px-2.5 py-2.5 text-center align-top">
                     <div className="flex flex-col items-center gap-1">
                       <div className="flex items-center gap-1.5 font-semibold text-foreground">
                         <span>{task.name}</span>
-                        <span className="rounded bg-muted px-1 py-px text-[9px] font-medium uppercase text-muted-foreground">
+                        <span
+                          className={cn(
+                            "rounded px-1.5 py-px text-[9px] font-semibold uppercase",
+                            kindBadgeTone(task.kind),
+                          )}
+                        >
                           {task.kind}
                         </span>
                       </div>
-                      {/* HTTP Status Code & SSL Cert Expiry Warning Badges */}
-                      {(task.last_status !== null || task.cert_days !== null) && (
+                      {/* HTTP Status Code, SSL Cert Expiry & Task Jitter Badges */}
+                      {(task.last_status !== null || task.cert_days !== null || task.last_jitter != null) && (
                         <div className="tnum flex flex-wrap items-center justify-center gap-1 text-[10px]">
                           {task.last_status !== null && (
                             <span
@@ -185,6 +198,9 @@ export function LatencyMatrix({
                               {task.cert_days < 0 ? `过期${-task.cert_days}天` : `${task.cert_days}天`}
                             </span>
                           )}
+                          {task.last_jitter != null && task.last_status === null && (
+                            <span className="text-muted-foreground">均值抖动 ±{Math.round(task.last_jitter)}ms</span>
+                          )}
                         </div>
                       )}
                     </div>
@@ -195,6 +211,7 @@ export function LatencyMatrix({
             <tbody className="divide-y divide-border/60">
               {nodes.map((node) => {
                 const cells = cellMap.get(node.id) ?? {}
+                const inMaint = isInMaintenance(node)
                 return (
                   <tr key={node.id} className="transition-colors hover:bg-accent/40">
                     <td
@@ -206,7 +223,7 @@ export function LatencyMatrix({
                         <span
                           className={cn(
                             "size-2 shrink-0 rounded-full",
-                            node.online ? "bg-online" : "bg-danger",
+                            inMaint ? "bg-maint" : node.online ? "bg-online" : "bg-danger",
                           )}
                         />
                         <CountryFlag code={node.country} />
@@ -226,17 +243,20 @@ export function LatencyMatrix({
                               onClick={() => onOpen(node.id)}
                               title={
                                 hasValid
-                                  ? `${node.name} → ${task.name}\n最新: ${c.latest} ms · 均值: ${c.avg ?? "—"} ms · 丢包: ${c.loss.toFixed(1)}%`
+                                  ? `${node.name} → ${task.name} (${task.kind.toUpperCase()})\n最新: ${c.latest} ms · 均值: ${c.avg ?? "—"} ms${c.jitter != null ? ` · 抖动: ±${c.jitter} ms` : ""} · 丢包: ${c.loss.toFixed(1)}%`
                                   : `${node.name} → ${task.name}\n探测超时或节点离线 (丢包 ${c.loss.toFixed(0)}%)`
                               }
                               className={cn(
-                                "tnum mx-auto flex cursor-pointer items-center justify-center gap-1.5 rounded-md px-2 py-1.5 font-medium ring-1 ring-inset transition-transform hover:scale-[1.02]",
+                                "tnum mx-auto flex cursor-pointer items-center justify-center gap-1 rounded-md px-2 py-1.5 font-medium ring-1 ring-inset transition-transform hover:scale-[1.02]",
                                 cellTone(c),
                               )}
                             >
                               <span>{hasValid ? `${Math.round(c.latest!)} ms` : "超时"}</span>
+                              {hasValid && c.jitter != null && c.jitter >= 0 && (
+                                <span className="text-[10px] opacity-75">±{Math.round(c.jitter)}</span>
+                              )}
                               {c.loss > 0 && hasValid && (
-                                <span className="text-[10px] opacity-85">· {c.loss.toFixed(1)}%</span>
+                                <span className="text-[10px] font-semibold opacity-90">· {c.loss.toFixed(1)}%</span>
                               )}
                             </div>
                           ) : (
