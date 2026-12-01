@@ -70,8 +70,8 @@ jobs:
           cargo test -p monitor-agent --no-fail-fast
 
   agent-macos:
-    runs-on: macos-14
-    timeout-minutes: 30
+    runs-on: macos-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
