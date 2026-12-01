@@ -2947,6 +2947,9 @@ impl Db {
         // Before acquiring the connection, which for `:memory:` is the writer
         // that `retention_days` acquires as well.
         let retention = self.retention_days();
+        if let Ok(conn) = self.conn.try_lock() {
+            self.settle(&conn);
+        }
         // A read-only connection of its own: the counts scan every row of both
         // tiers of history, which on a cold cache means reading most of the
         // file -- 13 s for 52 MB at 4 MB/s. Through the writer, agent reports

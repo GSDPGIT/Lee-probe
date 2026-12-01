@@ -587,15 +587,8 @@ mod tests {
     use tokio::net::TcpListener;
     use tokio_rustls::TlsAcceptor;
 
-    // Self-signed P-256 test key & certificates generated with OpenSSL:
+    // Self-signed P-256 test certificates generated with OpenSSL for ASN.1 parser tests:
     // notBefore = 2020-01-01 00:00:00Z, SAN = DNS:localhost, IP:127.0.0.1.
-    const TEST_KEY_PEM: &[u8] = b"\
------BEGIN PRIVATE KEY-----
-MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgSNcBiEq31FoMN3HA
-XuRI6aUdZyy2W2mxhzWsRRV3fIShRANCAAQSsTF3OT1VGOjXvCR7x14J3pBrnuKK
-8f0TV1ZUCeuOgO4Acn7RrKd1WvSIF051Wbp6xFBiN8rxMKekNWGh5NKL
------END PRIVATE KEY-----
-";
 
     // notAfter = Nov 28 13:08:24 2036 GMT (Unix 2111490504, UTCTime 0x17)
     const TEST_CERT_UTC_PEM: &[u8] = b"\
@@ -712,8 +705,21 @@ sfZaGAD+N7syXUIuw1/8yaZK1CdZjzzF+Krx4w==
         });
 
         let mut root_store = rustls::RootCertStore::empty();
-        let cert = CertificateDer::from_pem_slice(TEST_CERT_UTC_PEM).unwrap();
-        root_store.add(cert.clone()).unwrap();
+        let ca_cert = CertificateDer::from_pem_slice(
+            b"-----BEGIN CERTIFICATE-----\n\
+MIIBhzCCAS2gAwIBAgIUWiFVBT4cWbTSfuG9rtgfqIPKHSYwCgYIKoZIzj0EAwIw\n\
+ETEPMA0GA1UEAwwGVGVzdENBMB4XDTI2MTIwMTE0NDQ1MVoXDTQ2MTEyNjE0NDQ1\n\
+MVowETEPMA0GA1UEAwwGVGVzdENBMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE\n\
+g+I8yzfddeYsb0d+wGUU9UFF6pD4kzzM/df91SSSOPYSQXeOrK2U8vpCijMoa6c2\n\
+o353s6xJf8z5N5XRs/75MKNjMGEwHQYDVR0OBBYEFIGZFS+9CUqKi6zYWvaJqZiJ\n\
+HFYqMB8GA1UdIwQYMBaAFIGZFS+9CUqKi6zYWvaJqZiJHFYqMA8GA1UdEwEB/wQF\n\
+MAMBAf8wDgYDVR0PAQH/BAQDAgEGMAoGCCqGSM49BAMCA0gAMEUCIFCCeMFDGqpx\n\
+IanTT9v9izDA8ghw/++XCW+xXEzwEG6YAiEA+bJD4wiQgXdUE04ebjHd9wivtY43\n\
+fmnA/nslrOwEVUw=\n\
+-----END CERTIFICATE-----\n",
+        )
+        .unwrap();
+        root_store.add(ca_cert).unwrap();
         let client_cfg = Arc::new(
             rustls::ClientConfig::builder().with_root_certificates(root_store).with_no_client_auth(),
         );
@@ -754,11 +760,33 @@ sfZaGAD+N7syXUIuw1/8yaZK1CdZjzzF+Krx4w==
         assert_eq!(res_500.status_code, Some(500));
 
         // 2. HTTPS server with TLS handshake + leaf certificate `cert_days` extraction.
-        let key = PrivateKeyDer::from_pem_slice(TEST_KEY_PEM).unwrap();
+        let srv_cert = CertificateDer::from_pem_slice(
+            b"-----BEGIN CERTIFICATE-----\n\
+MIIBujCCAWCgAwIBAgIUFneQ1KuZ6FGyh8Wo5NH7layBSwUwCgYIKoZIzj0EAwIw\n\
+ETEPMA0GA1UEAwwGVGVzdENBMB4XDTI2MTIwMTE0NDQ1MVoXDTM2MTEyODE0NDQ1\n\
+MVowFDESMBAGA1UEAwwJbG9jYWxob3N0MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcD\n\
+QgAEj/A+bLdYCxFSt7H6V7xumuNZEtVmMnWgEx8+wg8mD0kq70dBJnUhGk5OqdCe\n\
+6RZUwaVF3SSNfbVu8DWKYyyXd6OBkjCBjzAMBgNVHRMBAf8EAjAAMA4GA1UdDwEB\n\
+/wQEAwIHgDATBgNVHSUEDDAKBggrBgEFBQcDATAaBgNVHREEEzARgglsb2NhbGhv\n\
+c3SHBH8AAAEwHQYDVR0OBBYEFApJMWIKu17ikI83J8uuiw1J2eYJMB8GA1UdIwQY\n\
+MBaAFIGZFS+9CUqKi6zYWvaJqZiJHFYqMAoGCCqGSM49BAMCA0gAMEUCICY9dQDI\n\
+I9RBTwYi4LR5m/GHUPn1Bh11Sena8sAv+Z0IAiEA2Tcnw1v+yz7P+Sof6j+3E+VY\n\
+HNXCIH3noDzEfjEeWQE=\n\
+-----END CERTIFICATE-----\n",
+        )
+        .unwrap();
+        let key = PrivateKeyDer::from_pem_slice(
+            b"-----BEGIN PRIVATE KEY-----\n\
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgScy8bIoUO7V/A2u6\n\
+EmBz1n8qvcjqeH+GM9712AMRvOShRANCAASP8D5st1gLEVK3sfpXvG6a41kS1WYy\n\
+daATHz7CDyYPSSrvR0EmdSEaTk6p0J7pFlTBpUXdJI19tW7wNYpjLJd3\n\
+-----END PRIVATE KEY-----\n",
+        )
+        .unwrap();
         let server_cfg = Arc::new(
             rustls::ServerConfig::builder()
                 .with_no_client_auth()
-                .with_single_cert(vec![cert], key)
+                .with_single_cert(vec![srv_cert], key)
                 .unwrap(),
         );
         let acceptor = TlsAcceptor::from(server_cfg);
