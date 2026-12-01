@@ -31,6 +31,8 @@ IFACE_SET=""
 INTERVAL=""
 INSECURE=""
 ALLOW_PRIVATE_PING=""
+ADMIN_PUBKEY=""
+ADMIN_PUBKEY_SET=""
 UNINSTALL=""
 UPGRADE=""
 BINARY=""
@@ -69,13 +71,23 @@ check_iface() {
 	esac
 }
 
+check_pubkey() {
+	[ -n "$1" ] || return 0
+	case "$1" in
+	*"$NL"* | *"$CR"* | *[!A-Za-z0-9+/=_-]*)
+		echo "--admin-pubkey must be a 64-char hex or Base64URL Ed25519 public key" >&2
+		exit 2
+		;;
+	esac
+}
+
 xml_escape() {
 	printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g' -e "s/'/\&apos;/g"
 }
 
 while [ $# -gt 0 ]; do
 	case "$1" in
-	--server | --token | --register | --name | --iface | --interval | --binary)
+	--server | --token | --register | --name | --iface | --interval | --binary | --admin-pubkey)
 		[ $# -ge 2 ] || { echo "$1 needs a value" >&2; exit 2; } ;;
 	esac
 	case "$1" in
@@ -86,6 +98,7 @@ while [ $# -gt 0 ]; do
 	--iface) IFACE="$2"; IFACE_SET=1; shift 2 ;;
 	--interval) INTERVAL="$2"; shift 2 ;;
 	--binary) BINARY="$2"; shift 2 ;;
+	--admin-pubkey) ADMIN_PUBKEY="$2"; ADMIN_PUBKEY_SET=1; shift 2 ;;
 	--insecure) INSECURE=1; shift ;;
 	--allow-private-ping) ALLOW_PRIVATE_PING=1; shift ;;
 	--uninstall) UNINSTALL=1; shift ;;
@@ -190,6 +203,14 @@ if [ -z "$ALLOW_PRIVATE_PING" ]; then
 		ALLOW_PRIVATE_PING=1
 		echo "keeping --allow-private-ping from the previous install"
 	fi
+fi
+
+if [ -z "$ADMIN_PUBKEY_SET" ]; then
+	ADMIN_PUBKEY=$(sed -n 's/^MONITOR_ADMIN_PUBKEY=//p' "$ENV_FILE" 2>/dev/null | tail -n 1)
+	check_pubkey "$ADMIN_PUBKEY"
+	[ -z "$ADMIN_PUBKEY" ] || echo "keeping --admin-pubkey from the previous install"
+else
+	check_pubkey "$ADMIN_PUBKEY"
 fi
 
 if [ -n "$INSECURE" ]; then SCHEME=http; else SCHEME=https; fi
@@ -430,34 +451,16 @@ MONITOR_TOKEN=$TOKEN
 MONITOR_INTERVAL=$INTERVAL
 ENV
 	[ -z "$IFACE" ] || printf 'MONITOR_IFACE=%s\n' "$IFACE" >>"$STAGE/agent.env"
+	[ -z "$INSECURE" ] || printf 'MONITOR_INSECURE=1\n' >>"$STAGE/agent.env"
 	[ -z "$ALLOW_PRIVATE_PING" ] || printf 'MONITOR_ALLOW_PRIVATE_PING=1\n' >>"$STAGE/agent.env"
+	[ -z "$ADMIN_PUBKEY" ] || printf 'MONITOR_ADMIN_PUBKEY=%s\n' "$ADMIN_PUBKEY" >>"$STAGE/agent.env"
 )
 
 if [ "$INIT" = launchd ]; then
 	mkdir -p /Library/LaunchDaemons
 	SERVICE_FILE="$PLIST_FILE"
 	SERVICE_NEW=$(mktemp "$PLIST_FILE.install-XXXXXX")
-	XML_SERVER=$(xml_escape "$SERVER")
-	XML_TOKEN=$(xml_escape "$TOKEN")
-	XML_IFACE=$(xml_escape "$IFACE")
-	INSECURE_XML=""
-	[ -z "$INSECURE" ] || INSECURE_XML="		<string>--insecure</string>
-"
-	PRIV_ARG_XML=""
-	PRIV_ENV_XML=""
-	if [ -n "$ALLOW_PRIVATE_PING" ]; then
-		PRIV_ARG_XML="		<string>--allow-private-ping</string>
-"
-		PRIV_ENV_XML="		<key>MONITOR_ALLOW_PRIVATE_PING</key>
-		<string>1</string>
-"
-	fi
-	IFACE_ENV_XML=""
-	if [ -n "$IFACE" ]; then
-		IFACE_ENV_XML="		<key>MONITOR_IFACE</key>
-		<string>$XML_IFACE</string>
-"
-	fi
+	XML_ENV_FILE=$(xml_escape "$ENV_FILE")
 	cat >"$SERVICE_NEW" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -468,16 +471,9 @@ if [ "$INIT" = launchd ]; then
 	<key>ProgramArguments</key>
 	<array>
 		<string>$BIN</string>
-		<string>--interval</string>
-		<string>$INTERVAL</string>
-${INSECURE_XML}${PRIV_ARG_XML}	</array>
-	<key>EnvironmentVariables</key>
-	<dict>
-		<key>MONITOR_SERVER</key>
-		<string>$XML_SERVER</string>
-		<key>MONITOR_TOKEN</key>
-		<string>$XML_TOKEN</string>
-${IFACE_ENV_XML}${PRIV_ENV_XML}	</dict>
+		<string>--env-file</string>
+		<string>$XML_ENV_FILE</string>
+	</array>
 	<key>RunAtLoad</key>
 	<true/>
 	<key>KeepAlive</key>
@@ -522,7 +518,7 @@ monitor_agent_prestart() {
 	if [ -f "$ENV_FILE" ]; then
 		while IFS='=' read -r k v || [ -n "\$k" ]; do
 			case "\$k" in
-			MONITOR_SERVER | MONITOR_TOKEN | MONITOR_IFACE | MONITOR_ALLOW_PRIVATE_PING)
+			MONITOR_SERVER | MONITOR_TOKEN | MONITOR_IFACE | MONITOR_ALLOW_PRIVATE_PING | MONITOR_ADMIN_PUBKEY)
 				v=\$(sed -n "s/^\$k=//p" "$ENV_FILE" | tail -n 1)
 				export "\$k=\$v"
 				;;
@@ -569,7 +565,7 @@ start_pre() {
 	if [ -f "$ENV_FILE" ]; then
 		while IFS='=' read -r k v || [ -n "\$k" ]; do
 			case "\$k" in
-			MONITOR_SERVER | MONITOR_TOKEN | MONITOR_IFACE | MONITOR_ALLOW_PRIVATE_PING)
+			MONITOR_SERVER | MONITOR_TOKEN | MONITOR_IFACE | MONITOR_ALLOW_PRIVATE_PING | MONITOR_ADMIN_PUBKEY)
 				v=\$(sed -n "s/^\$k=//p" "$ENV_FILE" | tail -n 1)
 				export "\$k=\$v"
 				;;
@@ -598,7 +594,7 @@ start_service() {
 	if [ -f "$ENV_FILE" ]; then
 		while IFS='=' read -r k v || [ -n "\$k" ]; do
 			case "\$k" in
-			MONITOR_SERVER | MONITOR_TOKEN | MONITOR_IFACE | MONITOR_ALLOW_PRIVATE_PING)
+			MONITOR_SERVER | MONITOR_TOKEN | MONITOR_IFACE | MONITOR_ALLOW_PRIVATE_PING | MONITOR_ADMIN_PUBKEY)
 				v=\$(sed -n "s/^\$k=//p" "$ENV_FILE" | tail -n 1)
 				procd_append_param env "\$k=\$v"
 				;;

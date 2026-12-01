@@ -266,6 +266,11 @@ impl Collector {
         let (cpu, cpu_iowait, cpu_steal) = self.cpu_metrics();
         let temp = read_temp_sensors(&self.temp_tier1, &self.temp_tier2);
         let (containers_running, containers_total, containers, gpus, smart) = self.ext.sample(now);
+        let oom_kills = if read_into("/proc/vmstat", &mut self.buf) {
+            parse_vmstat_oom_kill(&self.buf)
+        } else {
+            None
+        };
 
         Metrics {
             boot_id,
@@ -298,6 +303,10 @@ impl Collector {
             containers,
             gpus,
             smart,
+            oom_kills,
+            routes: Vec::new(),
+            services: Vec::new(),
+            unlocks: Vec::new(),
         }
     }
 
@@ -1056,6 +1065,17 @@ fn btrfs_device_map(sys_btrfs: &Path) -> HashMap<String, String> {
 
 fn scan_disks(mounts_text: &str, sys_btrfs: &Path) -> (u64, u64, Vec<DiskMount>) {
     scan_disks_with(mounts_text, sys_btrfs, statvfs_fs)
+}
+
+pub(super) fn parse_vmstat_oom_kill(vmstat_text: &str) -> Option<u64> {
+    for line in vmstat_text.lines() {
+        if let Some(rest) = line.strip_prefix("oom_kill ") {
+            if let Ok(val) = rest.trim().parse::<u64>() {
+                return Some(val);
+            }
+        }
+    }
+    None
 }
 
 fn scan_disks_with(

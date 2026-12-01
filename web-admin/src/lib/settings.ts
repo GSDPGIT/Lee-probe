@@ -17,8 +17,13 @@ export type NotifySettingKey =
   | "notify_cert"
   | "notify_container"
   | "notify_smart"
+  | "notify_service"
+  | "notify_oom"
 
-export type ThresholdKey = Exclude<NotifySettingKey, "notify_login" | "notify_container" | "notify_smart">
+export type ThresholdKey = Exclude<
+  NotifySettingKey,
+  "notify_login" | "notify_container" | "notify_smart" | "notify_service" | "notify_oom"
+>
 
 export type ThresholdRule<K extends ThresholdKey = ThresholdKey> = {
   key: K

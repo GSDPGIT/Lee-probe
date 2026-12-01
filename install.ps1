@@ -18,6 +18,7 @@ param(
     [string]$Iface = "",
     [int]$Interval = 0,
     [string]$Binary = "",
+    [string]$AdminPubkey = "",
     [switch]$Insecure,
     [switch]$AllowPrivatePing,
     [switch]$Upgrade,
@@ -32,7 +33,8 @@ $Root = Join-Path $env:ProgramData "Monitor"
 $BinPath = Join-Path $Root "monitor-agent.exe"
 $OldBinPath = Join-Path $Root "monitor-agent.exe.old"
 $EnvFile = Join-Path $Root "agent.env"
-$TaskName = "LeeProbeAgent"
+$ServiceName = "LeeProbeAgent"
+$LegacyTaskName = "LeeProbeAgent"
 
 function Test-Administrator {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -60,7 +62,14 @@ function Assert-ValidServer([string]$Value) {
 function Assert-ValidIface([string]$Value) {
     if ([string]::IsNullOrEmpty($Value)) { return }
     if ($Value -notmatch '^[A-Za-z0-9._, ()#-]+$' -or ",$Value," -match ',-,' -or ",$Value," -match ',--') {
-        Fail "--Iface takes full adapter names separated by commas, each optionally led by -"
+        Fail "-Iface takes full adapter names separated by commas, each optionally led by -"
+    }
+}
+
+function Assert-ValidPubkey([string]$Value) {
+    if ([string]::IsNullOrEmpty($Value)) { return }
+    if ($Value -notmatch '^[A-Za-z0-9+/=_-]{32,128}$') {
+        Fail "-AdminPubkey must be a 64-char hex or Base64URL 32-byte Ed25519 public key"
     }
 }
 
@@ -89,14 +98,18 @@ try {
 }
 
 if ($Uninstall) {
-    if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
-        Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-        Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
+    if (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue) {
+        Stop-Service -Name $ServiceName -Force -ErrorAction SilentlyContinue
+        & sc.exe delete $ServiceName | Out-Null
+    }
+    if (Get-ScheduledTask -TaskName $LegacyTaskName -ErrorAction SilentlyContinue) {
+        Stop-ScheduledTask -TaskName $LegacyTaskName -ErrorAction SilentlyContinue
+        Unregister-ScheduledTask -TaskName $LegacyTaskName -Confirm:$false -ErrorAction SilentlyContinue
     }
     Get-Process -Name "monitor-agent" -ErrorAction SilentlyContinue |
         Where-Object { $_.Path -eq $BinPath } |
         Stop-Process -Force -ErrorAction SilentlyContinue
-    Start-Sleep -Milliseconds 400
+    Start-Sleep -Milliseconds 500
     foreach ($f in @($BinPath, $OldBinPath, $EnvFile)) {
         if (Test-Path -LiteralPath $f) {
             Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
@@ -160,6 +173,15 @@ if (-not $AllowPrivatePing -and $prevEnv["MONITOR_ALLOW_PRIVATE_PING"] -eq "1") 
     $AllowPrivatePing = [switch]::Present
     Write-Host "keeping -AllowPrivatePing from previous install"
 }
+if (-not $Insecure -and $prevEnv["MONITOR_INSECURE"] -eq "1") {
+    $Insecure = [switch]::Present
+    Write-Host "keeping -Insecure from previous install"
+}
+if (-not $PSBoundParameters.ContainsKey("AdminPubkey") -and $prevEnv.ContainsKey("MONITOR_ADMIN_PUBKEY")) {
+    $AdminPubkey = $prevEnv["MONITOR_ADMIN_PUBKEY"]
+    if ($AdminPubkey) { Write-Host "keeping -AdminPubkey from previous install" }
+}
+Assert-ValidPubkey $AdminPubkey
 
 Assert-ValidServer $Server
 if ($Server -notmatch '^[A-Za-z][A-Za-z0-9+.-]*://') {
@@ -248,14 +270,18 @@ try {
         Assert-ValidToken $Token
     }
 
-    # Stop existing task & agent process cleanly before atomic swap.
-    if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
-        Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    # Stop existing Windows Service, legacy Scheduled Task, & agent process cleanly before atomic swap.
+    if (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue) {
+        Stop-Service -Name $ServiceName -Force -ErrorAction SilentlyContinue
+    }
+    if (Get-ScheduledTask -TaskName $LegacyTaskName -ErrorAction SilentlyContinue) {
+        Stop-ScheduledTask -TaskName $LegacyTaskName -ErrorAction SilentlyContinue
+        Unregister-ScheduledTask -TaskName $LegacyTaskName -Confirm:$false -ErrorAction SilentlyContinue
     }
     Get-Process -Name "monitor-agent" -ErrorAction SilentlyContinue |
         Where-Object { $_.Path -eq $BinPath } |
         Stop-Process -Force -ErrorAction SilentlyContinue
-    Start-Sleep -Milliseconds 400
+    Start-Sleep -Milliseconds 500
 
     if (Test-Path -LiteralPath $BinPath) {
         Copy-Item -LiteralPath $BinPath -Destination $OldBinPath -Force
@@ -269,64 +295,38 @@ try {
         "MONITOR_INTERVAL=$Interval"
     )
     if ($Iface) { $envLines += "MONITOR_IFACE=$Iface" }
+    if ($Insecure) { $envLines += "MONITOR_INSECURE=1" }
     if ($AllowPrivatePing) { $envLines += "MONITOR_ALLOW_PRIVATE_PING=1" }
+    if ($AdminPubkey) { $envLines += "MONITOR_ADMIN_PUBKEY=$AdminPubkey" }
     [System.IO.File]::WriteAllLines($EnvFile, $envLines, (New-Object System.Text.UTF8Encoding($false)))
     & icacls.exe $EnvFile /inheritance:r /grant:r "*S-1-5-18:(F)" "*S-1-5-32-544:(F)" | Out-Null
 
-    # Build direct native executable arguments (zero resident PowerShell wrapper overhead).
-    $argParts = @(
-        "--server", "`"$Server`"",
-        "--token", "`"$Token`"",
-        "--interval", "$Interval"
-    )
-    if ($Iface) {
-        $argParts += @("--iface", "`"$Iface`"")
+    # Register native Windows SCM Service (`--service --env-file`, zero `--token` in process CLI!).
+    $svcBinCmd = "`"$BinPath`" --service --env-file `"$EnvFile`""
+    if (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue) {
+        & sc.exe config $ServiceName binPath= $svcBinCmd start= auto DisplayName= "Lee-probe Monitor Agent" | Out-Null
+    } else {
+        & sc.exe create $ServiceName binPath= $svcBinCmd start= auto DisplayName= "Lee-probe Monitor Agent" | Out-Null
     }
-    if ($Insecure) {
-        $argParts += "--insecure"
-    }
-    if ($AllowPrivatePing) {
-        $argParts += "--allow-private-ping"
-    }
-    $taskArgs = $argParts -join " "
+    & sc.exe description $ServiceName "Lee-probe lightweight cross-platform monitoring agent" | Out-Null
+    & sc.exe failure $ServiceName reset= 86400 actions= restart/5000/restart/5000/restart/5000 | Out-Null
 
-    $action = New-ScheduledTaskAction -Execute $BinPath -Argument $taskArgs -WorkingDirectory $Root
-    $trigger = New-ScheduledTaskTrigger -AtStartup
-    $principal = New-ScheduledTaskPrincipal -UserId "NT AUTHORITY\SYSTEM" -LogonType ServiceAccount -RunLevel Highest
-    $settings = New-ScheduledTaskSettingsSet `
-        -AllowStartIfOnBatteries `
-        -DontStopIfGoingOnBatteries `
-        -StartWhenAvailable `
-        -ExecutionTimeLimit ([TimeSpan]::Zero) `
-        -RestartCount 999 `
-        -RestartInterval (New-TimeSpan -Minutes 1)
-
-    Register-ScheduledTask `
-        -TaskName $TaskName `
-        -Action $action `
-        -Trigger $trigger `
-        -Principal $principal `
-        -Settings $settings `
-        -Description "Lee-probe monitoring agent" `
-        -Force | Out-Null
-
-    Start-ScheduledTask -TaskName $TaskName
+    Start-Service -Name $ServiceName
     Start-Sleep -Seconds 3
 
-    $runningProc = Get-Process -Name "monitor-agent" -ErrorAction SilentlyContinue |
-        Where-Object { $_.Path -eq $BinPath }
-    if (-not $runningProc) {
+    $svc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+    if (-not $svc -or $svc.Status -ne "Running") {
         if (Test-Path -LiteralPath $OldBinPath) {
             Move-Item -LiteralPath $OldBinPath -Destination $BinPath -Force
-            Start-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+            Start-Service -Name $ServiceName -ErrorAction SilentlyContinue
         }
-        Fail "monitor-agent did not stay running; inspect Task Scheduler ($TaskName)"
+        Fail "monitor-agent service '$ServiceName' did not stay running; inspect Windows Event Viewer"
     }
 
     if (Test-Path -LiteralPath $OldBinPath) {
         Remove-Item -LiteralPath $OldBinPath -Force -ErrorAction SilentlyContinue
     }
-    Write-Host "monitor-agent installed and running as Scheduled Task '$TaskName'"
+    Write-Host "monitor-agent installed and running as native Windows Service '$ServiceName'"
 } finally {
     if (Test-Path -LiteralPath $StageExe) {
         Remove-Item -LiteralPath $StageExe -Force -ErrorAction SilentlyContinue

@@ -258,6 +258,43 @@ export const IconGpu = (p: IconProps) => (
   </Svg>
 )
 
+export const IconRoute = (p: IconProps) => (
+  <Svg {...p}>
+    <circle cx="6" cy="18" r="2.5" />
+    <circle cx="18" cy="6" r="2.5" />
+    <path d="M8.5 18h4a3.5 3.5 0 0 0 0-7h-1a3.5 3.5 0 0 1 0-7h4" />
+  </Svg>
+)
+
+export const IconSparkles = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="m12 3 1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3Z" />
+    <path d="m18.5 15 1 2.2 2.2 1-2.2 1-1 2.2-1-2.2-2.2-1 2.2-1 1-2.2Z" />
+  </Svg>
+)
+
+export const IconShield = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M12 2.5 4.5 5.8v5.5c0 5 3.2 8.7 7.5 10.2 4.3-1.5 7.5-5.2 7.5-10.2V5.8L12 2.5Z" />
+    <path d="m9 12 2.2 2.2L15.5 10" />
+  </Svg>
+)
+
+export const IconRss = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M4 11a9 9 0 0 1 9 9" />
+    <path d="M4 4a16 16 0 0 1 16 16" />
+    <circle cx="5.5" cy="18.5" r="1.5" fill="currentColor" />
+  </Svg>
+)
+
+export const IconAlert = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M10.3 3.9 2.6 17.2A2 2 0 0 0 4.3 20h15.4a2 2 0 0 0 1.7-2.8L13.7 3.9a2 2 0 0 0-3.4 0Z" />
+    <path d="M12 9v4M12 16.5h.01" />
+  </Svg>
+)
+
 type DistroDef = { key: string; hex: string; path: string }
 
 /** Hand-tuned crisp vector brand marks for common VPS operating systems (< 2.2 KB total). */

@@ -106,6 +106,31 @@ pub struct SmartInfo {
     pub power_hours: Option<u64>,
 }
 
+#[derive(Serialize, Clone, PartialEq, Eq, Debug)]
+pub struct RouteInfo {
+    pub carrier: String,
+    pub detail: String,
+    pub line: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rtt_ms: Option<u32>,
+}
+
+#[derive(Serialize, Clone, PartialEq, Eq, Debug)]
+pub struct ServiceStatus {
+    pub detail: String,
+    pub kind: String,
+    pub name: String,
+    pub ok: bool,
+    pub target: String,
+}
+
+#[derive(Serialize, Clone, PartialEq, Eq, Debug)]
+pub struct UnlockInfo {
+    pub region: String,
+    pub service: String,
+    pub status: String,
+}
+
 #[derive(Serialize, Clone, Debug)]
 pub struct Metrics {
     pub boot_id: String,
@@ -152,6 +177,14 @@ pub struct Metrics {
     pub gpus: Vec<GpuInfo>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub smart: Vec<SmartInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oom_kills: Option<u64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub routes: Vec<RouteInfo>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub services: Vec<ServiceStatus>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unlocks: Vec<UnlockInfo>,
 }
 
 fn hundredths<S: serde::Serializer>(value: &f32, s: S) -> Result<S::Ok, S::Error> {
@@ -340,7 +373,7 @@ impl NetRateTracker {
     }
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows, test))]
 pub(super) mod hw_parsers;
 
 #[cfg(target_os = "linux")]
@@ -353,8 +386,12 @@ pub use linux::{hidden_mounts, shadowed_mounts, unreadable_mounts, Collector};
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
+mod windows_ext;
+#[cfg(windows)]
 pub use windows::Collector;
 
+#[cfg(target_os = "macos")]
+mod macos_ext;
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
 mod unix;
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
@@ -398,6 +435,10 @@ mod tests {
             containers: Vec::new(),
             gpus: Vec::new(),
             smart: Vec::new(),
+            oom_kills: None,
+            routes: Vec::new(),
+            services: Vec::new(),
+            unlocks: Vec::new(),
         };
         let text = serde_json::to_value(&m).unwrap().to_string();
         assert!(text.contains(r#""cpu":2.0,"#), "{text}");

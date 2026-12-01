@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from "react"
-import { ChevronRight, Pencil, Plus, Route, Send, Trash2 } from "lucide-react"
+import { CalendarClock, ChevronRight, FileText, Pencil, Plus, RefreshCw, RotateCcw, Route, Send, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 
-import { ConfirmDialog, Field, OptionRow, TEXTAREA } from "@/components/common"
+import { ConfirmDialog, Field, OptionRow, Segments, TEXTAREA } from "@/components/common"
 import { NodePicker } from "@/components/pickers"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -11,7 +11,9 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import {
+  type AlertLogItem,
   api,
   batchNodes,
   groupsOf,
@@ -118,6 +120,9 @@ const EVENT_CATEGORIES: { key: string; label: string }[] = [
   { key: "load", label: "资源与丢包超限" },
   { key: "cert", label: "SSL 证书" },
   { key: "hardware", label: "容器与硬盘健康" },
+  { key: "service", label: "服务守护" },
+  { key: "oom", label: "内核 OOM" },
+  { key: "digest", label: "定期简报" },
   { key: "login", label: "面板登录" },
 ]
 
@@ -382,7 +387,7 @@ function ChannelFormDialog({
             label="订阅事件类别"
             hint={
               selectedEvents.length === 0
-                ? "当前订阅：全部 7 类告警与安全事件"
+                ? `当前订阅：全部 ${EVENT_CATEGORIES.length} 类告警、简报与安全事件`
                 : `仅推送已选的 ${selectedEvents.length} 类事件`
             }
           >
@@ -758,14 +763,219 @@ function AlertNodesCard() {
   )
 }
 
+function AlertLogsPanel() {
+  const [logs, setLogs] = useState<AlertLogItem[] | null>(null)
+  const [filter, setFilter] = useState<"all" | "failed" | "ok">("all")
+  const [refreshing, setRefreshing] = useState(false)
+  const [retryingId, setRetryingId] = useState<number | null>(null)
+  const [confirmClear, setConfirmClear] = useState(false)
+  const [clearing, setClearing] = useState(false)
+
+  const fetchLogs = useCallback(() => {
+    return api<{ logs?: AlertLogItem[] } | AlertLogItem[]>("/notify-logs")
+      .then((res) => {
+        const list = Array.isArray(res) ? res : (res.logs ?? [])
+        setLogs(list)
+      })
+      .catch((e: Error) => {
+        toast.error(e.message)
+        setLogs((prev) => prev ?? [])
+      })
+      .finally(() => setRefreshing(false))
+  }, [])
+
+  useEffect(() => {
+    fetchLogs()
+  }, [fetchLogs])
+
+  const isSuccess = (st: string) => st === "ok" || st === "sent" || st === "success"
+  const visible = (logs ?? []).filter((item) => {
+    if (filter === "failed") return !isSuccess(item.status)
+    if (filter === "ok") return isSuccess(item.status)
+    return true
+  })
+
+  async function retryLog(id: number) {
+    setRetryingId(id)
+    try {
+      await api(`/notify-logs/${id}/retry`, { method: "POST", body: "{}" })
+      toast.success("已重新投递该告警通知")
+      fetchLogs()
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setRetryingId(null)
+    }
+  }
+
+  async function clearAll() {
+    setClearing(true)
+    try {
+      await api("/notify-logs", { method: "DELETE" })
+      toast.success("已清空告警投递日志")
+      setConfirmClear(false)
+      setLogs([])
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setClearing(false)
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Segments
+          label="按投递结果筛选"
+          value={filter}
+          onPick={setFilter}
+          options={[
+            { key: "all", label: `全部 (${logs?.length ?? 0})` },
+            {
+              key: "failed",
+              label: `失败 (${(logs ?? []).filter((l) => !isSuccess(l.status)).length})`,
+            },
+            {
+              key: "ok",
+              label: `成功 (${(logs ?? []).filter((l) => isSuccess(l.status)).length})`,
+            },
+          ]}
+        />
+        <div className="flex items-center gap-2">
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={refreshing}
+            onClick={() => {
+              setRefreshing(true)
+              fetchLogs()
+            }}
+          >
+            <RefreshCw className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} /> 刷新
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={!logs?.length}
+            onClick={() => setConfirmClear(true)}
+          >
+            <Trash2 className="size-3.5 text-destructive" /> 清空日志
+          </Button>
+        </div>
+      </div>
+
+      <Card className="overflow-x-auto p-0">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className="w-40">时间</TableHead>
+              <TableHead className="w-28">状态 / HTTP</TableHead>
+              <TableHead className="w-40">目标通道</TableHead>
+              <TableHead className="w-36">事件 / 节点</TableHead>
+              <TableHead>通知摘要与错误详情</TableHead>
+              <TableHead className="w-24 text-right">操作</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {visible.map((item) => {
+              const ok = isSuccess(item.status)
+              return (
+                <TableRow key={item.id}>
+                  <TableCell className="tnum text-xs whitespace-nowrap text-muted-foreground">
+                    {new Date(item.created_at * 1000).toLocaleString("zh-CN")}
+                  </TableCell>
+                  <TableCell className="whitespace-nowrap">
+                    <div className="flex items-center gap-1.5">
+                      <Badge
+                        variant="outline"
+                        className={`px-1.5 py-0 text-[10px] font-normal ${
+                          ok
+                            ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                            : "border-over/40 bg-over/10 text-over"
+                        }`}
+                      >
+                        {ok ? "成功" : "失败"}
+                      </Badge>
+                      {item.http_code !== null && item.http_code > 0 && (
+                        <span className="tnum text-xs text-muted-foreground">{item.http_code}</span>
+                      )}
+                    </div>
+                  </TableCell>
+                  <TableCell className="text-xs whitespace-normal">
+                    <div className="font-medium">{item.channel_name || "默认渠道"}</div>
+                    {item.channel_kind && (
+                      <div className="text-[11px] uppercase text-muted-foreground">{item.channel_kind}</div>
+                    )}
+                  </TableCell>
+                  <TableCell className="text-xs whitespace-normal">
+                    <Badge variant="secondary" className="px-1.5 py-0 text-[10px] font-normal">
+                      {item.event}
+                    </Badge>
+                    {item.node_name && <div className="mt-0.5 truncate text-muted-foreground">{item.node_name}</div>}
+                  </TableCell>
+                  <TableCell className="max-w-md whitespace-normal text-xs">
+                    <div className="font-medium">{item.title}</div>
+                    {item.message && (
+                      <div className="line-clamp-2 text-[11px] text-muted-foreground">{item.message}</div>
+                    )}
+                    {item.error_msg && (
+                      <div className="mt-1 rounded bg-destructive/10 px-2 py-1 font-mono text-[11px] text-destructive">
+                        {item.error_msg}
+                      </div>
+                    )}
+                  </TableCell>
+                  <TableCell className="text-right whitespace-nowrap">
+                    <Button
+                      size="xs"
+                      variant={ok ? "ghost" : "outline"}
+                      disabled={retryingId === item.id}
+                      onClick={() => retryLog(item.id)}
+                    >
+                      <RotateCcw className={`size-3 ${retryingId === item.id ? "animate-spin" : ""}`} />
+                      {retryingId === item.id ? "重试中" : "重试投递"}
+                    </Button>
+                  </TableCell>
+                </TableRow>
+              )
+            })}
+            {visible.length === 0 && (
+              <TableRow>
+                <TableCell colSpan={6} className="py-10 text-center text-sm text-muted-foreground">
+                  {logs?.length ? "当前筛选条件下没有日志" : "暂无告警投递记录"}
+                </TableCell>
+              </TableRow>
+            )}
+          </TableBody>
+        </Table>
+      </Card>
+
+      {confirmClear && (
+        <ConfirmDialog
+          title="清空全部告警投递审计日志？"
+          description="历史投递记录将被清空，不影响已配置的通知通道与告警规则。"
+          confirmLabel="确认清空"
+          busy={clearing}
+          onClose={() => setConfirmClear(false)}
+          onConfirm={clearAll}
+        />
+      )}
+    </div>
+  )
+}
+
 export function Notify() {
   const { s, set, save } = useSettings()
+  const [view, setView] = useState<"config" | "logs">("config")
   const [testing, setTesting] = useState(false)
+  const [digestTesting, setDigestTesting] = useState(false)
   if (!s) return null
   const text = (k: string, fallback = "") => String(s[k] ?? fallback)
   const typed = (...keys: string[]) =>
     Object.fromEntries(keys.filter((k) => typeof s[k] === "string" && s[k] !== "").map((k) => [k, text(k)]))
   const secretHint = (k: string) => (s[`${k}_set`] ? "已设置，留空不变" : "未设置")
+  const digestSchedule = (["off", "daily", "weekly"].includes(text("digest_schedule"))
+    ? text("digest_schedule")
+    : "off") as "off" | "daily" | "weekly"
 
   async function testAll() {
     setTesting(true)
@@ -777,6 +987,33 @@ export function Notify() {
     } finally {
       setTesting(false)
     }
+  }
+
+  async function sendDigestTest() {
+    setDigestTesting(true)
+    try {
+      await api("/notify/digest-test", { method: "POST", body: "{}" })
+      toast.success("测试简报已触发投递，可在「投递审计日志」查看详情")
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setDigestTesting(false)
+    }
+  }
+
+  function saveDigestSettings() {
+    const rawHour = text("digest_hour", "9").trim()
+    const hr = rawHour === "" ? 9 : Number(rawHour)
+    if (!Number.isInteger(hr) || hr < 0 || hr > 23) {
+      return toast.error("推送整点时刻需填写 0–23 之间的整数")
+    }
+    save(
+      {
+        digest_schedule: digestSchedule,
+        digest_hour: String(hr),
+      },
+      "舰队管家简报配置已保存",
+    )
   }
 
   function saveBaseRules() {
@@ -800,18 +1037,94 @@ export function Notify() {
     save(
       {
         ...res.patch,
+        notify_service: s?.notify_service === "off" ? "off" : "on",
+        notify_oom: s?.notify_oom === "off" ? "off" : "on",
         notify_container: s?.notify_container === "on" ? "on" : "off",
         notify_smart: s?.notify_smart === "off" ? "off" : "on",
       },
-      "负载、证书与容器/硬件健康规则已保存",
+      "负载、服务守护与硬件健康规则已保存",
     )
   }
 
   return (
     <div className="space-y-4">
-      <MultiChannelMatrix />
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Segments
+          label="通知中心视图"
+          value={view}
+          onPick={setView}
+          options={[
+            { key: "config", label: "通知路由与告警规则" },
+            {
+              key: "logs",
+              label: (
+                <span className="inline-flex items-center gap-1">
+                  <FileText className="size-3.5" /> 告警投递审计日志
+                </span>
+              ),
+            },
+          ]}
+        />
+      </div>
 
-      <AlertNodesCard />
+      {view === "logs" ? (
+        <AlertLogsPanel />
+      ) : (
+        <>
+          <MultiChannelMatrix />
+
+          {/* Fleet Butler Digest Card */}
+          <Card className="gap-4 p-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <CalendarClock className="size-4 text-muted-foreground" />
+                  <h3 className="text-sm font-medium">每日 / 每周舰队管家简报</h3>
+                </div>
+                <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                  按站点时区定时汇总全站节点在线率、本期总流量消耗、即将到期账单与月度成本折算，投递至订阅了「定期简报」事件的通知通道。
+                </p>
+              </div>
+              <Button size="sm" variant="secondary" disabled={digestTesting} onClick={sendDigestTest}>
+                <Send className="size-3.5" /> {digestTesting ? "生成发送中…" : "立即发送测试简报"}
+              </Button>
+            </div>
+
+            <div className="grid items-end gap-4 sm:grid-cols-[auto_10rem_1fr]">
+              <Field label="简报推送频率">
+                <Segments
+                  label="简报推送频率"
+                  value={digestSchedule}
+                  onPick={(v) => set("digest_schedule", v)}
+                  options={[
+                    { key: "off", label: "关闭" },
+                    { key: "daily", label: "每日简报" },
+                    { key: "weekly", label: "每周一简报" },
+                  ]}
+                />
+              </Field>
+
+              <Field label="推送整点（0–23 时）">
+                <Input
+                  type="number"
+                  min={0}
+                  max={23}
+                  className="tnum"
+                  value={text("digest_hour", "9")}
+                  onChange={(e) => set("digest_hour", e.target.value)}
+                  placeholder="9"
+                />
+              </Field>
+
+              <div>
+                <Button size="sm" onClick={saveDigestSettings}>
+                  保存简报配置
+                </Button>
+              </div>
+            </div>
+          </Card>
+
+          <AlertNodesCard />
 
       {/* Card Group 1: Offline, Traffic & Billing */}
       <Card className="gap-4 p-5">
@@ -935,6 +1248,26 @@ export function Notify() {
         </div>
 
         <div className="grid gap-3 pt-1 sm:grid-cols-2">
+          <OptionRow
+            title="关键服务异常提醒 (notify_service)"
+            hint="节点配置的 watch_targets（systemd / 进程 / 端口 / Windows 服务）探活失败或恢复时告警"
+            toggle
+          >
+            <Switch
+              checked={s.notify_service !== "off"}
+              onCheckedChange={(v) => set("notify_service", v ? "on" : "off")}
+            />
+          </OptionRow>
+          <OptionRow
+            title="内核 OOM Kill 提醒 (notify_oom)"
+            hint="检测到 Linux 内核或 cgroup 触发 OOM Killer 强杀进程时立即推送告警"
+            toggle
+          >
+            <Switch
+              checked={s.notify_oom !== "off"}
+              onCheckedChange={(v) => set("notify_oom", v ? "on" : "off")}
+            />
+          </OptionRow>
           <OptionRow
             title="Docker / Podman 容器异常退出告警"
             hint="节点上原本运行中的容器变为 exited / dead 异常状态时告警"
@@ -1082,6 +1415,8 @@ export function Notify() {
           </div>
         </LegacyChannelCard>
       </div>
+        </>
+      )}
     </div>
   )
 }

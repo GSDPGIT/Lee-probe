@@ -1,48 +1,41 @@
-# Lee-probe v3.0
+# Lee-probe v4.0
 
 <p align="center">
-  <strong>极致轻量 · 殿堂级颜值 · 全平台全维观测的终极 Rust 服务器探针</strong>
+  <strong>极致轻量 · 殿堂级颜值 · 零信任轻运维 · 全平台全维观测的终极 Rust 服务器探针</strong>
 </p>
 
 <p align="center">
-  <code>Rust + Axum + SQLite (WAL)</code> · <code>Linux / Windows / macOS / FreeBSD / OpenWrt</code> · <code>Preact + Tailwind v4</code>
+  <code>Rust + Axum + SQLite (WAL + ChaCha20-Poly1305)</code> · <code>Linux / Windows / macOS / FreeBSD / OpenWrt</code> · <code>Preact (~26.5 KB Gzip)</code>
 </p>
 
 ---
 
 > **致谢与渊源声明**  
-> 本项目基于开源项目 **[monitor-probe](https://github.com/monitor-probe)**（`monitor` / `agent` / 官方主题体系，MIT License）进行全量逐行安全审计、内核级零分配性能压榨、跨平台与容器/GPU/SMART 深度观测扩展、现代无密码认证升级，以及新一代 **Apple / Linear 级超轻量五视图合一旗舰主题**重构。
+> 本项目基于开源项目 **[monitor-probe](https://github.com/monitor-probe)**（`monitor` / `agent` / 官方主题体系，MIT License）进行全量逐行安全审计、内核级零分配与增量流压榨、全平台深度硬件扩展、零信任 Ed25519 轻运维升级，以及新一代 **Apple / Linear 级超轻量五视图 + 独立公开状态页旗舰主题**重构。
 
 ---
 
-## 核心特性矩阵（v3.0 全满贯旗舰版）
+## 核心特性矩阵（v4.0 全满贯终极版）
 
-### 1. 极致省资源轻量 & 内核级高并发调优
-- **公开页首屏主包仅 ~23 KB Gzip**：摒弃臃肿图表与组件库，采用 **Preact + 自研零依赖响应式联动图表引擎**，按需动态懒加载地图与分享海报模块，较原版 678 KB 缩减逾 **83%**。
-- **SQLite 读写锁解耦 + 4 只读连接池**：`setting` 与活跃 `session` 全内存 `RwLock` 缓存，1,000 名观众实时挂机 **0 磁盘 I/O、0 写锁抢占**，完整保留 1 秒批量合并写事务；启用 `mmap_size = 64MB` + `temp_store = MEMORY` + 共享 2s `watch` 广播流。
-- **Agent 稳态零堆分配 & 跨平台零重依赖**：`4 KiB` WebSocket 读写缓冲、缓存静态硬件指纹、栈字节扫描采集；Windows 端纯 Win32 C API 直采（**0 WMI、0 PowerShell**），macOS 端纯 Mach / `sysctl` 直采。
+### 1. 极致省资源轻量 & 增量 WebSocket 引擎
+- **公开页首屏主包仅 ~26.5 KB Gzip**：采用 **Preact + 自研零依赖联动图表引擎**，按需动态分包加载世界地图、独立公开状态页与 Retina 海报渲染器。
+- **`/api/ws?delta=1` 增量流同步**：握手首帧下发 `snapshot`，后续每 2 秒仅推送高频指标增量 `delta` 帧（静态元数据与慢变数组按 FNV-1a 指纹变更同步），高并发围观稳态出站带宽直降 **~85%**。
+- **SQLite 读写锁解耦 + 静态机密信封加密**：活跃会话全内存缓存 + 4 只读连接池 + 1 秒合并写事务；`node.token`、`totp_secret` 与通知通道密钥在落盘前经 **`ChaCha20-Poly1305`** 信封加密，`node.token_hash` 独立 `SHA-256` 索引鉴权，`.db` 备份外泄亦零明文凭据暴露。
 
-### 2. 全平台原生探针 & 容器 / GPU / S.M.A.R.T. 深度观测
-- **跨平台原生覆盖**：原生支持 **Linux**（`systemd` / Alpine `OpenRC` / **OpenWrt `procd`**）、**Windows**（Win32 API + `install.ps1` 服务自启）、**macOS**（Apple Silicon & Intel + `launchd`）与 **FreeBSD**（`rc.d`）。
-- **Docker / Podman 容器观测**：通过只读 Unix Socket 结合 `cgroup v2` 零依赖读取运行容器列表、状态、单容器 CPU% 与内存，支持**容器异常退出告警**。
-- **NVIDIA / AMD / Intel 零膨胀 GPU 监控**：动态 `dlopen("libnvidia-ml.so.1")` + `/sys/class/drm` 采集显卡利用率、显存占用、温度与实时功耗（无显卡机器 0 内存/体积开销）。
-- **NVMe / SATA S.M.A.R.T. 寿命监测**：低频非阻塞（`-n standby` 不唤醒休眠盘）采集硬盘健康度、磨损百分比（`wear_pct`）、温度与累计通电时长，支持临界炸盘预警。
+### 2. 全平台原生服务化探针 & 深度硬件/路由/解锁遥测
+- **全系原生后台服务 & 零命令行密钥**：原生支持 **Linux**（`systemd` / `OpenRC` / **OpenWrt `procd`**）、**Windows**（纯 Win32 C API + `StartServiceCtrlDispatcherW` 原生 Windows SCM 服务）、**macOS**（Mach + `IOKit` + `launchd`）与 **FreeBSD**（`rc.d`）；统一通过 `--env-file` 加载凭据，进程命令行零 `--token` 暴露。
+- **Docker / GPU / S.M.A.R.T. 全平台覆盖**：Linux `cgroup v2` 容器监控、Linux/Windows 动态 `NVML` + macOS Apple Silicon `IOKit` 显卡监控、Linux/Windows/macOS 休眠友好型 S.M.A.R.T. 寿命与健康度巡检。
+- **三网回程路由指纹 & 流媒体/AI 解锁巡检**：按需低频识别 **`CN2 GIA` / `CN2 GT` / `CU 9929` / `CMIN2` / `163` / `4837` / `CMI`** 线路等级与 **`Netflix` / `YouTube` / `ChatGPT` / `Claude`** 区域解锁状态。
+- **关键服务守护 & 内核 OOM Kill 秒级捕获**：支持守护 `systemd` 服务、进程名、Windows 服务与本地监听端口，并直读 Linux `/proc/vmstat` `oom_kill` 秒级捕获业务被 OOM 斩杀事件。
 
-### 3. 五视图合一旗舰主题 & 玩家分享套件
-- **五大视图一键丝滑切换（支持 View Transitions）**：
-  1. **灵动卡片（Bento Grid）**：曜石黑微高光材质、双段内存条（活跃+缓存）、温度胶囊、`public_remark` 标签、30 格 SLA 绿柱与折算剩余价值。
-  2. **紧凑横条（Compact Row）**：像素级列对齐高密度横条，单屏掌控 20+ 节点。
-  3. **极客表格（Pro Table）**：GPU `scaleX()` 合成层动画 + `memo`，500 节点同屏 60fps 零重排，支持行内展开遥测面板。
-  4. **三网延迟与服务矩阵（Latency Matrix）**：TCP / **真 ICMP Ping** / HTTP(S) 状态码、**网络抖动 (`±ms` Jitter)** 与 **SSL 证书剩余天数**色阶热力对比。
-  5. **全球实时脉冲地图（World Map）**：矢量世界轮廓投影、国家/地区呼吸光点集群与跨洲动态流光飞线。
-- **社交分享双神器**：
-  - **2x Retina 超清「小鸡体检 & 剩余价值交易海报」**：前端纯 Canvas 一键生成复制/下载防伪 PNG 出鸡卡；
-  - **动态矢量 SVG 状态徽章**（`/api/badge/summary.svg` & `/api/badge/node/{id}.svg`）：一键复制 Markdown / HTML / 论坛签名档 BBCode。
+### 3. 零信任 Ed25519 浏览器签名「安全轻运维套件」（零 WebShell 后门）
+- **私钥永不出浏览器**：管理员在浏览器本地通过 WebCrypto 生成 **Ed25519 密钥对**，Hub 仅透传签名信封，被控端锁定 `--admin-pubkey` 独立验签并校验 `req_id` 防重放与 `exp` 过期窗口——**即使主控面板被完全攻破，攻击者也无法伪造任何指令**。
+- **白名单受控轻运维**：支持 **① 单机/批量一键原子升级 Agent**、**② 按需拉取 Top 15 活跃进程与监听端口快照**、**③ 安全重启指定 Docker/Podman 容器或系统服务**。
 
-### 4. 企业级安全沙箱、无密码认证 & 多通道分组告警
-- **第三方主题内核级隔离**：外部安装的社区主题强制运行于无 `allow-same-origin` 的 `CSP sandbox` 匿名源中（内置透明内存 Storage 垫片），100% 物理阻断窃取后台 Cookie 或备份库。
-- **现代认证大满贯**：原生零重依赖支持 **WebAuthn Passkey（TouchID / Windows Hello / YubiKey 无密码登录）**、**TOTP 两步验证（2FA + 一次性恢复码）**、**GitHub OAuth（数字 ID 防抢注绑定）** 与 **通用 OIDC 单点登录**（PocketID / Authentik / Authelia / Keycloak）。
-- **多命名通知通道 + 计划维护窗口**：支持创建无限个命名通知渠道，内置 **Telegram、Bark、飞书（支持签名）、钉钉（支持加签）、企业微信、Discord Embed、自定义 Webhook** 七大预设，支持**按节点分组与告警类别精准路由**；支持单机或批量开启**计划维护静默窗口（`🛠️ 维护中`）**。
+### 4. 五视图旗舰主题、多公开状态页分身 (`/s/<slug>`) & 分享套件
+- **五大实时视图 + 独立客户状态页**：灵动卡片、紧凑横条、极客表格、三网延迟与抖动矩阵、全球脉冲飞线地图；更支持创建多个 **`/s/<slug>` 独立公开状态页**（自动脱敏隐藏账单与硬件隐私、内置 **Incident 故障维护时间轴 + RSS 订阅 + 一键导出 2x Retina PNG / CSV 月度 SLA 报告**）。
+- **社交分享双神器**：内置含回程线路与解锁角标的 **2x Retina「小鸡体检 & 剩余价值交易海报」** 与 `/api/badge/*.svg` 动态矢量签名档徽章。
+- **企业级认证、多通道告警审计 & Prometheus 生态**：原生支持 **WebAuthn Passkey + TOTP 2FA（含时间步防重放）+ GitHub OAuth + 通用 OIDC**；7 大通知预设支持按分组/事件路由、**投递失败审计重发 (`alert_log`)** 与 **每日/每周舰队管家简报**；内置作用域只读 API Key (`lp_...`) 原生导出 **Prometheus `/api/metrics`** 与 `/api/v1/fleet`。
 
 ---
 
@@ -57,14 +50,15 @@ curl -fsSL https://raw.githubusercontent.com/GSDPGIT/Lee-probe/main/install-hub.
 
 **Linux (`systemd` / `OpenRC` / `OpenWrt procd`) / macOS (`launchd`) / FreeBSD (`rc.d`)**：
 ```bash
-curl -fsSL https://raw.githubusercontent.com/GSDPGIT/Lee-probe/main/install.sh | sudo sh -s -- \
+curl -fsSL https://status.example.com/install.sh | sudo sh -s -- \
   --server https://status.example.com \
-  --register <YOUR_BATCH_KEY>
+  --register <YOUR_BATCH_KEY> \
+  --admin-pubkey <OPTIONAL_ED25519_PUBKEY>
 ```
 
-**Windows (管理员 PowerShell)**：
+**Windows (管理员 PowerShell — 原生注册 Windows SCM 服务)**：
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/GSDPGIT/Lee-probe/main/install.ps1))) -Server "https://status.example.com" -Register "<YOUR_BATCH_KEY>"
+& ([scriptblock]::Create((irm https://status.example.com/install.ps1))) -Server "https://status.example.com" -Register "<YOUR_BATCH_KEY>" -AdminPubkey "<OPTIONAL_ED25519_PUBKEY>"
 ```
 
 ---

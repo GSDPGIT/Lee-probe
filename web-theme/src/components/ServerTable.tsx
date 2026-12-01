@@ -2,9 +2,9 @@ import { memo } from "@/lib/memo"
 import { useMemo, useState } from "preact/hooks"
 import type { Node } from "@/lib/api"
 import type { TargetCurrency } from "@/lib/config"
-import { BillingBadges, CountryFlag, RemarkPills, TempBadge, WorkloadBadges } from "@/components/Badges"
+import { BillingBadges, CountryFlag, RemarkPills, RouteUnlockPills, TempBadge, WorkloadBadges } from "@/components/Badges"
 import { IconChevronDown, IconChevronRight, IconShare, IconSort, OsIcon } from "@/components/Icons"
-import { MiniBar } from "@/components/Meter"
+import { MiniBar } from "@/components/MiniBar"
 import { cn } from "@/lib/cn"
 import {
   baseOf,
@@ -352,6 +352,7 @@ function InlineNodeSummary({
             {[osName(node.os), node.kernel, node.virt !== "none" && node.virt, node.arch].filter(Boolean).join(" / ")}
           </span>
           <RemarkPills node={node} />
+          {m && <RouteUnlockPills routes={m.routes} unlocks={m.unlocks} />}
         </div>
         <div className="flex items-center gap-2">
           <button

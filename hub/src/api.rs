@@ -193,7 +193,7 @@ pub async fn plain_errors(response: Response) -> Response {
 /// entire lifetime traffic, plus the four traffic figures `node_view` fills in.
 /// The panel additionally sees `iface`.
 /// In sorted order, the order [`MetricsView`] writes them in.
-pub(crate) const PUBLIC_METRICS: [&str; 30] = [
+pub(crate) const PUBLIC_METRICS: [&str; 34] = [
     "containers",
     "containers_running",
     "containers_total",
@@ -214,7 +214,10 @@ pub(crate) const PUBLIC_METRICS: [&str; 30] = [
     "month_tx",
     "net_rx",
     "net_tx",
+    "oom_kills",
     "procs",
+    "routes",
+    "services",
     "smart",
     "swap_total",
     "swap_used",
@@ -223,6 +226,7 @@ pub(crate) const PUBLIC_METRICS: [&str; 30] = [
     "total_rx",
     "total_tx",
     "udp",
+    "unlocks",
     "uptime",
 ];
 
@@ -338,6 +342,8 @@ struct NodeView<'a> {
     online: bool,
     os: &'a str,
     price: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    probe_extra: Option<i64>,
     public: bool,
     public_remark: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -355,6 +361,8 @@ struct NodeView<'a> {
     traffic_reset_time: Option<u32>,
     uptime_bars: Option<[u8; 30]>,
     virt: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    watch_targets: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -374,6 +382,7 @@ struct MetricsView<'a> {
     report: &'a agent_ws::Report,
     traffic: &'a Traffic,
     full: bool,
+    strip_hardware: bool,
 }
 
 impl Serialize for MetricsView<'_> {
@@ -391,6 +400,14 @@ impl Serialize for MetricsView<'_> {
             if let Some(value) = iface.filter(|_| "iface" < key) {
                 map.serialize_entry("iface", value)?;
                 iface = None;
+            }
+            if self.strip_hardware
+                && matches!(
+                    key,
+                    "containers" | "containers_running" | "containers_total" | "disks" | "gpus" | "smart"
+                )
+            {
+                continue;
             }
             let injected = agent_ws::INJECTED.iter().position(|k| *k == key).map(|i| traffic[i]);
             if let Some(value) = injected {
@@ -411,9 +428,21 @@ impl Serialize for MetricsView<'_> {
                 if let Some(gpus) = self.report.gpus() {
                     map.serialize_entry(key, gpus)?;
                 }
+            } else if key == "routes" {
+                if let Some(routes) = self.report.routes() {
+                    map.serialize_entry(key, routes)?;
+                }
+            } else if key == "services" {
+                if let Some(services) = self.report.services() {
+                    map.serialize_entry(key, services)?;
+                }
             } else if key == "smart" {
                 if let Some(smart) = self.report.smart() {
                     map.serialize_entry(key, smart)?;
+                }
+            } else if key == "unlocks" {
+                if let Some(unlocks) = self.report.unlocks() {
+                    map.serialize_entry(key, unlocks)?;
                 }
             } else if let Some(value) = self.report.figure(key) {
                 map.serialize_entry(key, value)?;
@@ -524,7 +553,12 @@ fn node_view<'a>(
         // ago as offline for eight hours. Null for a node never seen.
         last_seen_ago: (last_seen > 0).then(|| (now.timestamp() - last_seen).max(0)),
         mem_total: live("mem_total", node.mem_total),
-        metrics: current.and_then(|a| a.metrics.as_ref()).map(|report| MetricsView { report, traffic, full }),
+        metrics: current.and_then(|a| a.metrics.as_ref()).map(|report| MetricsView {
+            report,
+            traffic,
+            full,
+            strip_hardware: false,
+        }),
         month_rx: traffic.month_rx,
         month_start: &traffic.month_start,
         month_tx: traffic.month_tx,
@@ -535,6 +569,7 @@ fn node_view<'a>(
         online: current.is_some(),
         os: &node.os,
         price: node.price,
+        probe_extra: full.then_some(node.probe_extra),
         public: node.public,
         // Written by the operator for visitors, unlike `remark`.
         public_remark: &node.public_remark,
@@ -554,6 +589,7 @@ fn node_view<'a>(
         traffic_reset_time: full.then_some(node.traffic_reset_time),
         uptime_bars: sla.1,
         virt: &node.virt,
+        watch_targets: private(&node.watch_targets),
     }
 }
 
@@ -1205,12 +1241,16 @@ fn stream_audience(app: &App, session: Option<&str>) -> Option<bool> {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 pub struct Stream {
     /// Present for each public frame gzipped, in a binary message; the admin
     /// frame stays text. Without it frames are text, which every theme written
     /// before it reads.
     gzip: Option<String>,
+    /// When set (`delta=1`), streams an initial `snapshot` frame followed by
+    /// incremental 2-second `delta` frames omitting unchanged static/slow node
+    /// payloads.
+    delta: Option<String>,
 }
 
 /// How many anonymous streams may be open at once. The fourth bound of the
@@ -1269,11 +1309,20 @@ pub async fn live_ws(
         return cors_public(answer(StatusCode::SERVICE_UNAVAILABLE, "同时在线的访客太多，请稍后再试"));
     };
     let is_public = session.is_none();
+    let use_gzip = stream.gzip.is_some();
+    let use_delta = stream
+        .delta
+        .as_deref()
+        .is_some_and(|v| !v.is_empty() && v != "0" && !v.eq_ignore_ascii_case("false"));
     let res = upgrade.read_buffer_size(SOCKET_BUFFER).max_message_size(MAX_FRAME).on_upgrade(
         move |socket| async move {
             // Held until the stream ends.
             let _slot = slot;
-            stream_live(app, socket, session, stream.gzip.is_some()).await
+            if use_delta {
+                stream_live_delta(app, socket, session, use_gzip).await
+            } else {
+                stream_live(app, socket, session, use_gzip).await
+            }
         },
     );
     if is_public { cors_public(res) } else { res }
@@ -1347,6 +1396,432 @@ async fn stream_live(app: Shared, mut socket: WebSocket, session: Option<String>
             Message::Binary(live_gzip_for(&app, full))
         } else {
             Message::Text(live_snapshot(&app, full))
+        };
+        if !matches!(tokio::time::timeout(SEND_TIMEOUT, socket.send(frame)).await, Ok(Ok(()))) {
+            break;
+        }
+    }
+}
+
+/// Zero-allocation 64-bit FNV-1a streaming hasher implementing `std::io::Write`.
+struct Fnv1a(u64);
+
+impl Default for Fnv1a {
+    fn default() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+}
+
+impl std::io::Write for Fnv1a {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        for &b in buf {
+            self.0 ^= u64::from(b);
+            self.0 = self.0.wrapping_mul(0x0100_0000_01b3);
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Default)]
+struct DeltaFast<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cpu: Option<&'a serde_json::Number>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    disk_used: Option<&'a serde_json::Number>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mem_used: Option<&'a serde_json::Number>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    net_rx: Option<&'a serde_json::Number>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    net_tx: Option<&'a serde_json::Number>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    procs: Option<&'a serde_json::Number>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    swap_used: Option<&'a serde_json::Number>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tcp: Option<&'a serde_json::Number>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    temp: Option<&'a serde_json::Number>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    udp: Option<&'a serde_json::Number>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    uptime: Option<&'a serde_json::Number>,
+}
+
+impl<'a> DeltaFast<'a> {
+    fn from_report(r: &'a agent_ws::Report) -> Self {
+        Self {
+            cpu: r.figure("cpu"),
+            disk_used: r.figure("disk_used"),
+            mem_used: r.figure("mem_used"),
+            net_rx: r.figure("net_rx"),
+            net_tx: r.figure("net_tx"),
+            procs: r.figure("procs"),
+            swap_used: r.figure("swap_used"),
+            tcp: r.figure("tcp"),
+            temp: r.figure("temp"),
+            udp: r.figure("udp"),
+            uptime: r.figure("uptime"),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct SlowMetricsDigest<'a> {
+    iface: Option<&'a str>,
+    load: Option<&'a [serde_json::Number; 3]>,
+    disks: Option<&'a [agent_ws::DiskMount]>,
+    containers: Option<&'a [agent_ws::ContainerInfo]>,
+    containers_running: Option<&'a serde_json::Number>,
+    containers_total: Option<&'a serde_json::Number>,
+    cpu_iowait: Option<&'a serde_json::Number>,
+    cpu_steal: Option<&'a serde_json::Number>,
+    disk_read: Option<&'a serde_json::Number>,
+    disk_write: Option<&'a serde_json::Number>,
+    gpus: Option<&'a [agent_ws::GpuInfo]>,
+    mem_cached: Option<&'a serde_json::Number>,
+    oom_kills: Option<&'a serde_json::Number>,
+    routes: Option<&'a [agent_ws::RouteInfo]>,
+    services: Option<&'a [agent_ws::ServiceStatus]>,
+    smart: Option<&'a [agent_ws::SmartInfo]>,
+    unlocks: Option<&'a [agent_ws::UnlockInfo]>,
+}
+
+fn node_delta_hashes(v: &NodeView<'_>) -> (u64, u64) {
+    #[derive(Serialize)]
+    struct SlowView<'a, 'b> {
+        addresses: &'a Option<Vec<Address<'b>>>,
+        agent_version: &'b str,
+        arch: &'b str,
+        billing_cycle: &'b str,
+        billing_timezone: Option<&'b str>,
+        country: &'b str,
+        country_auto: Option<&'b str>,
+        country_pin: Option<&'b str>,
+        cpu_cores: i64,
+        cpu_name: &'b str,
+        currency: &'b str,
+        disk_total: i64,
+        expires_at: Option<&'b str>,
+        expires_in: Option<i64>,
+        group: &'b str,
+        hostname: Option<&'b str>,
+        id: i64,
+        interval: Option<Option<u64>>,
+        ip: Option<&'b str>,
+        ipv4: Option<&'b str>,
+        ipv4_auto: Option<&'b str>,
+        ipv4_pin: Option<&'b str>,
+        ipv6: Option<&'b str>,
+        ipv6_auto: Option<&'b str>,
+        ipv6_pin: Option<&'b str>,
+        kernel: &'b str,
+        mem_total: i64,
+        month_start: &'b str,
+        mute_until: i64,
+        name: &'b str,
+        notify: Option<bool>,
+        online: bool,
+        os: &'b str,
+        price: f64,
+        probe_extra: Option<i64>,
+        public: bool,
+        public_remark: &'b str,
+        remark: Option<&'b str>,
+        sla_30d: Option<f64>,
+        sort: i64,
+        swap_total: i64,
+        traffic_base: u32,
+        traffic_limit: i64,
+        traffic_mode: &'b str,
+        traffic_reset_day: u32,
+        traffic_reset_time: Option<u32>,
+        uptime_bars: Option<[u8; 30]>,
+        virt: &'b str,
+        watch_targets: Option<&'b str>,
+        slow_metrics: Option<SlowMetricsDigest<'b>>,
+    }
+
+    #[derive(Serialize)]
+    struct FastView<'a> {
+        online: bool,
+        last_seen: i64,
+        mute_until: i64,
+        day_rx: i64,
+        day_tx: i64,
+        month_rx: i64,
+        month_tx: i64,
+        month_used: i64,
+        total_rx: i64,
+        total_tx: i64,
+        fast: Option<DeltaFast<'a>>,
+    }
+
+    let slow_metrics = v.metrics.as_ref().map(|mv| {
+        let r = mv.report;
+        SlowMetricsDigest {
+            iface: mv.full.then(|| r.iface()).flatten(),
+            load: r.load(),
+            disks: r.disks(),
+            containers: r.containers(),
+            containers_running: r.figure("containers_running"),
+            containers_total: r.figure("containers_total"),
+            cpu_iowait: r.figure("cpu_iowait"),
+            cpu_steal: r.figure("cpu_steal"),
+            disk_read: r.figure("disk_read"),
+            disk_write: r.figure("disk_write"),
+            gpus: r.gpus(),
+            mem_cached: r.figure("mem_cached"),
+            oom_kills: r.figure("oom_kills"),
+            routes: r.routes(),
+            services: r.services(),
+            smart: r.smart(),
+            unlocks: r.unlocks(),
+        }
+    });
+
+    let mut slow_hasher = Fnv1a::default();
+    let _ = serde_json::to_writer(
+        &mut slow_hasher,
+        &SlowView {
+            addresses: &v.addresses,
+            agent_version: v.agent_version,
+            arch: v.arch,
+            billing_cycle: v.billing_cycle,
+            billing_timezone: v.billing_timezone,
+            country: v.country,
+            country_auto: v.country_auto,
+            country_pin: v.country_pin,
+            cpu_cores: v.cpu_cores,
+            cpu_name: v.cpu_name,
+            currency: v.currency,
+            disk_total: v.disk_total,
+            expires_at: v.expires_at,
+            expires_in: v.expires_in,
+            group: v.group,
+            hostname: v.hostname,
+            id: v.id,
+            interval: v.interval,
+            ip: v.ip,
+            ipv4: v.ipv4,
+            ipv4_auto: v.ipv4_auto,
+            ipv4_pin: v.ipv4_pin,
+            ipv6: v.ipv6,
+            ipv6_auto: v.ipv6_auto,
+            ipv6_pin: v.ipv6_pin,
+            kernel: v.kernel,
+            mem_total: v.mem_total,
+            month_start: v.month_start,
+            mute_until: v.mute_until,
+            name: v.name,
+            notify: v.notify,
+            online: v.online,
+            os: v.os,
+            price: v.price,
+            probe_extra: v.probe_extra,
+            public: v.public,
+            public_remark: v.public_remark,
+            remark: v.remark,
+            sla_30d: v.sla_30d,
+            sort: v.sort,
+            swap_total: v.swap_total,
+            traffic_base: v.traffic_base,
+            traffic_limit: v.traffic_limit,
+            traffic_mode: v.traffic_mode,
+            traffic_reset_day: v.traffic_reset_day,
+            traffic_reset_time: v.traffic_reset_time,
+            uptime_bars: v.uptime_bars,
+            virt: v.virt,
+            watch_targets: v.watch_targets,
+            slow_metrics,
+        },
+    );
+
+    let mut fast_hasher = Fnv1a::default();
+    let _ = serde_json::to_writer(
+        &mut fast_hasher,
+        &FastView {
+            online: v.online,
+            last_seen: v.last_seen,
+            mute_until: v.mute_until,
+            day_rx: v.day_rx,
+            day_tx: v.day_tx,
+            month_rx: v.month_rx,
+            month_tx: v.month_tx,
+            month_used: v.month_used,
+            total_rx: v.total_rx,
+            total_tx: v.total_tx,
+            fast: v.metrics.as_ref().map(|mv| DeltaFast::from_report(mv.report)),
+        },
+    );
+    (slow_hasher.0, fast_hasher.0)
+}
+
+#[derive(Default)]
+struct DeltaState {
+    initialized: bool,
+    nodes: std::collections::HashMap<i64, (u64, u64)>,
+    incidents_hash: u64,
+}
+
+fn build_delta_frame(app: &App, full: bool, state: &mut DeltaState) -> String {
+    let now_ts = Utc::now().timestamp();
+    let incidents = app.db.public_incidents(None, now_ts).unwrap_or_default();
+    let mut inc_hasher = Fnv1a::default();
+    let _ = serde_json::to_writer(&mut inc_hasher, &incidents);
+    let inc_hash = inc_hasher.0;
+
+    with_visible_nodes(app, full, |views| {
+        if !state.initialized {
+            state.initialized = true;
+            state.nodes.clear();
+            for v in views {
+                state.nodes.insert(v.id, node_delta_hashes(v));
+            }
+            state.incidents_hash = inc_hash;
+            #[derive(Serialize)]
+            struct SnapshotMsg<'a, 'b> {
+                #[serde(rename = "type")]
+                kind: &'static str,
+                admin: bool,
+                nodes: &'a [NodeView<'b>],
+                incidents: &'a [db::IncidentRow],
+            }
+            return serde_json::to_string(&SnapshotMsg {
+                kind: "snapshot",
+                admin: full,
+                nodes: views,
+                incidents: &incidents,
+            })
+            .unwrap_or_default();
+        }
+
+        #[derive(Serialize)]
+        struct DeltaUpsert<'a, 'b> {
+            id: i64,
+            online: bool,
+            last_seen: i64,
+            last_seen_ago: Option<i64>,
+            mute_until: i64,
+            day_rx: i64,
+            day_tx: i64,
+            month_rx: i64,
+            month_tx: i64,
+            month_used: i64,
+            total_rx: i64,
+            total_tx: i64,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            fast: Option<DeltaFast<'b>>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            node: Option<&'a NodeView<'b>>,
+        }
+
+        #[derive(Serialize)]
+        struct DeltaMsg<'a, 'b> {
+            #[serde(rename = "type")]
+            kind: &'static str,
+            admin: bool,
+            ts: i64,
+            upserts: Vec<DeltaUpsert<'a, 'b>>,
+            removed: Vec<i64>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            incidents: Option<&'a [db::IncidentRow]>,
+        }
+
+        let mut next_map = std::collections::HashMap::with_capacity(views.len());
+        let mut upserts = Vec::new();
+        for v in views {
+            let (slow_h, fast_h) = node_delta_hashes(v);
+            next_map.insert(v.id, (slow_h, fast_h));
+            match state.nodes.get(&v.id).copied() {
+                Some((prev_slow, prev_fast)) if prev_slow == slow_h && prev_fast == fast_h => {}
+                prev => {
+                    let include_full_node = prev.is_none_or(|(prev_slow, _)| prev_slow != slow_h);
+                    upserts.push(DeltaUpsert {
+                        id: v.id,
+                        online: v.online,
+                        last_seen: v.last_seen,
+                        last_seen_ago: v.last_seen_ago,
+                        mute_until: v.mute_until,
+                        day_rx: v.day_rx,
+                        day_tx: v.day_tx,
+                        month_rx: v.month_rx,
+                        month_tx: v.month_tx,
+                        month_used: v.month_used,
+                        total_rx: v.total_rx,
+                        total_tx: v.total_tx,
+                        fast: v.metrics.as_ref().map(|mv| DeltaFast::from_report(mv.report)),
+                        node: include_full_node.then_some(v),
+                    });
+                }
+            }
+        }
+
+        let mut removed: Vec<i64> = state
+            .nodes
+            .keys()
+            .copied()
+            .filter(|id| !next_map.contains_key(id))
+            .collect();
+        removed.sort_unstable();
+        state.nodes = next_map;
+
+        let inc_changed = state.incidents_hash != inc_hash;
+        state.incidents_hash = inc_hash;
+
+        serde_json::to_string(&DeltaMsg {
+            kind: "delta",
+            admin: full,
+            ts: now_ts,
+            upserts,
+            removed,
+            incidents: inc_changed.then_some(incidents.as_slice()),
+        })
+        .unwrap_or_default()
+    })
+    .unwrap_or_default()
+}
+
+async fn stream_live_delta(app: Shared, mut socket: WebSocket, session: Option<String>, gzip: bool) {
+    let mut rx = subscribe_live(&app);
+    let mut state = DeltaState::default();
+    let mut prev_full: Option<bool> = None;
+    let mut first = true;
+    loop {
+        if first {
+            first = false;
+        } else {
+            tokio::select! {
+                changed = rx.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                }
+                inbound = socket.recv() => match inbound {
+                    Some(Ok(Message::Close(_)) | Err(_)) | None => break,
+                    Some(Ok(_)) => continue,
+                },
+            }
+        }
+        let Some(full) = stream_audience(&app, session.as_deref()) else { break };
+        if prev_full != Some(full) {
+            state = DeltaState::default();
+            prev_full = Some(full);
+        }
+        let text = build_delta_frame(&app, full, &mut state);
+        if text.is_empty() {
+            continue;
+        }
+        let frame = if gzip {
+            let mut packed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+            let _ = std::io::Write::write_all(&mut packed, text.as_bytes());
+            Message::Binary(packed.finish().unwrap_or_default().into())
+        } else {
+            Message::Text(text.into())
         };
         if !matches!(tokio::time::timeout(SEND_TIMEOUT, socket.send(frame)).await, Ok(Ok(()))) {
             break;
@@ -1507,6 +1982,47 @@ fn billing_error(currency: Option<&mut String>, cycle: Option<&mut String>) -> O
     None
 }
 
+fn probe_config_error(watch_targets: Option<&mut String>, probe_extra: Option<i64>) -> Option<&'static str> {
+    if probe_extra.is_some_and(|v| !(0..=3).contains(&v)) {
+        return Some("扩展探测开关取值只能在 0 到 3 之间");
+    }
+    if let Some(targets) = watch_targets {
+        if targets.len() > 1024 || targets.chars().any(char::is_control) {
+            return Some("服务监控目标总长度最多 1024 字节，不能含控制字符");
+        }
+        let mut cleaned = Vec::new();
+        for raw in targets.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            if cleaned.len() >= agent_ws::MAX_SERVICES {
+                return Some("单个节点最多配置 32 个服务监控目标");
+            }
+            let valid = if let Some(unit) = raw.strip_prefix("systemd:") {
+                !unit.is_empty()
+                    && unit.len() <= 64
+                    && unit.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'@'))
+            } else if let Some(proc_name) = raw.strip_prefix("proc:") {
+                !proc_name.is_empty()
+                    && proc_name.len() <= 64
+                    && !proc_name.contains('/')
+                    && !proc_name.contains('\\')
+            } else if let Some(port_s) = raw.strip_prefix("port:") {
+                port_s.parse::<u16>().is_ok_and(|p| p > 0)
+            } else if let Some(svc) = raw.strip_prefix("win_svc:") {
+                !svc.is_empty()
+                    && svc.len() <= 64
+                    && svc.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ' '))
+            } else {
+                false
+            };
+            if !valid {
+                return Some("服务监控目标格式应为 systemd:<单元>、proc:<进程名>、port:<端口> 或 win_svc:<服务名>");
+            }
+            cleaned.push(raw.to_owned());
+        }
+        *targets = cleaned.join(",");
+    }
+    None
+}
+
 /// Normalizes a patch, or names the first value that cannot be stored. The one
 /// check both the single and the batch write pass through, so the two accept
 /// exactly the same values.
@@ -1534,6 +2050,7 @@ fn patch_error(node: &mut NodePatch) -> Option<&'static str> {
         .or_else(|| billing_error(node.currency.as_mut(), node.billing_cycle.as_mut()))
         .or_else(|| reset_error(node.traffic_reset_time, node.billing_timezone.as_mut()))
         .or_else(|| pins(node))
+        .or_else(|| probe_config_error(node.watch_targets.as_mut(), node.probe_extra))
 }
 
 /// Checks the reset time and the billing zone, trimmed, or names the one that
@@ -1644,6 +2161,7 @@ pub async fn create_node(
         .or_else(|| group_error(&mut node.group))
         .or_else(|| billing_error(Some(&mut node.currency), Some(&mut node.billing_cycle)))
         .or_else(|| reset_error(Some(node.traffic_reset_time), Some(&mut node.billing_timezone)))
+        .or_else(|| probe_config_error(Some(&mut node.watch_targets), Some(node.probe_extra)))
     {
         return bad(message);
     }
@@ -1863,8 +2381,12 @@ pub async fn update_node(
     if let Some(message) = patch_error(&mut node) {
         return bad(message);
     }
+    let push_cfg = node.watch_targets.is_some() || node.probe_extra.is_some();
     match app.db.update_node(id, &node) {
         Ok(true) => {
+            if push_cfg {
+                agent_ws::push_node_config(&app, &[id]);
+            }
             invalidate_snapshot(&app);
             Json(json!({"ok": true})).into_response()
         }
@@ -1944,6 +2466,10 @@ pub struct BatchActionRequest {
     traffic_base: Option<u32>,
     #[serde(default)]
     mute_until: Option<i64>,
+    #[serde(default)]
+    watch_targets: Option<String>,
+    #[serde(default)]
+    probe_extra: Option<i64>,
 }
 
 /// `POST /api/nodes/batch`: action-based batch management (`delete`,
@@ -2029,14 +2555,28 @@ pub async fn batch_nodes(
             };
             NodePatch { mute_until: Some(mute_until), ..Default::default() }
         }
+        "set_probe_config" | "set_probe" => {
+            if req.watch_targets.is_none() && req.probe_extra.is_none() {
+                return bad("请指定服务监控目标或扩展探测开关");
+            }
+            NodePatch {
+                watch_targets: req.watch_targets,
+                probe_extra: req.probe_extra,
+                ..Default::default()
+            }
+        }
         _ => return bad("不支持的批量操作"),
     };
 
     if let Some(message) = patch_error(&mut patch) {
         return bad(message);
     }
+    let push_cfg = patch.watch_targets.is_some() || patch.probe_extra.is_some();
     match app.db.update_nodes(&req.ids, &patch) {
         Ok(true) => {
+            if push_cfg {
+                agent_ws::push_node_config(&app, &req.ids);
+            }
             invalidate_snapshot(&app);
             Json(json!({"ok": true, "affected": req.ids.len()})).into_response()
         }
@@ -2366,6 +2906,8 @@ pub async fn delete_ping_task(_: Admin, State(app): State<Shared>, Path(id): Pat
 /// set the GitHub secret but never read it back.
 const READABLE_SETTINGS: &[&str] = &[
     "site_name",
+    "site_url",
+    "ops_pubkey",
     "public_page",
     "github_client_id",
     "github_allowed_users",
@@ -3201,6 +3743,53 @@ fn valid_public_https_url(raw: &str) -> bool {
     true
 }
 
+fn valid_site_url_setting(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let Ok(url) = reqwest::Url::parse(trimmed) else { return false };
+    matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some_and(|h| !h.is_empty())
+        && url.username().is_empty()
+        && url.password().is_none()
+        && (url.path() == "/" || url.path().is_empty())
+        && url.query().is_none()
+        && url.fragment().is_none()
+}
+
+fn decode_b64_any(raw: &str) -> Option<Vec<u8>> {
+    use base64::Engine;
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(s)
+        .or_else(|_| base64::engine::general_purpose::URL_SAFE.decode(s))
+        .or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(s))
+        .or_else(|_| base64::engine::general_purpose::STANDARD.decode(s))
+        .ok()
+}
+
+fn decode_pubkey_32(raw: &str) -> Option<[u8; 32]> {
+    let s = raw.trim();
+    if s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let vec = hex::decode(s).ok()?;
+        return vec.try_into().ok();
+    }
+    decode_b64_any(s)?.try_into().ok()
+}
+
+fn decode_sig_64(raw: &str) -> Option<[u8; 64]> {
+    let s = raw.trim();
+    if s.len() == 128 && s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let vec = hex::decode(s).ok()?;
+        return vec.try_into().ok();
+    }
+    decode_b64_any(s)?.try_into().ok()
+}
+
 /// Why one setting cannot be stored, or `None` when it can.
 ///
 /// Separate from the write below because every key is validated before any is
@@ -3234,6 +3823,12 @@ fn setting_error(app: &App, key: &str, value: &Value) -> Option<String> {
         "github_proxy" if !(value.is_empty() || value.starts_with("https://")) => {
             Some("GitHub 代理必须以 https:// 开头：agent 程序经它下载，再安装到每个节点".into())
         }
+        "site_url" if !valid_site_url_setting(value) => {
+            Some("站点公网地址要填 http:// 或 https:// 加域名/端口，不能带路径或参数".into())
+        }
+        "ops_pubkey" if !(value.trim().is_empty() || decode_pubkey_32(value).is_some()) => {
+            Some("运维签名公钥必须是 32 字节 Ed25519 公钥（64 位十六进制或 Base64）".into())
+        }
         "oidc_auth_url" | "oidc_token_url" | "oidc_userinfo_url"
             if !(value.trim().is_empty() || valid_public_https_url(value)) =>
         {
@@ -3256,7 +3851,9 @@ fn setting_error(app: &App, key: &str, value: &Value) -> Option<String> {
         "timezone" if Zone::parse(value).is_none() && app.db.get("timezone").as_deref() != Some(value) => {
             Some(zone_refusal("时区要填 IANA 时区名，如 Asia/Shanghai；留空跟随系统").into())
         }
-        k if k.starts_with("notify_") => crate::notify::setting_error(k, value),
+        k if k.starts_with("notify_") || matches!(k, "digest_schedule" | "digest_hour") => {
+            crate::notify::setting_error(k, value)
+        }
         k if READABLE_SETTINGS.contains(&k) || matches!(k, "github_client_secret" | "oidc_client_secret") => {
             None
         }
@@ -3298,6 +3895,8 @@ pub async fn save_settings(
         }
         let saved = match key.as_str() {
             "github_allowed_users" => app.db.set_github_allowed(value),
+            "site_url" => app.db.set(key, value.trim().trim_end_matches('/')),
+            "ops_pubkey" => app.db.set(key, value.trim()),
             _ => app.db.set(key, crate::notify::stored(key, value)),
         };
         if let Err(e) = saved {
@@ -3305,6 +3904,1069 @@ pub async fn save_settings(
         }
     }
     with_cookies(Json(json!({"ok": true})), [reissued])
+}
+
+// ---- Public Status Pages (`/s/{slug}`), Incidents & RSS 2.0 ----
+
+fn valid_slug(slug: &str) -> bool {
+    let bytes = slug.as_bytes();
+    if bytes.is_empty() || bytes.len() > 48 || matches!(slug, "api" | "admin") {
+        return false;
+    }
+    if !(bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit()) {
+        return false;
+    }
+    bytes.iter().all(|&b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn xml_escape(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 16);
+    for ch in raw.chars().filter(|&c| !c.is_control() || matches!(c, '\n' | '\t')) {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn string_or_csv_vec<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let val = Option::<Value>::deserialize(d)?;
+    match val {
+        None | Some(Value::Null) => Ok(String::new()),
+        Some(Value::String(s)) => Ok(s),
+        Some(Value::Array(arr)) => {
+            let parts: Vec<String> = arr
+                .into_iter()
+                .filter_map(|v| v.as_str().map(|s| s.trim().to_owned()))
+                .filter(|s| !s.is_empty())
+                .collect();
+            Ok(parts.join(","))
+        }
+        _ => Err(serde::de::Error::custom("expected string or array of strings")),
+    }
+}
+
+fn id_vec_or_csv<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<i64>, D::Error> {
+    let val = Option::<Value>::deserialize(d)?;
+    match val {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(arr)) => {
+            let mut out = Vec::with_capacity(arr.len());
+            for item in arr {
+                if let Some(id) = item.as_i64().or_else(|| item.as_str().and_then(|s| s.trim().parse().ok()))
+                {
+                    if id > 0 {
+                        out.push(id);
+                    }
+                }
+            }
+            out.sort_unstable();
+            out.dedup();
+            Ok(out)
+        }
+        Some(Value::String(s)) => {
+            let mut out: Vec<i64> = s
+                .split(',')
+                .filter_map(|p| p.trim().parse::<i64>().ok())
+                .filter(|&id| id > 0)
+                .collect();
+            out.sort_unstable();
+            out.dedup();
+            Ok(out)
+        }
+        _ => Err(serde::de::Error::custom("expected array of node ids or CSV string")),
+    }
+}
+
+fn default_show_matrix() -> bool {
+    true
+}
+
+/// `GET /api/incidents`: global active/recent incidents for the main status page.
+pub async fn public_incidents(State(app): State<Shared>, headers: HeaderMap) -> Response {
+    let full = !from_other_origin(&headers) && authed(&app, &headers);
+    if !full && !app.public_page() {
+        return cors_public(answer(StatusCode::UNAUTHORIZED, "需要登录后查看"));
+    }
+    let now = Utc::now().timestamp();
+    match app.db.public_incidents(None, now) {
+        Ok(incidents) => cors_public(Json(json!({ "incidents": incidents }))),
+        Err(e) => cors_public(fail(e)),
+    }
+}
+
+/// `GET /api/status-pages/{slug}`: curated public status page payload.
+pub async fn public_status_page(State(app): State<Shared>, Path(slug): Path<String>) -> Response {
+    let slug = slug.trim().to_ascii_lowercase();
+    if !valid_slug(&slug) {
+        return cors_public(answer(StatusCode::NOT_FOUND, "状态页不存在"));
+    }
+    let page = match app.db.status_page_by_slug(&slug) {
+        Ok(Some(p)) => p,
+        Ok(None) => return cors_public(answer(StatusCode::NOT_FOUND, "状态页不存在")),
+        Err(e) => return cors_public(fail(e)),
+    };
+
+    let now = Utc::now();
+    let now_ts = now.timestamp();
+    let incidents = match app.db.public_incidents(Some(&page.slug), now_ts) {
+        Ok(rows) => rows,
+        Err(e) => return cors_public(fail(e)),
+    };
+
+    let want_groups: Vec<&str> = page
+        .groups
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let want_ids: std::collections::HashSet<i64> = page.node_ids.iter().copied().collect();
+    let default_public = want_groups.is_empty() && want_ids.is_empty();
+
+    let all_nodes = match app.db.nodes() {
+        Ok(n) => n,
+        Err(e) => return cors_public(fail(e)),
+    };
+    let traffic = app.db.all_traffic();
+    let hub = app.db.hub_zone();
+    let sla = sla_for_nodes(&app, now, &hub);
+
+    let (nodes_json, allowed_ids, fleet_sla_30d) = {
+        let agents = app.agents.read().unwrap_or_else(|e| e.into_inner());
+        let none = Traffic::default();
+        let mut out_nodes = Vec::new();
+        let mut ids = std::collections::HashSet::new();
+        let mut sla_sum = 0.0f64;
+        let mut sla_count = 0usize;
+
+        for n in &all_nodes {
+            let matched = if default_public {
+                n.public
+            } else {
+                want_ids.contains(&n.id)
+                    || (n.public
+                        && !n.group.is_empty()
+                        && want_groups.iter().any(|g| g.eq_ignore_ascii_case(&n.group)))
+            };
+            if !matched {
+                continue;
+            }
+            ids.insert(n.id);
+            let node_sla = sla.get(&n.id).copied().unwrap_or((None, None));
+            if let Some(pct) = node_sla.0 {
+                sla_sum += pct;
+                sla_count += 1;
+            }
+            let mut view = node_view(
+                n,
+                agents.get(&n.id),
+                traffic.get(&n.id).unwrap_or(&none),
+                node_sla,
+                false,
+                now,
+                &hub,
+            );
+            if !page.show_hardware {
+                view.price = 0.0;
+                view.currency = "";
+                view.billing_cycle = "";
+                view.expires_at = None;
+                view.expires_in = None;
+                view.cpu_name = "";
+                view.os = "";
+                view.kernel = "";
+                view.virt = "";
+                if let Some(mv) = &mut view.metrics {
+                    mv.strip_hardware = true;
+                }
+            }
+            if let Ok(val) = serde_json::to_value(&view) {
+                out_nodes.push(val);
+            }
+        }
+        let fleet_sla = if sla_count > 0 {
+            Some(((sla_sum * 100.0) / sla_count as f64).round() / 100.0)
+        } else {
+            None
+        };
+        (out_nodes, ids, fleet_sla)
+    };
+
+    let matrix = if page.show_matrix && !allowed_ids.is_empty() {
+        if let Ok(_permit) = HISTORY_GATE.try_acquire() {
+            let hub_app = app.clone();
+            tokio::task::spawn_blocking(move || {
+                hub_app.db.latency_matrix_filtered(24, false, now_ts, Some(&allowed_ids))
+            })
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or(Value::Null)
+        } else {
+            Value::Null
+        }
+    } else {
+        Value::Null
+    };
+
+    cors_public(Json(json!({
+        "page": {
+            "id": page.id,
+            "slug": page.slug,
+            "title": page.title,
+            "subtitle": page.subtitle,
+            "logo_url": page.logo_url,
+            "show_hardware": page.show_hardware,
+            "show_matrix": page.show_matrix,
+        },
+        "fleet_sla_30d": fleet_sla_30d,
+        "nodes": nodes_json,
+        "incidents": incidents,
+        "matrix": matrix,
+    })))
+}
+
+/// `GET /api/status-pages/{slug}/rss.xml`: RSS 2.0 incident feed for `/s/{slug}`.
+pub async fn status_page_rss(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Path(slug): Path<String>,
+) -> Response {
+    let slug = slug.trim().to_ascii_lowercase();
+    if !valid_slug(&slug) {
+        return cors_public(answer(StatusCode::NOT_FOUND, "状态页不存在"));
+    }
+    let page = match app.db.status_page_by_slug(&slug) {
+        Ok(Some(p)) => p,
+        Ok(None) => return cors_public(answer(StatusCode::NOT_FOUND, "状态页不存在")),
+        Err(e) => return cors_public(fail(e)),
+    };
+    let now_ts = Utc::now().timestamp();
+    let incidents = match app.db.public_incidents(Some(&page.slug), now_ts) {
+        Ok(rows) => rows,
+        Err(e) => return cors_public(fail(e)),
+    };
+
+    let base_url = if !app.site.is_empty() {
+        app.site.trim_end_matches('/').to_owned()
+    } else if let Some(configured) = app.db.get("site_url").filter(|s| !s.trim().is_empty()) {
+        configured.trim().trim_end_matches('/').to_owned()
+    } else if let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()).filter(|h| !h.is_empty())
+    {
+        let scheme = if app.secure_cookies(&headers) { "https" } else { "http" };
+        format!("{scheme}://{host}")
+    } else {
+        "https://localhost".to_owned()
+    };
+
+    let page_link = format!("{base_url}/s/{}", page.slug);
+    let subtitle = if page.subtitle.trim().is_empty() {
+        format!("{} 状态订阅", page.title)
+    } else {
+        page.subtitle.clone()
+    };
+    let build_date = Utc::now().to_rfc2822();
+
+    let mut items_xml = String::new();
+    for inc in &incidents {
+        let pub_date = DateTime::from_timestamp(inc.created_at, 0)
+            .unwrap_or_else(Utc::now)
+            .to_rfc2822();
+        let item_title = xml_escape(&format!("[{} / {}] {}", inc.severity, inc.status, inc.title));
+        let item_desc = xml_escape(&inc.body);
+        let item_link = xml_escape(&page_link);
+        let guid = format!("leeprobe-incident-{}-{}", inc.id, inc.updated_at);
+        items_xml.push_str(&format!(
+            "    <item>\n      <title>{item_title}</title>\n      <link>{item_link}</link>\n      <description>{item_desc}</description>\n      <pubDate>{pub_date}</pubDate>\n      <guid isPermaLink=\"false\">{guid}</guid>\n    </item>\n"
+        ));
+    }
+
+    let xml = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <rss version=\"2.0\">\n  \
+           <channel>\n    \
+             <title>{}</title>\n    \
+             <link>{}</link>\n    \
+             <description>{}</description>\n    \
+             <lastBuildDate>{}</lastBuildDate>\n\
+             {}\
+           </channel>\n\
+         </rss>\n",
+        xml_escape(&page.title),
+        xml_escape(&page_link),
+        xml_escape(&subtitle),
+        xml_escape(&build_date),
+        items_xml,
+    );
+
+    cors_public(([(header::CONTENT_TYPE, "application/rss+xml; charset=utf-8")], xml))
+}
+
+#[derive(Deserialize)]
+pub struct StatusPageBody {
+    slug: String,
+    title: String,
+    #[serde(default)]
+    subtitle: String,
+    #[serde(default)]
+    logo_url: String,
+    #[serde(default, deserialize_with = "string_or_csv_vec")]
+    groups: String,
+    #[serde(default, deserialize_with = "id_vec_or_csv")]
+    node_ids: Vec<i64>,
+    #[serde(default)]
+    show_hardware: bool,
+    #[serde(default = "default_show_matrix")]
+    show_matrix: bool,
+}
+
+fn validate_status_page(body: StatusPageBody) -> Result<db::StatusPageInput, &'static str> {
+    let slug = body.slug.trim().to_ascii_lowercase();
+    if !valid_slug(&slug) {
+        return Err("状态页路径 slug 只能包含小写字母、数字和连字符（1-48 位，首字符为字母或数字）");
+    }
+    let title = body.title.trim().to_owned();
+    if title.is_empty() || title.chars().count() > 80 || title.chars().any(char::is_control) {
+        return Err("状态页标题不能为空，最多 80 个字，且不能含控制字符");
+    }
+    let subtitle = body.subtitle.trim().to_owned();
+    if subtitle.chars().count() > 200 || subtitle.chars().any(char::is_control) {
+        return Err("状态页副标题最多 200 个字，不能含控制字符");
+    }
+    let logo_url = body.logo_url.trim().to_owned();
+    if !logo_url.is_empty() {
+        let valid_logo = logo_url.len() <= 2048
+            && !logo_url.chars().any(char::is_control)
+            && (logo_url.starts_with("https://")
+                || (logo_url.starts_with('/') && !logo_url.starts_with("//"))
+                || logo_url.starts_with("data:image/png;base64,")
+                || logo_url.starts_with("data:image/jpeg;base64,")
+                || logo_url.starts_with("data:image/webp;base64,"));
+        if !valid_logo {
+            return Err("Logo 地址必须是 https:// 链接、站内相对路径或 PNG/JPEG/WebP 图标");
+        }
+    }
+    let groups: String = body
+        .groups
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(",");
+    if groups.len() > 512 || groups.chars().any(char::is_control) {
+        return Err("状态页分组列表过长或包含控制字符");
+    }
+    if body.node_ids.len() > 500 {
+        return Err("单个状态页最多关联 500 个指定节点");
+    }
+    Ok(db::StatusPageInput {
+        slug,
+        title,
+        subtitle,
+        logo_url,
+        groups,
+        node_ids: body.node_ids,
+        show_hardware: body.show_hardware,
+        show_matrix: body.show_matrix,
+    })
+}
+
+pub async fn admin_list_status_pages(_: Admin, State(app): State<Shared>) -> Response {
+    match app.db.status_pages() {
+        Ok(pages) => Json(json!({ "pages": pages })).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+pub async fn admin_create_status_page(
+    _: Admin,
+    State(app): State<Shared>,
+    body: Result<Json<StatusPageBody>, JsonRejection>,
+) -> Response {
+    let Ok(Json(raw)) = body else { return bad("状态页参数格式不对") };
+    let input = match validate_status_page(raw) {
+        Ok(i) => i,
+        Err(msg) => return bad(msg),
+    };
+    match app.db.create_status_page(&input) {
+        Ok(id) => Json(json!({ "ok": true, "id": id })).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+pub async fn admin_update_status_page(
+    _: Admin,
+    State(app): State<Shared>,
+    Path(id): Path<i64>,
+    body: Result<Json<StatusPageBody>, JsonRejection>,
+) -> Response {
+    let Ok(Json(raw)) = body else { return bad("状态页参数格式不对") };
+    let input = match validate_status_page(raw) {
+        Ok(i) => i,
+        Err(msg) => return bad(msg),
+    };
+    match app.db.update_status_page(id, &input) {
+        Ok(true) => Json(json!({ "ok": true, "id": id })).into_response(),
+        Ok(false) => answer(StatusCode::NOT_FOUND, "状态页不存在"),
+        Err(e) => fail(e),
+    }
+}
+
+pub async fn admin_delete_status_page(
+    _: Admin,
+    State(app): State<Shared>,
+    Path(id): Path<i64>,
+) -> Response {
+    match app.db.delete_status_page(id) {
+        Ok(true) => Json(json!({ "ok": true })).into_response(),
+        Ok(false) => answer(StatusCode::NOT_FOUND, "状态页不存在"),
+        Err(e) => fail(e),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct IncidentBody {
+    title: String,
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
+    message: String,
+    #[serde(default)]
+    severity: String,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    page_slug: String,
+    #[serde(default, deserialize_with = "id_vec_or_csv")]
+    node_ids: Vec<i64>,
+}
+
+fn validate_incident(raw: IncidentBody) -> Result<db::IncidentInput, &'static str> {
+    let title = raw.title.trim().to_owned();
+    if title.is_empty() || title.chars().count() > 120 || title.chars().any(char::is_control) {
+        return Err("事件标题不能为空，最多 120 个字，不能含控制字符");
+    }
+    let content = if !raw.body.trim().is_empty() { raw.body } else { raw.message };
+    let body = content.trim().to_owned();
+    if body.chars().count() > 4000
+        || body.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    {
+        return Err("事件详情最多 4000 个字，不能含非法控制字符");
+    }
+    let sev_raw = raw.severity.trim().to_ascii_lowercase();
+    let severity = match sev_raw.as_str() {
+        "" | "warning" | "minor" => "warning",
+        "info" | "notice" => "info",
+        "critical" | "major" => "critical",
+        "maintenance" => "maintenance",
+        _ => return Err("事件级别只能是 info、warning、critical 或 maintenance"),
+    }
+    .to_owned();
+    let st_raw = raw.status.trim().to_ascii_lowercase();
+    let status = match st_raw.as_str() {
+        "" | "investigating" => "investigating",
+        "identified" => "identified",
+        "monitoring" => "monitoring",
+        "scheduled" => "scheduled",
+        "resolved" => "resolved",
+        _ => return Err("事件状态只能是 investigating、identified、monitoring、scheduled 或 resolved"),
+    }
+    .to_owned();
+    let page_slug = raw.page_slug.trim().to_ascii_lowercase();
+    if !page_slug.is_empty() && !valid_slug(&page_slug) {
+        return Err("关联状态页 slug 格式不合法");
+    }
+    if raw.node_ids.len() > 500 {
+        return Err("关联节点过多");
+    }
+    Ok(db::IncidentInput {
+        title,
+        body,
+        severity,
+        status,
+        page_slug,
+        node_ids: raw.node_ids,
+    })
+}
+
+pub async fn admin_list_incidents(_: Admin, State(app): State<Shared>) -> Response {
+    match app.db.incidents() {
+        Ok(incidents) => Json(json!({ "incidents": incidents })).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+pub async fn admin_create_incident(
+    _: Admin,
+    State(app): State<Shared>,
+    body: Result<Json<IncidentBody>, JsonRejection>,
+) -> Response {
+    let Ok(Json(raw)) = body else { return bad("事件参数格式不对") };
+    let input = match validate_incident(raw) {
+        Ok(i) => i,
+        Err(msg) => return bad(msg),
+    };
+    match app.db.create_incident(&input) {
+        Ok(id) => Json(json!({ "ok": true, "id": id })).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+pub async fn admin_update_incident(
+    _: Admin,
+    State(app): State<Shared>,
+    Path(id): Path<i64>,
+    body: Result<Json<IncidentBody>, JsonRejection>,
+) -> Response {
+    let Ok(Json(raw)) = body else { return bad("事件参数格式不对") };
+    let input = match validate_incident(raw) {
+        Ok(i) => i,
+        Err(msg) => return bad(msg),
+    };
+    match app.db.update_incident(id, &input) {
+        Ok(true) => Json(json!({ "ok": true, "id": id })).into_response(),
+        Ok(false) => answer(StatusCode::NOT_FOUND, "事件不存在"),
+        Err(e) => fail(e),
+    }
+}
+
+pub async fn admin_delete_incident(
+    _: Admin,
+    State(app): State<Shared>,
+    Path(id): Path<i64>,
+) -> Response {
+    match app.db.delete_incident(id) {
+        Ok(true) => Json(json!({ "ok": true })).into_response(),
+        Ok(false) => answer(StatusCode::NOT_FOUND, "事件不存在"),
+        Err(e) => fail(e),
+    }
+}
+
+// ---- Scoped API Keys, Prometheus `/api/metrics` & OpenAPI `/api/v1/fleet` ----
+
+fn authorized_for_scope(app: &App, headers: &HeaderMap, scope: &str) -> bool {
+    if !from_other_origin(headers) && authed(app, headers) {
+        return true;
+    }
+    let Some(token) = agent_ws::bearer(headers) else {
+        return false;
+    };
+    app.db.verify_api_key(token, scope).unwrap_or(false)
+}
+
+#[derive(Deserialize)]
+pub struct CreateApiKeyBody {
+    name: String,
+    #[serde(default, deserialize_with = "string_or_csv_vec")]
+    scopes: String,
+}
+
+pub async fn list_api_keys(_: Admin, State(app): State<Shared>) -> Response {
+    match app.db.api_keys() {
+        Ok(keys) => Json(json!({ "keys": keys })).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+pub async fn create_api_key(
+    _: Admin,
+    State(app): State<Shared>,
+    body: Result<Json<CreateApiKeyBody>, JsonRejection>,
+) -> Response {
+    let Ok(Json(raw)) = body else { return bad("API Key 参数格式不对") };
+    let name = raw.name.trim();
+    if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
+        return bad("API Key 名称不能为空，最多 64 个字，不能含控制字符");
+    }
+    let mut parsed_scopes = Vec::new();
+    for part in raw.scopes.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let lower = part.to_ascii_lowercase();
+        if !matches!(lower.as_str(), "metrics" | "read") {
+            return bad("API Key 权限范围只能包含 metrics 和 read");
+        }
+        if !parsed_scopes.contains(&lower) {
+            parsed_scopes.push(lower);
+        }
+    }
+    if parsed_scopes.is_empty() {
+        parsed_scopes.push("metrics".to_owned());
+        parsed_scopes.push("read".to_owned());
+    }
+    let scopes_csv = parsed_scopes.join(",");
+    match app.db.create_api_key(name, &scopes_csv) {
+        Ok(created) => Json(created).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+pub async fn delete_api_key(_: Admin, State(app): State<Shared>, Path(id): Path<i64>) -> Response {
+    match app.db.delete_api_key(id) {
+        Ok(true) => Json(json!({ "ok": true })).into_response(),
+        Ok(false) => answer(StatusCode::NOT_FOUND, "API Key 不存在"),
+        Err(e) => fail(e),
+    }
+}
+
+fn prom_escape(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 4);
+    for ch in raw.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            c if c.is_control() => {}
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// `GET /api/metrics`: Prometheus text exposition endpoint (`metrics` scope or Admin).
+pub async fn prometheus_metrics(State(app): State<Shared>, headers: HeaderMap) -> Response {
+    if !authorized_for_scope(&app, &headers, "metrics") {
+        return answer(StatusCode::UNAUTHORIZED, "需要有效的 API Key (metrics) 或管理员登录");
+    }
+    let nodes = match app.db.nodes() {
+        Ok(n) => n,
+        Err(e) => return fail(e),
+    };
+    let traffic = app.db.all_traffic();
+    let now = Utc::now();
+    let hub = app.db.hub_zone();
+    let sla = sla_for_nodes(&app, now, &hub);
+
+    let mut out = String::with_capacity(nodes.len() * 512 + 512);
+    out.push_str("# HELP leeprobe_hub_info Hub version info.\n# TYPE leeprobe_hub_info gauge\n");
+    out.push_str(&format!(
+        "leeprobe_hub_info{{version=\"{}\"}} 1\n",
+        prom_escape(env!("CARGO_PKG_VERSION"))
+    ));
+    out.push_str("# HELP leeprobe_node_online Whether the node is currently connected (1 = online, 0 = offline).\n# TYPE leeprobe_node_online gauge\n");
+    out.push_str("# HELP leeprobe_node_cpu_percent Current CPU usage percent.\n# TYPE leeprobe_node_cpu_percent gauge\n");
+    out.push_str("# HELP leeprobe_node_memory_used_bytes Current memory used in bytes.\n# TYPE leeprobe_node_memory_used_bytes gauge\n");
+    out.push_str("# HELP leeprobe_node_memory_total_bytes Total memory capacity in bytes.\n# TYPE leeprobe_node_memory_total_bytes gauge\n");
+    out.push_str("# HELP leeprobe_node_disk_used_bytes Current disk used in bytes.\n# TYPE leeprobe_node_disk_used_bytes gauge\n");
+    out.push_str("# HELP leeprobe_node_disk_total_bytes Total disk capacity in bytes.\n# TYPE leeprobe_node_disk_total_bytes gauge\n");
+    out.push_str("# HELP leeprobe_node_network_rx_bytes_per_sec Current inbound network rate in bytes/sec.\n# TYPE leeprobe_node_network_rx_bytes_per_sec gauge\n");
+    out.push_str("# HELP leeprobe_node_network_tx_bytes_per_sec Current outbound network rate in bytes/sec.\n# TYPE leeprobe_node_network_tx_bytes_per_sec gauge\n");
+    out.push_str("# HELP leeprobe_node_traffic_month_used_bytes Current billing period metered traffic in bytes.\n# TYPE leeprobe_node_traffic_month_used_bytes gauge\n");
+    out.push_str("# HELP leeprobe_node_traffic_limit_bytes Configured billing period traffic cap in bytes.\n# TYPE leeprobe_node_traffic_limit_bytes gauge\n");
+    out.push_str("# HELP leeprobe_node_temperature_celsius Current hardware temperature in Celsius.\n# TYPE leeprobe_node_temperature_celsius gauge\n");
+    out.push_str("# HELP leeprobe_node_oom_kills_total Cumulative kernel/cgroup OOM kills since boot.\n# TYPE leeprobe_node_oom_kills_total counter\n");
+    out.push_str("# HELP leeprobe_node_sla_30d_percent Rolling 30-day availability percentage.\n# TYPE leeprobe_node_sla_30d_percent gauge\n");
+    out.push_str("# HELP leeprobe_node_service_up Watched service/process/port status (1 = healthy, 0 = down).\n# TYPE leeprobe_node_service_up gauge\n");
+
+    let agents = app.agents.read().unwrap_or_else(|e| e.into_inner());
+    let none = Traffic::default();
+
+    for n in &nodes {
+        let cc = if n.country_pin.is_empty() { &n.country } else { &n.country_pin };
+        let labels = format!(
+            "id=\"{}\",name=\"{}\",group=\"{}\",country=\"{}\"",
+            n.id,
+            prom_escape(&n.name),
+            prom_escape(&n.group),
+            prom_escape(cc),
+        );
+        let agent = agents.get(&n.id);
+        let online = usize::from(agent.is_some());
+        out.push_str(&format!("leeprobe_node_online{{{labels}}} {online}\n"));
+
+        let tr = traffic.get(&n.id).unwrap_or(&none);
+        out.push_str(&format!(
+            "leeprobe_node_traffic_month_used_bytes{{{labels}}} {}\n",
+            tr.month_used(&n.traffic_mode)
+        ));
+        out.push_str(&format!("leeprobe_node_traffic_limit_bytes{{{labels}}} {}\n", n.traffic_limit));
+
+        let mem_total = agent
+            .and_then(|a| a.metrics.as_ref()?.figure("mem_total")?.as_i64())
+            .unwrap_or(n.mem_total);
+        let disk_total = agent
+            .and_then(|a| a.metrics.as_ref()?.figure("disk_total")?.as_i64())
+            .unwrap_or(n.disk_total);
+        out.push_str(&format!("leeprobe_node_memory_total_bytes{{{labels}}} {mem_total}\n"));
+        out.push_str(&format!("leeprobe_node_disk_total_bytes{{{labels}}} {disk_total}\n"));
+
+        if let Some((Some(pct), _)) = sla.get(&n.id) {
+            out.push_str(&format!("leeprobe_node_sla_30d_percent{{{labels}}} {pct:.2}\n"));
+        }
+
+        if let Some(report) = agent.and_then(|a| a.metrics.as_ref()) {
+            if let Some(v) = report.figure("cpu").and_then(serde_json::Number::as_f64) {
+                if v.is_finite() {
+                    out.push_str(&format!("leeprobe_node_cpu_percent{{{labels}}} {v}\n"));
+                }
+            }
+            if let Some(v) = report.figure("mem_used").and_then(serde_json::Number::as_i64) {
+                out.push_str(&format!("leeprobe_node_memory_used_bytes{{{labels}}} {v}\n"));
+            }
+            if let Some(v) = report.figure("disk_used").and_then(serde_json::Number::as_i64) {
+                out.push_str(&format!("leeprobe_node_disk_used_bytes{{{labels}}} {v}\n"));
+            }
+            if let Some(v) = report.figure("net_rx").and_then(serde_json::Number::as_i64) {
+                out.push_str(&format!("leeprobe_node_network_rx_bytes_per_sec{{{labels}}} {v}\n"));
+            }
+            if let Some(v) = report.figure("net_tx").and_then(serde_json::Number::as_i64) {
+                out.push_str(&format!("leeprobe_node_network_tx_bytes_per_sec{{{labels}}} {v}\n"));
+            }
+            if let Some(v) = report.figure("temp").and_then(serde_json::Number::as_f64) {
+                if v.is_finite() {
+                    out.push_str(&format!("leeprobe_node_temperature_celsius{{{labels}}} {v}\n"));
+                }
+            }
+            if let Some(v) = report.figure("oom_kills").and_then(serde_json::Number::as_u64) {
+                out.push_str(&format!("leeprobe_node_oom_kills_total{{{labels}}} {v}\n"));
+            }
+            if let Some(services) = report.services() {
+                for svc in services {
+                    out.push_str(&format!(
+                        "leeprobe_node_service_up{{{labels},service=\"{}\",kind=\"{}\"}} {}\n",
+                        prom_escape(&svc.name),
+                        prom_escape(&svc.kind),
+                        usize::from(svc.ok),
+                    ));
+                }
+            }
+        }
+    }
+    drop(agents);
+
+    (
+        [
+            (header::CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        out,
+    )
+        .into_response()
+}
+
+/// `GET /api/v1/fleet`: read-only JSON fleet overview (`read` scope or Admin).
+pub async fn fleet_overview(State(app): State<Shared>, headers: HeaderMap) -> Response {
+    if !authorized_for_scope(&app, &headers, "read") {
+        return cors_public(answer(
+            StatusCode::UNAUTHORIZED,
+            "需要有效的 API Key (read) 或管理员登录",
+        ));
+    }
+    let nodes = match app.db.nodes() {
+        Ok(n) => n,
+        Err(e) => return cors_public(fail(e)),
+    };
+    let traffic = app.db.all_traffic();
+    let now = Utc::now();
+    let now_ts = now.timestamp();
+    let hub = app.db.hub_zone();
+    let sla = sla_for_nodes(&app, now, &hub);
+    let incidents = app.db.public_incidents(None, now_ts).unwrap_or_default();
+
+    let (views_json, online_count, fleet_sla_30d) = {
+        let agents = app.agents.read().unwrap_or_else(|e| e.into_inner());
+        let none = Traffic::default();
+        let mut list = Vec::with_capacity(nodes.len());
+        let mut online = 0usize;
+        let mut sla_sum = 0.0f64;
+        let mut sla_cnt = 0usize;
+        for n in &nodes {
+            let cur = agents.get(&n.id);
+            if cur.is_some() {
+                online += 1;
+            }
+            let node_sla = sla.get(&n.id).copied().unwrap_or((None, None));
+            if let Some(pct) = node_sla.0 {
+                sla_sum += pct;
+                sla_cnt += 1;
+            }
+            let view = node_view(
+                n,
+                cur,
+                traffic.get(&n.id).unwrap_or(&none),
+                node_sla,
+                false,
+                now,
+                &hub,
+            );
+            if let Ok(val) = serde_json::to_value(&view) {
+                list.push(val);
+            }
+        }
+        let fleet_sla = if sla_cnt > 0 {
+            Some(((sla_sum * 100.0) / sla_cnt as f64).round() / 100.0)
+        } else {
+            None
+        };
+        (list, online, fleet_sla)
+    };
+    let total = nodes.len();
+    cors_public((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "generated_at": now_ts,
+            "summary": {
+                "total": total,
+                "online": online_count,
+                "offline": total.saturating_sub(online_count),
+                "fleet_sla_30d": fleet_sla_30d,
+            },
+            "nodes": views_json,
+            "incidents": incidents,
+        })),
+    ))
+}
+
+// ---- Zero-Trust Ed25519 Signed Remote Ops (`ops_exec` / `ops_result`) ----
+
+#[derive(Deserialize)]
+pub struct OpsRequest {
+    payload_b64: String,
+    sig_b64: String,
+    pubkey_b64: String,
+}
+
+#[derive(Deserialize, Clone)]
+pub struct BatchOpsItem {
+    node_id: i64,
+    payload_b64: String,
+    sig_b64: String,
+    pubkey_b64: String,
+}
+
+#[derive(Deserialize)]
+pub struct BatchOpsRequest {
+    #[serde(default)]
+    items: Vec<BatchOpsItem>,
+    #[serde(default)]
+    node_ids: Vec<i64>,
+    #[serde(default)]
+    payload_b64: String,
+    #[serde(default)]
+    sig_b64: String,
+    #[serde(default)]
+    pubkey_b64: String,
+}
+
+#[derive(Deserialize)]
+struct SignedOpsPayload {
+    v: u8,
+    req_id: String,
+    action: String,
+    #[serde(default)]
+    target: String,
+    exp: i64,
+}
+
+struct VerifiedOpsCall {
+    req_id: String,
+    payload_b64: String,
+    sig_b64: String,
+    pubkey_b64: String,
+}
+
+fn verify_ops_envelope(app: &App, req: &OpsRequest) -> Result<VerifiedOpsCall, (StatusCode, String)> {
+    use base64::Engine;
+    use ring::signature::{UnparsedPublicKey, ED25519};
+
+    let Some(pubkey_bytes) = decode_pubkey_32(&req.pubkey_b64) else {
+        return Err((StatusCode::BAD_REQUEST, "管理员公钥格式不合法（需 32 字节 Ed25519 公钥）".into()));
+    };
+    if let Some(pinned_str) = app.db.get("ops_pubkey").filter(|s| !s.trim().is_empty()) {
+        let Some(pinned_bytes) = decode_pubkey_32(&pinned_str) else {
+            return Err((StatusCode::INTERNAL_SERVER_ERROR, "面板保存的运维公钥配置损坏，请重新保存".into()));
+        };
+        if !crate::auth::constant_eq(&pubkey_bytes, &pinned_bytes) {
+            return Err((StatusCode::FORBIDDEN, "签名公钥与面板绑定的管理员公钥不匹配".into()));
+        }
+    }
+    let payload_trimmed = req.payload_b64.trim();
+    if payload_trimmed.len() > 4096 {
+        return Err((StatusCode::BAD_REQUEST, "签名指令负载过大".into()));
+    }
+    let Some(payload_bytes) = decode_b64_any(payload_trimmed) else {
+        return Err((StatusCode::BAD_REQUEST, "指令负载 Base64 编码不合法".into()));
+    };
+    let Some(sig_bytes) = decode_sig_64(&req.sig_b64) else {
+        return Err((StatusCode::BAD_REQUEST, "Ed25519 签名格式不合法（需 64 字节）".into()));
+    };
+    if UnparsedPublicKey::new(&ED25519, pubkey_bytes)
+        .verify(&payload_bytes, &sig_bytes)
+        .is_err()
+    {
+        return Err((StatusCode::BAD_REQUEST, "Ed25519 指令签名校验失败".into()));
+    }
+    let Ok(parsed) = serde_json::from_slice::<SignedOpsPayload>(&payload_bytes) else {
+        return Err((StatusCode::BAD_REQUEST, "指令负载 JSON 字段不完整".into()));
+    };
+    if parsed.v != 1 {
+        return Err((StatusCode::BAD_REQUEST, "不支持的指令协议版本".into()));
+    }
+    let req_id = parsed.req_id.trim().to_owned();
+    if req_id.is_empty() || req_id.len() > 64 || req_id.chars().any(char::is_control) {
+        return Err((StatusCode::BAD_REQUEST, "指令 req_id 不合法".into()));
+    }
+    if !matches!(parsed.action.as_str(), "inspect_top" | "restart_unit" | "upgrade_agent") {
+        return Err((StatusCode::BAD_REQUEST, "不支持的受控运维动作（仅允许白名单动作）".into()));
+    }
+    if parsed.target.len() > 128 || parsed.target.chars().any(char::is_control) {
+        return Err((StatusCode::BAD_REQUEST, "运维目标参数不合法".into()));
+    }
+    let now = Utc::now().timestamp();
+    if parsed.exp < now.saturating_sub(5) || parsed.exp > now + 300 {
+        return Err((StatusCode::BAD_REQUEST, "签名指令已过期或有效期超过上限（最长 300 秒）".into()));
+    }
+    let pubkey_norm = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(pubkey_bytes);
+    let sig_norm = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sig_bytes);
+    Ok(VerifiedOpsCall {
+        req_id,
+        payload_b64: payload_trimmed.to_owned(),
+        sig_b64: sig_norm,
+        pubkey_b64: pubkey_norm,
+    })
+}
+
+async fn dispatch_ops_to_node(app: Shared, node_id: i64, call: VerifiedOpsCall) -> agent_ws::OpsReply {
+    let key = (node_id, call.req_id.clone());
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    {
+        let mut waiters = crate::db::lock(&app.ops_waiters);
+        if waiters.len() >= 512 {
+            return agent_ws::OpsReply {
+                req_id: call.req_id,
+                ok: false,
+                error: "并发远程运维指令过多，请稍后再试".into(),
+                data: Value::Null,
+            };
+        }
+        waiters.insert(key.clone(), tx);
+    }
+    if !agent_ws::send_ops_exec(&app, node_id, &call.payload_b64, &call.sig_b64, &call.pubkey_b64) {
+        crate::db::lock(&app.ops_waiters).remove(&key);
+        return agent_ws::OpsReply {
+            req_id: call.req_id,
+            ok: false,
+            error: "节点当前离线或旧版本 Agent 不支持零信任运维通道".into(),
+            data: Value::Null,
+        };
+    }
+    match tokio::time::timeout(std::time::Duration::from_secs(15), rx).await {
+        Ok(Ok(reply)) => reply,
+        Ok(Err(_)) => agent_ws::OpsReply {
+            req_id: call.req_id,
+            ok: false,
+            error: "节点在执行指令期间断开了连接".into(),
+            data: Value::Null,
+        },
+        Err(_) => {
+            crate::db::lock(&app.ops_waiters).remove(&key);
+            agent_ws::OpsReply {
+                req_id: call.req_id,
+                ok: false,
+                error: "等待节点执行结果超时（15 秒）".into(),
+                data: Value::Null,
+            }
+        }
+    }
+}
+
+/// `POST /api/nodes/{id}/ops`: dispatches a browser-signed Ed25519 command to one node.
+pub async fn exec_node_ops(
+    _: Admin,
+    State(app): State<Shared>,
+    Path(id): Path<i64>,
+    body: Result<Json<OpsRequest>, JsonRejection>,
+) -> Response {
+    let Ok(Json(req)) = body else { return bad("远程运维请求格式不对") };
+    match app.db.node(id) {
+        Ok(Some(_)) => {}
+        Ok(None) => return no_such_node(),
+        Err(e) => return fail(e),
+    }
+    let call = match verify_ops_envelope(&app, &req) {
+        Ok(c) => c,
+        Err((status, msg)) => {
+            return json_answer(status, json!({ "ok": false, "error": msg, "data": Value::Null }));
+        }
+    };
+    let reply = dispatch_ops_to_node(app, id, call).await;
+    Json(json!({
+        "ok": reply.ok,
+        "error": reply.error,
+        "data": reply.data,
+    }))
+    .into_response()
+}
+
+/// `POST /api/nodes/ops-batch`: dispatches browser-signed Ed25519 commands concurrently across nodes.
+pub async fn exec_batch_ops(
+    _: Admin,
+    State(app): State<Shared>,
+    body: Result<Json<BatchOpsRequest>, JsonRejection>,
+) -> Response {
+    let Ok(Json(req)) = body else { return bad("批量远程运维请求格式不对") };
+    let items: Vec<BatchOpsItem> = if !req.items.is_empty() {
+        req.items
+    } else {
+        req.node_ids
+            .into_iter()
+            .map(|node_id| BatchOpsItem {
+                node_id,
+                payload_b64: req.payload_b64.clone(),
+                sig_b64: req.sig_b64.clone(),
+                pubkey_b64: req.pubkey_b64.clone(),
+            })
+            .collect()
+    };
+    if items.is_empty() || items.len() > 64 {
+        return bad("批量运维单次请选择 1 到 64 个节点");
+    }
+
+    let mut tasks = Vec::with_capacity(items.len());
+    for item in items {
+        let hub = app.clone();
+        tasks.push(tokio::spawn(async move {
+            let single = OpsRequest {
+                payload_b64: item.payload_b64,
+                sig_b64: item.sig_b64,
+                pubkey_b64: item.pubkey_b64,
+            };
+            match verify_ops_envelope(&hub, &single) {
+                Ok(call) => {
+                    let reply = dispatch_ops_to_node(hub, item.node_id, call).await;
+                    json!({
+                        "node_id": item.node_id,
+                        "ok": reply.ok,
+                        "error": reply.error,
+                        "data": reply.data,
+                    })
+                }
+                Err((_, msg)) => json!({
+                    "node_id": item.node_id,
+                    "ok": false,
+                    "error": msg,
+                    "data": Value::Null,
+                }),
+            }
+        }));
+    }
+
+    let mut results = Vec::with_capacity(tasks.len());
+    for handle in tasks {
+        match handle.await {
+            Ok(val) => results.push(val),
+            Err(_) => results.push(json!({
+                "ok": false,
+                "error": "任务执行异常终止",
+                "data": Value::Null,
+            })),
+        }
+    }
+    Json(json!({ "results": results })).into_response()
 }
 
 #[cfg(test)]
@@ -3726,11 +5388,13 @@ mod tests {
                 "the premise is the operator's to restate"
             );
 
-            // The database and its journal are the only files that may remain.
+            // The database, its envelope keyring and its journal are the only files that may remain.
             let left: Vec<String> = std::fs::read_dir(&dir)
                 .unwrap()
                 .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
-                .filter(|name| !matches!(name.as_str(), "live.db" | "live.db-wal" | "live.db-shm"))
+                .filter(|name| {
+                    !matches!(name.as_str(), "live.db" | "live.db-wal" | "live.db-shm" | "live.db.key")
+                })
                 .collect();
             assert!(left.is_empty(), "left beside the database (dropped: {dropped}): {left:?}");
         }
@@ -3774,14 +5438,18 @@ mod tests {
             "disks": [{"fs": "ext4", "mount": "/", "total": 100, "used": 50}],
             "containers": [{"cpu": 0.5, "image": "nginx:alpine", "mem": 1024, "name": "web", "state": "running", "status": "Up 1d"}],
             "gpus": [{"mem_total": 24000, "mem_used": 4000, "name": "RTX 4090", "power_w": 120.0, "temp": 55.0, "util": 25.0}],
+            "routes": [{"carrier": "CT", "detail": "59.43.* Direct", "line": "CN2 GIA", "rtt_ms": 34}],
+            "services": [{"detail": "active", "kind": "systemd", "name": "nginx", "ok": true, "target": "systemd:nginx"}],
             "smart": [{"device": "nvme0n1", "health": "ok", "model": "990 PRO", "power_hours": 100, "temp": 40.0, "wear_pct": 1}],
+            "unlocks": [{"region": "SG", "service": "Netflix", "status": "ok"}],
             "net_rx_total": 1,
             "net_tx_total": 1,
             "cpu": 12.5
         });
         for key in PUBLIC_METRICS.iter().filter(|k| {
             !agent_ws::INJECTED.contains(k)
-                && !["load", "disks", "containers", "gpus", "smart", "cpu"].contains(k)
+                && !["load", "disks", "containers", "gpus", "routes", "services", "smart", "unlocks", "cpu"]
+                    .contains(k)
         }) {
             report[key] = json!(1);
         }
@@ -4724,8 +6392,10 @@ mod tests {
             "ipv6_auto",
             "ipv6_pin",
             "notify",
+            "probe_extra",
             "remark",
             "traffic_reset_time",
+            "watch_targets",
         ];
         let view = &visible_nodes(&app, false).unwrap()[0];
         assert_eq!(keys(view), public);
@@ -5457,8 +7127,10 @@ mod tests {
             crate::auth::GITHUB_IDS,
             crate::auth::TOTP_SECRET,
             crate::auth::TOTP_RECOVERY,
+            crate::auth::TOTP_LAST_STEP,
             crate::db::ROLLED,
             crate::notify::TRAFFIC_ALERTED,
+            crate::notify::DIGEST_SENT,
             "no_such_key",
         ];
         for key in internal.iter().copied().chain(issued.iter().map(String::as_str)) {
@@ -5765,5 +7437,300 @@ mod tests {
         assert_eq!(me_json["passkey_enabled"], false);
         assert_eq!(me_json["oidc_enabled"], true);
         assert_eq!(me_json["oidc_name"], "企业飞书 SSO");
+    }
+
+    #[tokio::test]
+    async fn v4_delta_ws_status_pages_rss_scoped_api_keys_metrics_fleet_and_ed25519_ops_work() {
+        use base64::Engine;
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+
+        let _serial = HISTORY_TESTS.lock().await;
+        let app = std::sync::Arc::new(app_with_site("https://hub.example.com"));
+        let n1 = app
+            .db
+            .create_node(
+                &Node {
+                    name: "HK CN2".into(),
+                    public: true,
+                    group: "香港".into(),
+                    price: 19.99,
+                    currency: "USD".into(),
+                    billing_cycle: "monthly".into(),
+                    expires_at: Some("2027-06-01".into()),
+                    remark: "private ssh port 22022".into(),
+                    ..Default::default()
+                },
+                "tok-hk-1",
+            )
+            .unwrap();
+        let n2 = node(&app, "Priv Node", false);
+        app.db
+            .save_facts(
+                n1,
+                &json!({"os": "Debian 12", "kernel": "6.6.0", "cpu_name": "EPYC 9654", "virt": "KVM"}),
+                "198.51.100.10",
+                "",
+            )
+            .unwrap();
+        let _held = connect(&app, n1, full_report());
+
+        // 1. Delta WebSocket state engine (`build_delta_frame`):
+        let mut delta_state = DeltaState::default();
+        let first_raw = build_delta_frame(&app, false, &mut delta_state);
+        let first: Value = serde_json::from_str(&first_raw).unwrap();
+        assert_eq!(first["type"], "snapshot");
+        assert_eq!(first["nodes"].as_array().unwrap().len(), 1);
+        assert_eq!(first["incidents"], json!([]));
+
+        // Unchanged tick -> empty upserts, no incidents key
+        let quiet_raw = build_delta_frame(&app, false, &mut delta_state);
+        let quiet: Value = serde_json::from_str(&quiet_raw).unwrap();
+        assert_eq!(quiet["type"], "delta");
+        assert!(quiet["upserts"].as_array().unwrap().is_empty());
+        assert!(quiet.get("incidents").is_none());
+
+        // Fast-only gauge change (`cpu` & `net_rx` change) -> `node` MUST be omitted!
+        let mut fast_rep = full_report();
+        fast_rep["cpu"] = json!(88.4);
+        fast_rep["net_rx"] = json!(98_304);
+        let _held2 = connect(&app, n1, fast_rep);
+        let fast_delta: Value = serde_json::from_str(&build_delta_frame(&app, false, &mut delta_state)).unwrap();
+        assert_eq!(fast_delta["upserts"].as_array().unwrap().len(), 1);
+        assert_eq!(fast_delta["upserts"][0]["id"], n1);
+        assert_eq!(fast_delta["upserts"][0]["fast"]["cpu"], 88.4);
+        assert_eq!(fast_delta["upserts"][0]["fast"]["net_rx"], 98_304);
+        assert!(
+            fast_delta["upserts"][0].get("node").is_none(),
+            "fast-only tick must omit full NodeView: {fast_delta}"
+        );
+
+        // Slow field change (`public_remark` updated) -> `node` MUST be included!
+        let patch: NodePatch = serde_json::from_value(json!({"public_remark": "BGP 优化"})).unwrap();
+        app.db.update_node(n1, &patch).unwrap();
+        let slow_delta: Value = serde_json::from_str(&build_delta_frame(&app, false, &mut delta_state)).unwrap();
+        assert_eq!(slow_delta["upserts"][0]["node"]["public_remark"], "BGP 优化");
+
+        // 2. Curated Public Status Pages (`/s/{slug}`), Hardware Stripping & RSS 2.0:
+        app.db.set("public_page", "off").unwrap();
+        let create_sp = admin_create_status_page(
+            Admin,
+            State(app.clone()),
+            Ok(Json(StatusPageBody {
+                slug: "vip-hk".into(),
+                title: "香港客户状态页 <VIP>".into(),
+                subtitle: "核心线路实时健康".into(),
+                logo_url: String::new(),
+                groups: "香港".into(),
+                node_ids: vec![],
+                show_hardware: false,
+                show_matrix: true,
+            })),
+        )
+        .await;
+        assert_eq!(create_sp.status(), StatusCode::OK);
+
+        let inc_res = admin_create_incident(
+            Admin,
+            State(app.clone()),
+            Ok(Json(IncidentBody {
+                title: "海底光缆维护 <APG>".into(),
+                body: "预计持续 2 小时 & 自动切换备用路由".into(),
+                message: String::new(),
+                severity: "maintenance".into(),
+                status: "scheduled".into(),
+                page_slug: "vip-hk".into(),
+                node_ids: vec![n1],
+            })),
+        )
+        .await;
+        assert_eq!(inc_res.status(), StatusCode::OK);
+
+        // Accessible even when global `public_page == "off"`, and strips hardware & billing!
+        let sp_res = public_status_page(State(app.clone()), Path("vip-hk".into())).await;
+        assert_eq!(sp_res.status(), StatusCode::OK);
+        let sp_json: Value =
+            serde_json::from_slice(&axum::body::to_bytes(sp_res.into_body(), 65_536).await.unwrap()).unwrap();
+        assert_eq!(sp_json["page"]["slug"], "vip-hk");
+        assert_eq!(sp_json["nodes"].as_array().unwrap().len(), 1);
+        let sp_node = &sp_json["nodes"][0];
+        assert_eq!(sp_node["price"], 0.0);
+        assert_eq!(sp_node["currency"], "");
+        assert_eq!(sp_node["billing_cycle"], "");
+        assert_eq!(sp_node["expires_at"], Value::Null);
+        assert_eq!(sp_node["expires_in"], Value::Null);
+        assert_eq!(sp_node["cpu_name"], "");
+        assert_eq!(sp_node["os"], "");
+        assert_eq!(sp_node["kernel"], "");
+        assert_eq!(sp_node["virt"], "");
+        for stripped in ["containers", "containers_running", "containers_total", "disks", "gpus", "smart"] {
+            assert!(sp_node["metrics"].get(stripped).is_none(), "{stripped} must be stripped");
+        }
+        assert!(sp_node["metrics"].get("routes").is_some());
+        assert_eq!(sp_json["incidents"].as_array().unwrap().len(), 1);
+
+        let rss_res = status_page_rss(State(app.clone()), HeaderMap::new(), Path("vip-hk".into())).await;
+        assert_eq!(rss_res.status(), StatusCode::OK);
+        assert_eq!(rss_res.headers()[header::CONTENT_TYPE], "application/rss+xml; charset=utf-8");
+        let rss_xml =
+            String::from_utf8(axum::body::to_bytes(rss_res.into_body(), 65_536).await.unwrap().to_vec())
+                .unwrap();
+        assert!(rss_xml.contains("<rss version=\"2.0\">"));
+        assert!(rss_xml.contains("&lt;VIP&gt;") && rss_xml.contains("&lt;APG&gt;") && rss_xml.contains("&amp;"));
+        assert!(!rss_xml.contains("<VIP>"));
+
+        // 3. Scoped API Keys (`lp_...`), `/api/metrics` & `/api/v1/fleet`:
+        let mk_key = |name: &str, scopes: &str| {
+            let app = app.clone();
+            let name = name.to_owned();
+            let scopes = scopes.to_owned();
+            async move {
+                let res = create_api_key(
+                    Admin,
+                    State(app),
+                    Ok(Json(CreateApiKeyBody { name, scopes })),
+                )
+                .await;
+                assert_eq!(res.status(), StatusCode::OK);
+                serde_json::from_slice::<Value>(&axum::body::to_bytes(res.into_body(), 4096).await.unwrap())
+                    .unwrap()
+            }
+        };
+        let prom_key = mk_key("Grafana", "metrics").await;
+        let read_key = mk_key("Automation", "read").await;
+        let bearer_hdr = |tok: &str| {
+            let mut h = HeaderMap::new();
+            h.insert(header::AUTHORIZATION, format!("Bearer {tok}").parse().unwrap());
+            h
+        };
+
+        assert_eq!(prometheus_metrics(State(app.clone()), HeaderMap::new()).await.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            prometheus_metrics(State(app.clone()), bearer_hdr(read_key["key"].as_str().unwrap()))
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let prom_ok =
+            prometheus_metrics(State(app.clone()), bearer_hdr(prom_key["key"].as_str().unwrap())).await;
+        assert_eq!(prom_ok.status(), StatusCode::OK);
+        let prom_text =
+            String::from_utf8(axum::body::to_bytes(prom_ok.into_body(), 65_536).await.unwrap().to_vec())
+                .unwrap();
+        assert!(prom_text.contains("leeprobe_node_online{id=\"1\",name=\"HK CN2\""));
+        assert!(prom_text.contains("leeprobe_node_oom_kills_total{"));
+        assert!(prom_text.contains("leeprobe_node_service_up{"));
+
+        assert_eq!(
+            fleet_overview(State(app.clone()), bearer_hdr(prom_key["key"].as_str().unwrap()))
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let fleet_ok =
+            fleet_overview(State(app.clone()), bearer_hdr(read_key["key"].as_str().unwrap())).await;
+        assert_eq!(fleet_ok.status(), StatusCode::OK);
+        let fleet_body =
+            String::from_utf8(axum::body::to_bytes(fleet_ok.into_body(), 65_536).await.unwrap().to_vec())
+                .unwrap();
+        assert!(!fleet_body.contains("tok-hk-1") && !fleet_body.contains("198.51.100.10") && !fleet_body.contains("22022"));
+        let fleet_json: Value = serde_json::from_str(&fleet_body).unwrap();
+        assert_eq!(fleet_json["summary"]["total"], 2);
+        assert_eq!(fleet_json["summary"]["online"], 1);
+
+        assert_eq!(
+            delete_api_key(Admin, State(app.clone()), Path(read_key["id"].as_i64().unwrap())).await.status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            fleet_overview(State(app.clone()), bearer_hdr(read_key["key"].as_str().unwrap()))
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        // 4. Zero-Trust Ed25519 Signed Remote Ops (`exec_node_ops`):
+        let rng = ring::rand::SystemRandom::new();
+        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+        let pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        let pub_hex = hex::encode(pair.public_key().as_ref());
+        assert_eq!(
+            save_settings(
+                Admin,
+                State(app.clone()),
+                HeaderMap::new(),
+                Json(json!({ "ops_pubkey": pub_hex, "digest_schedule": "daily", "digest_hour": "8" })),
+            )
+            .await
+            .status(),
+            StatusCode::OK
+        );
+
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+        let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::channel(8);
+        app.agents
+            .write()
+            .unwrap()
+            .insert(n2, crate::agent_ws::Agent::with_cmd(99, tx, cmd_tx));
+
+        let payload_json = json!({
+            "v": 1,
+            "req_id": "req-ops-001",
+            "action": "inspect_top",
+            "target": "",
+            "exp": Utc::now().timestamp() + 60,
+        })
+        .to_string();
+        let payload_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(payload_json.as_bytes());
+        let sig = pair.sign(payload_json.as_bytes());
+        let sig_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sig.as_ref());
+        let pub_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(pair.public_key().as_ref());
+
+        // Tampered signature is rejected before reaching agent
+        let bad_ops = exec_node_ops(
+            Admin,
+            State(app.clone()),
+            Path(n2),
+            Ok(Json(OpsRequest {
+                payload_b64: payload_b64.clone(),
+                sig_b64: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([0u8; 64]),
+                pubkey_b64: pub_b64.clone(),
+            })),
+        )
+        .await;
+        assert_eq!(bad_ops.status(), StatusCode::BAD_REQUEST);
+
+        // Simulate agent replying on `ops_waiters` once it receives `ops_exec`
+        let hub_for_agent = app.clone();
+        tokio::spawn(async move {
+            let outbound = cmd_rx.recv().await.expect("agent receives ops_exec");
+            let rpc: Value = serde_json::from_str(&outbound).unwrap();
+            assert_eq!(rpc["method"], "ops_exec");
+            let waiter = crate::db::lock(&hub_for_agent.ops_waiters)
+                .remove(&(n2, "req-ops-001".to_owned()))
+                .expect("registered waiter");
+            let _ = waiter.send(crate::agent_ws::OpsReply {
+                req_id: "req-ops-001".into(),
+                ok: true,
+                error: String::new(),
+                data: json!({"processes": [{"pid": 1, "name": "systemd", "cpu": 0.1, "mem": 4096}]}),
+            });
+        });
+
+        let ok_ops = exec_node_ops(
+            Admin,
+            State(app.clone()),
+            Path(n2),
+            Ok(Json(OpsRequest {
+                payload_b64,
+                sig_b64,
+                pubkey_b64: pub_b64,
+            })),
+        )
+        .await;
+        assert_eq!(ok_ops.status(), StatusCode::OK);
+        let ops_body: Value =
+            serde_json::from_slice(&axum::body::to_bytes(ok_ops.into_body(), 8192).await.unwrap()).unwrap();
+        assert_eq!(ops_body["ok"], true);
+        assert_eq!(ops_body["data"]["processes"][0]["name"], "systemd");
     }
 }

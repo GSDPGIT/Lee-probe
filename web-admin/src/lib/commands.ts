@@ -2,9 +2,6 @@ import { provisioningSite } from "./api.ts"
 
 export type CommandPlatform = "unix" | "windows"
 
-// Each command runs the hub's own install.sh (Unix: Linux systemd / Alpine OpenRC /
-// OpenWrt procd / macOS launchd / FreeBSD rc.d) or install.ps1 (Windows PowerShell)
-// and is offered only on an https domain entry.
 function scriptCommand(site: string, args: (site: string) => string[]) {
   site = provisioningSite(site)
   return site && `curl -fsSL ${site}/install.sh | sh -s -- ${args(site).join(" ")}`
@@ -17,25 +14,38 @@ function psScriptCommand(site: string, args: (site: string) => string[]) {
   return `powershell -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm '${site}/install.ps1'))) ${suffix}"`
 }
 
-// Built here rather than fetched: the install dialog reads the token on its own,
-// so viewing an install command is a read rather than an action. Reissuing one to
-// display it would take the running agent offline.
+const SAFE_PUBKEY = /^[A-Za-z0-9+/=_-]{32,128}$/
+
+function pubkeyArg(pubkey: string | undefined, ps = false) {
+  const clean = pubkey?.trim() ?? ""
+  if (!clean || !SAFE_PUBKEY.test(clean)) return []
+  return [ps ? `-AdminPubkey '${clean}'` : `--admin-pubkey ${clean}`]
+}
+
 export function installCommand(
   site: string,
   token: string,
   seconds: number | undefined,
   iface: string | undefined,
   platform: CommandPlatform = "unix",
+  adminPubkey?: string,
 ) {
   if (platform === "windows") {
     return psScriptCommand(site, (s) => [
-      `--server '${s}'`,
-      `--token '${token}'`,
+      `-Server '${s}'`,
+      `-Token '${token}'`,
       ...psIntervalArg(seconds),
       ...psIfaceArg(iface),
+      ...pubkeyArg(adminPubkey, true),
     ])
   }
-  return scriptCommand(site, (s) => [`--server ${s}`, `--token ${token}`, ...intervalArg(seconds), ...ifaceArg(iface)])
+  return scriptCommand(site, (s) => [
+    `--server ${s}`,
+    `--token ${token}`,
+    ...intervalArg(seconds),
+    ...ifaceArg(iface),
+    ...pubkeyArg(adminPubkey, false),
+  ])
 }
 
 function intervalArg(seconds: number | undefined) {
@@ -43,7 +53,7 @@ function intervalArg(seconds: number | undefined) {
 }
 
 function psIntervalArg(seconds: number | undefined) {
-  return seconds === undefined ? [] : [`--interval ${seconds}`]
+  return seconds === undefined ? [] : [`-Interval ${seconds}`]
 }
 
 function ifaceArg(iface: string | undefined) {
@@ -51,36 +61,43 @@ function ifaceArg(iface: string | undefined) {
 }
 
 function psIfaceArg(iface: string | undefined) {
-  return iface === undefined ? [] : [`--iface '${iface}'`]
+  return iface === undefined ? [] : [`-Iface '${iface}'`]
 }
 
-// One command for a batch of machines.
 export function registerCommand(
   site: string,
   key: string,
   seconds: number | undefined,
   iface: string | undefined,
   platform: CommandPlatform = "unix",
+  adminPubkey?: string,
 ) {
   if (platform === "windows") {
     return psScriptCommand(site, (s) => [
-      `--server '${s}'`,
-      `--register '${key}'`,
+      `-Server '${s}'`,
+      `-Register '${key}'`,
       ...psIntervalArg(seconds),
       ...psIfaceArg(iface),
+      ...pubkeyArg(adminPubkey, true),
     ])
   }
-  return scriptCommand(site, (s) => [`--server ${s}`, `--register ${key}`, ...intervalArg(seconds), ...ifaceArg(iface)])
+  return scriptCommand(site, (s) => [
+    `--server ${s}`,
+    `--register ${key}`,
+    ...intervalArg(seconds),
+    ...ifaceArg(iface),
+    ...pubkeyArg(adminPubkey, false),
+  ])
 }
 
 export function uninstallCommand(site: string, platform: CommandPlatform = "unix") {
   return platform === "windows"
-    ? psScriptCommand(site, () => ["--uninstall"])
+    ? psScriptCommand(site, () => ["-Uninstall"])
     : scriptCommand(site, () => ["--uninstall"])
 }
 
 export function upgradeCommand(site: string, platform: CommandPlatform = "unix") {
   return platform === "windows"
-    ? psScriptCommand(site, () => ["--upgrade"])
+    ? psScriptCommand(site, () => ["-Upgrade"])
     : scriptCommand(site, () => ["--upgrade"])
 }

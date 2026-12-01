@@ -2,7 +2,15 @@ import { memo } from "@/lib/memo"
 import { useEffect, useMemo, useState } from "preact/hooks"
 import { api, type HistoryResponse, type Node } from "@/lib/api"
 import type { TargetCurrency } from "@/lib/config"
-import { CountryFlag, RemarkPills, StatusBadge, TempBadge, WorkloadBadges } from "@/components/Badges"
+import {
+  carrierName,
+  CountryFlag,
+  RemarkPills,
+  routePillClass,
+  StatusBadge,
+  TempBadge,
+  WorkloadBadges,
+} from "@/components/Badges"
 import { LatencyChart, ResourceCharts } from "@/components/Charts"
 import {
   IconActivity,
@@ -12,11 +20,14 @@ import {
   IconGpu,
   IconHardDrive,
   IconRefresh,
+  IconRoute,
   IconServer,
   IconShare,
+  IconShield,
+  IconSparkles,
   OsIcon,
 } from "@/components/Icons"
-import { Meter, UptimeBars } from "@/components/Meter"
+import { Meter, slaBarTone } from "@/components/Meter"
 import { cn } from "@/lib/cn"
 import {
   baseOf,
@@ -37,6 +48,61 @@ import {
   shortMoney,
 } from "@/lib/format"
 import { windows } from "@/lib/chartMath"
+
+function DetailedUptimeStrip({
+  bars,
+  sla,
+  online,
+}: {
+  bars?: number[] | null
+  sla?: number | null
+  online: boolean
+}) {
+  const list =
+    bars && bars.length === 30
+      ? bars
+      : Array.from({ length: 30 }, (_, i) => (i === 29 ? (online ? 100 : 0) : 255))
+  const now = Date.now()
+  return (
+    <div className="surface p-4">
+      <div className="mb-2.5 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <span className="text-xs font-medium text-foreground">近 30 天逐日可用性 (SLA)</span>
+          <span className="text-[11px] text-muted-foreground">悬停查看单日在线健康度</span>
+        </div>
+        <span
+          className={cn(
+            "tnum text-sm font-semibold",
+            sla == null ? "text-muted-foreground" : sla >= 99 ? "text-online" : sla >= 95 ? "text-warn" : "text-danger",
+          )}
+        >
+          {sla != null ? `${sla.toFixed(2)}%` : "统计中"}
+        </span>
+      </div>
+      <div className="grid grid-cols-30 gap-1">
+        {list.map((v, idx) => {
+          const daysAgo = 29 - idx
+          const dateStr = new Date(now - daysAgo * 86_400_000).toLocaleDateString("zh-CN", {
+            month: "2-digit",
+            day: "2-digit",
+          })
+          const tip = v === 255 ? `${dateStr} · 未建档` : `${dateStr} · 在线率 ${v}%`
+          return (
+            <div
+              key={idx}
+              title={tip}
+              className={cn("group relative h-7 rounded-[3px] transition-transform hover:scale-y-115", slaBarTone(v))}
+            />
+          )
+        })}
+      </div>
+      <div className="mt-1.5 flex justify-between text-[11px] text-muted-foreground">
+        <span>29 天前</span>
+        <span>今日</span>
+      </div>
+    </div>
+  )
+}
 
 function smartHealthBadge(health: string) {
   const h = (health || "ok").toLowerCase()
@@ -79,6 +145,10 @@ export function NodeDetail({
   const containers = m?.containers ?? []
   const cRunning = m?.containers_running ?? containers.filter((c) => c.state === "running").length
   const cTotal = m?.containers_total ?? containers.length
+  const routes = m?.routes ?? []
+  const unlocks = m?.unlocks ?? []
+  const services = m?.services ?? []
+  const hasServiceOrOom = services.length > 0 || (m?.oom_kills !== undefined && m.oom_kills >= 0)
 
   return (
     <div className="space-y-4">
@@ -121,7 +191,7 @@ export function NodeDetail({
       </div>
 
       {/* 30-Day Interactive SLA Availability Strip */}
-      <UptimeBars bars={node.uptime_bars} sla={node.sla_30d} online={node.online} detailed />
+      <DetailedUptimeStrip bars={node.uptime_bars} sla={node.sla_30d} online={node.online} />
 
       {/* 4-Card Deep Hardware, Storage Mounts & Billing Spec Bento */}
       <div className="grid gap-3.5 md:grid-cols-2 xl:grid-cols-4">
@@ -312,6 +382,177 @@ export function NodeDetail({
           </div>
         </div>
       </div>
+
+      {/* v4.0 Carrier Return-Routes, Streaming/AI Unlocks & Watched Services + OOM Health */}
+      {(routes.length > 0 || unlocks.length > 0) && (
+        <div className={cn("grid gap-3.5", routes.length > 0 && unlocks.length > 0 ? "lg:grid-cols-2" : "grid-cols-1")}>
+          {/* Carrier Return-Route Fingerprint Panel */}
+          {routes.length > 0 && (
+            <div className="surface space-y-3 p-4">
+              <div className="flex items-center justify-between text-xs">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
+                  <IconRoute className="size-4 text-[oklch(0.74_0.15_80)]" />
+                  三网回程路由指纹 ({routes.length} 线路)
+                </span>
+                <span className="text-[11px] text-muted-foreground">回程 ASN / 下一跳指纹</span>
+              </div>
+              <div className="grid gap-2.5 sm:grid-cols-3">
+                {routes.map((r, idx) => (
+                  <div
+                    key={`${r.carrier}-${idx}`}
+                    className="flex flex-col justify-between gap-2 rounded-xl border border-border/70 bg-muted/25 p-3"
+                  >
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="text-xs font-semibold text-foreground">
+                        {carrierName(r.carrier)} ({r.carrier})
+                      </span>
+                      {r.rtt_ms != null && (
+                        <span className="tnum rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-foreground/85">
+                          {r.rtt_ms} ms
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className={cn(
+                          "inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-semibold ring-1 ring-inset",
+                          routePillClass(r.line),
+                        )}
+                      >
+                        {r.line}
+                      </span>
+                    </div>
+                    <div className="truncate font-mono text-[10.5px] text-muted-foreground" title={r.detail}>
+                      {r.detail || "直连路由"}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Streaming & AI Unlock Matrix Panel */}
+          {unlocks.length > 0 && (
+            <div className="surface space-y-3 p-4">
+              <div className="flex items-center justify-between text-xs">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
+                  <IconSparkles className="size-4 text-online" />
+                  流媒体与 AI 解锁检测
+                </span>
+                <span className="tnum text-[11px] text-muted-foreground">
+                  已解锁 {unlocks.filter((u) => u.status === "ok" || u.status === "org").length} / {unlocks.length}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                {unlocks.map((u, idx) => {
+                  const isOk = u.status === "ok"
+                  const isOrg = u.status === "org"
+                  return (
+                    <div
+                      key={`${u.service}-${idx}`}
+                      className={cn(
+                        "flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-xs",
+                        isOk
+                          ? "border-online/25 bg-online/[0.04]"
+                          : isOrg
+                            ? "border-warn/30 bg-warn/[0.04]"
+                            : "border-border/70 bg-muted/20 opacity-75",
+                      )}
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate font-semibold text-foreground">{u.service}</div>
+                        <div className="mt-0.5 text-[10px] text-muted-foreground">
+                          {isOk ? "原生全量解锁" : isOrg ? "仅自制剧 (Org)" : "未解锁"}
+                        </div>
+                      </div>
+                      <span
+                        className={cn(
+                          "shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-semibold ring-1 ring-inset",
+                          isOk
+                            ? "bg-online/14 text-online ring-online/28"
+                            : isOrg
+                              ? "bg-warn/15 text-warn ring-warn/30"
+                              : "bg-danger/12 text-danger ring-danger/25",
+                        )}
+                      >
+                        {isOk ? (u.region ? `✓ ${u.region}` : "✓ OK") : isOrg ? (u.region || "ORG") : "✕ NO"}
+                      </span>
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Watched Services & Kernel OOM Health Panel */}
+      {hasServiceOrOom && (
+        <div className="surface space-y-3 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
+              <IconShield className="size-4 text-brand" />
+              关键服务进程守护与内核 OOM 健康
+            </span>
+            <div className="tnum flex flex-wrap items-center gap-2 text-[11px]">
+              {m?.oom_kills !== undefined && (
+                <span
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-medium ring-1 ring-inset",
+                    m.oom_kills > 0
+                      ? "bg-danger/14 font-semibold text-danger ring-danger/30"
+                      : "bg-online/12 text-online ring-online/25",
+                  )}
+                >
+                  {m.oom_kills > 0 ? `⚠ 累计 OOM Kill ×${m.oom_kills}` : "✓ 内核零 OOM Kill"}
+                </span>
+              )}
+              {services.length > 0 && (
+                <span className="rounded-full bg-muted px-2.5 py-0.5 font-medium text-foreground/85">
+                  正常 {services.filter((s) => s.ok).length} / 总计 {services.length}
+                </span>
+              )}
+            </div>
+          </div>
+
+          {services.length > 0 && (
+            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+              {services.map((s, idx) => (
+                <div
+                  key={`${s.target}-${idx}`}
+                  className={cn(
+                    "flex items-center justify-between gap-2.5 rounded-xl border px-3 py-2.5 text-xs",
+                    s.ok ? "border-border/70 bg-muted/20" : "border-danger/35 bg-danger/[0.05]",
+                  )}
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className={cn("size-2 shrink-0 rounded-full", s.ok ? "bg-online dot-pulse" : "bg-danger")} />
+                      <span className="truncate font-semibold text-foreground" title={s.name}>
+                        {s.name}
+                      </span>
+                      <span className="rounded bg-muted px-1 py-px font-mono text-[9px] uppercase text-muted-foreground">
+                        {s.kind}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground" title={s.target}>
+                      {s.target}
+                    </div>
+                  </div>
+                  <span
+                    className={cn(
+                      "shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold",
+                      s.ok ? "bg-online/12 text-online" : "bg-danger/15 text-danger",
+                    )}
+                  >
+                    {s.detail || (s.ok ? "active" : "down")}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* v3.0 Deep Hardware & Container Observability Panels (Rendered only when data is reported) */}
       {(gpus.length > 0 || smartList.length > 0) && (

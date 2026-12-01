@@ -6,6 +6,7 @@ import {
   BillingBadges,
   CountryFlag,
   RemarkPills,
+  RouteUnlockPills,
   StatusBadge,
   TempBadge,
   WorkloadBadges,
@@ -161,8 +162,9 @@ const LiveBentoCard = memo(function LiveBentoCard({
           </div>
         </div>
 
-        {/* Capsule tags split from `public_remark` */}
+        {/* Capsule tags split from `public_remark` & v4.0 Carrier Route / Streaming Unlock pills */}
         <RemarkPills node={node} />
+        {m && <RouteUnlockPills routes={m.routes} unlocks={m.unlocks} />}
       </div>
 
       {/* Metrics Body */}

@@ -11,7 +11,7 @@ import { Command, ConfirmDialog, copy, Field, OptionRow, Segments } from "@/comp
 import { nameText } from "@/components/pickers"
 import { api, badIfaceName, currentIface, type IfaceChoice, ifaceChoice, ifaceSpec, type Node } from "@/lib/api"
 import { type CommandPlatform, installCommand, registerCommand } from "@/lib/commands"
-import type { Settings } from "@/lib/settings"
+import { type Settings, useSettings } from "@/lib/settings"
 
 const PLATFORM_TABS: { key: CommandPlatform; label: string }[] = [
   { key: "unix", label: "Linux / macOS / BSD" },
@@ -122,12 +122,16 @@ export function RegisterDialog({ site, reg, onClose }: {
   const [platform, setPlatform] = useState<CommandPlatform>("unix")
   const iface = useIfaceOption(undefined)
   const interval = useIntervalOption()
-  const command = reg.left > 0 && iface.valid ? registerCommand(site, reg.key, interval.flag, iface.flag, platform) : ""
+  const pubkey = usePubkeyOption()
+  const command =
+    reg.left > 0 && iface.valid && pubkey.valid
+      ? registerCommand(site, reg.key, interval.flag, iface.flag, platform, pubkey.flag)
+      : ""
   const clock = `${Math.floor(reg.left / 60)}:${String(reg.left % 60).padStart(2, "0")}`
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent onOpenAutoFocus={(e) => e.preventDefault()} className="sm:max-w-xl">
+      <DialogContent onOpenAutoFocus={(e) => e.preventDefault()} className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl">
         <DialogHeader>
           <DialogTitle>批量添加</DialogTitle>
         </DialogHeader>
@@ -141,6 +145,7 @@ export function RegisterDialog({ site, reg, onClose }: {
             <h3 className="text-sm font-medium">安装选项</h3>
             <IntervalOption option={interval} batch />
             <IfaceOption option={iface} batch />
+            <PubkeyOption option={pubkey} />
           </section>
           {reg.left > 0 ? (
             <section className="space-y-2.5 border-t pt-5">
@@ -282,6 +287,65 @@ function IfaceOption({ option, batch = false }: { option: ReturnType<typeof useI
   )
 }
 
+const PUBKEY_PATTERN = /^([0-9a-fA-F]{64}|[A-Za-z0-9+/_-]{43}={0,2})$/
+
+function usePubkeyOption() {
+  const { s } = useSettings(true)
+  const configured = String(s?.ops_pubkey ?? "").trim()
+  const [override, setOverride] = useState<boolean | null>(null)
+  const [custom, setCustom] = useState<string | null>(null)
+  const on = override ?? configured !== ""
+  const value = (custom ?? configured).trim()
+  const valid = !on || PUBKEY_PATTERN.test(value)
+  return {
+    on,
+    setOn: setOverride,
+    value: custom ?? configured,
+    setValue: setCustom,
+    configured,
+    valid,
+    flag: on && valid && value ? value : undefined,
+  }
+}
+
+function PubkeyOption({ option }: { option: ReturnType<typeof usePubkeyOption> }) {
+  const { on, setOn, value, setValue, configured, valid } = option
+  return (
+    <OptionRow
+      title="注入零信任运维公钥 (--admin-pubkey)"
+      hint={
+        on
+          ? configured
+            ? "已自动带入「设置」页配置的 Ed25519 公钥，装好即可使用进程巡检与服务重启"
+            : "填入 64 位 Hex 或 Base64URL 公钥（也可先去「设置」页一键生成密钥对）"
+          : "关闭时不启用远程轻运维；Agent 默认拒绝任何未签名的运维指令"
+      }
+      toggle
+      below={
+        on && (
+          <div className="space-y-1.5">
+            <Input
+              value={value}
+              onChange={(e) => setValue(e.target.value)}
+              spellCheck={false}
+              aria-invalid={!valid}
+              placeholder="64 位十六进制 Ed25519 公钥"
+              className="bg-background font-mono text-xs"
+            />
+            {!valid && (
+              <p className="text-xs text-destructive">
+                请填写有效的 32 字节 Ed25519 公钥（64 位十六进制或 43 位 Base64URL）
+              </p>
+            )}
+          </div>
+        )
+      }
+    >
+      <Switch checked={on} onCheckedChange={setOn} />
+    </OptionRow>
+  )
+}
+
 export function InstallDialog({ node, site, onClose, onRotated }: {
   node: Node
   site: string
@@ -297,10 +361,8 @@ export function InstallDialog({ node, site, onClose, onRotated }: {
   const [confirmRotate, setConfirmRotate] = useState(false)
   const iface = useIfaceOption(currentIface(node))
   const interval = useIntervalOption(node.interval)
+  const pubkey = usePubkeyOption()
 
-  // Read as the dialog opens rather than carried in the node list, where it
-  // would share an answer with strings agents report. A token rotated meanwhile
-  // is newer and kept.
   useEffect(() => {
     let live = true
     api<{ token: string }>(`/nodes/${node.id}/token`)
@@ -309,8 +371,17 @@ export function InstallDialog({ node, site, onClose, onRotated }: {
     return () => { live = false }
   }, [node.id])
 
-  const command = token && iface.valid ? installCommand(site, token, interval.flag, iface.flag, platform) : ""
-  const placeholder = token ? "网卡名有误，改正后显示命令" : unread ? `读取凭证失败：${unread}` : "正在读取凭证…"
+  const command =
+    token && iface.valid && pubkey.valid
+      ? installCommand(site, token, interval.flag, iface.flag, platform, pubkey.flag)
+      : ""
+  const placeholder = token
+    ? !iface.valid
+      ? "网卡名有误，改正后显示命令"
+      : "运维公钥格式有误，改正后显示命令"
+    : unread
+      ? `读取凭证失败：${unread}`
+      : "正在读取凭证…"
 
   async function rotate() {
     setRotating(true)
@@ -333,11 +404,9 @@ export function InstallDialog({ node, site, onClose, onRotated }: {
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent onOpenAutoFocus={(e) => e.preventDefault()} className="sm:max-w-xl">
+      <DialogContent onOpenAutoFocus={(e) => e.preventDefault()} className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl">
         <DialogHeader>
           <DialogTitle>{nameText(node.name)}</DialogTitle>
-          {/* The one place a single node's agent version is shown, and what an
-              issue report asks for. Empty until the node has reported once. */}
           {node.agent_version && <DialogDescription className="tnum">当前 agent v{node.agent_version}</DialogDescription>}
         </DialogHeader>
         <div className="space-y-5">
@@ -345,6 +414,7 @@ export function InstallDialog({ node, site, onClose, onRotated }: {
             <h3 className="text-sm font-medium">安装选项</h3>
             <IntervalOption option={interval} />
             <IfaceOption option={iface} />
+            <PubkeyOption option={pubkey} />
           </section>
           <section className="space-y-2.5 border-t pt-5">
             <div className="flex flex-wrap items-center justify-between gap-2">

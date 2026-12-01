@@ -27,6 +27,7 @@ macro_rules! refuse {
 mod agent_ws;
 mod api;
 mod auth;
+mod crypto;
 mod db;
 mod frontend;
 mod notify;
@@ -78,6 +79,11 @@ pub struct App {
     pub throttle: auth::Throttle,
     /// Single-use WebAuthn challenge pool for Passkey registration and sign-in.
     pub challenges: auth::Challenges,
+    /// Serializes TOTP verification and `totp_last_step` persistence so a 6-digit
+    /// code cannot succeed twice concurrently within the same 30-second window.
+    pub totp_step_lock: Mutex<()>,
+    /// In-flight zero-trust `ops_exec` calls awaiting `ops_result` from agents.
+    pub ops_waiters: Mutex<HashMap<(i64, String), tokio::sync::oneshot::Sender<agent_ws::OpsReply>>>,
     /// Failed agent registrations, counted separately from failed sign-ins: the
     /// two have different threat models, and a batch install run with a stale
     /// key must not lock the operator out of the panel.
@@ -137,6 +143,8 @@ impl App {
             live_running: AtomicBool::new(false),
             throttle: auth::Throttle::default(),
             challenges: auth::Challenges::default(),
+            totp_step_lock: Mutex::default(),
+            ops_waiters: Mutex::default(),
             registrations: auth::Throttle::default(),
             http,
             site,
@@ -253,6 +261,11 @@ pub fn hub_repo() -> String {
 /// The one-line installer pasted onto a new VPS.
 async fn install_script() -> Response {
     ([(header::CONTENT_TYPE, "text/x-shellscript")], include_str!("../../install.sh")).into_response()
+}
+
+/// The one-line PowerShell installer pasted onto a Windows machine.
+async fn install_ps1() -> Response {
+    ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], include_str!("../../install.ps1")).into_response()
 }
 
 /// Where the hub fetches an agent release, behind the panel's GitHub proxy when
@@ -781,6 +794,11 @@ fn router(app: Shared) -> Router {
         .route("/api/nodes", get(api::nodes))
         .route("/api/nodes/{id}/metrics", get(api::metrics))
         .route("/api/latency-matrix", get(api::latency_matrix))
+        .route("/api/incidents", get(api::public_incidents))
+        .route("/api/status-pages/{slug}", get(api::public_status_page))
+        .route("/api/status-pages/{slug}/rss.xml", get(api::status_page_rss))
+        .route("/api/metrics", get(api::prometheus_metrics))
+        .route("/api/v1/fleet", get(api::fleet_overview))
         .route("/api/badge/summary.svg", get(api::badge_summary))
         .route("/api/badge/node/{tail}", get(api::badge_node))
         .route("/api/ws", get(api::live_ws))
@@ -806,18 +824,35 @@ fn router(app: Shared) -> Router {
         .route("/api/register-window", post(api::open_register).delete(api::close_register))
         .route("/api/nodes/order", put(api::reorder_nodes))
         .route("/api/nodes/batch", put(api::update_nodes).post(api::batch_nodes))
+        .route("/api/nodes/ops-batch", post(api::exec_batch_ops))
         .route("/api/nodes/{id}", put(api::update_node).delete(api::delete_node))
+        .route("/api/nodes/{id}/ops", post(api::exec_node_ops))
         .route("/api/nodes/{id}/token", get(api::node_token).post(api::reset_token))
         .route("/api/nodes/{id}/traffic", put(api::patch_traffic))
         .route("/api/nodes/{id}/ping-tasks", put(api::set_node_ping_tasks))
         .route("/api/ping-tasks", get(api::ping_tasks).post(api::save_ping_task).put(api::save_ping_task))
         .route("/api/ping-tasks/order", put(api::reorder_ping_tasks))
         .route("/api/ping-tasks/{id}", put(api::update_ping_task).delete(api::delete_ping_task))
+        .route("/api/admin/status-pages", get(api::admin_list_status_pages).post(api::admin_create_status_page))
+        .route(
+            "/api/admin/status-pages/{id}",
+            put(api::admin_update_status_page).delete(api::admin_delete_status_page),
+        )
+        .route("/api/admin/incidents", get(api::admin_list_incidents).post(api::admin_create_incident))
+        .route(
+            "/api/admin/incidents/{id}",
+            put(api::admin_update_incident).delete(api::admin_delete_incident),
+        )
+        .route("/api/api-keys", get(api::list_api_keys).post(api::create_api_key))
+        .route("/api/api-keys/{id}", delete(api::delete_api_key))
         .route("/api/sessions", get(api::sessions))
         .route("/api/sessions/{id}", delete(api::delete_session))
         .route("/api/settings", get(api::settings).put(api::save_settings))
         .route("/api/version", get(api::versions))
         .route("/api/notify/test", post(notify::test))
+        .route("/api/notify/digest-test", post(notify::digest_test))
+        .route("/api/notify-logs", get(notify::list_logs).delete(notify::clear_logs))
+        .route("/api/notify-logs/{id}/retry", post(notify::retry_log))
         .route("/api/notify-channels", get(notify::list_channels).post(notify::create_channel))
         .route("/api/notify-channels/{id}", put(notify::update_channel).delete(notify::delete_channel))
         .route("/api/notify-channels/{id}/test", post(notify::test_channel))
@@ -859,6 +894,7 @@ fn router(app: Shared) -> Router {
                 .route("/api/agent/echo", get(agent_ws::echo))
                 .route("/api/agent/register", post(api::agent_register))
                 .route("/install.sh", get(install_script))
+                .route("/install.ps1", get(install_ps1))
                 .route("/agent/{arch}", get(agent_binary))
                 .layer(tower_http::limit::RequestBodyLimitLayer::new(64 * 1024))
                 .with_state(app.clone()),
@@ -1164,6 +1200,11 @@ async fn housekeeping(app: Shared) {
             Ok(None) => {}
             Err(e) => warn!("expiry digest failed: {e:#}"),
         }
+        match notify::fleet_digest(&app, Utc::now()) {
+            Ok(Some(note)) => notify::send(&app, note),
+            Ok(None) => {}
+            Err(e) => warn!("fleet digest failed: {e:#}"),
+        }
         let hour = Utc::now().timestamp().div_euclid(3_600);
         if folded.replace(hour) == Some(hour) {
             tokio::time::sleep(until_next_quarter(Utc::now())).await;
@@ -1392,6 +1433,26 @@ mod tests {
         script.headers_mut().insert(header::ACCEPT_ENCODING, header::HeaderValue::from_static("gzip"));
         let script = routes.clone().oneshot(script).await.unwrap();
         assert_eq!(script.headers().get(header::CONTENT_ENCODING).map(|v| v.as_bytes()), Some(&b"gzip"[..]));
+
+        let ps1 = routes.clone().oneshot(request("GET", "/install.ps1", 0, "none")).await.unwrap();
+        assert_eq!(ps1.status(), StatusCode::OK);
+        assert_eq!(
+            ps1.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+            Some("text/plain; charset=utf-8")
+        );
+
+        for gated in [
+            "/api/metrics",
+            "/api/v1/fleet",
+            "/api/admin/status-pages",
+            "/api/admin/incidents",
+            "/api/notify-logs",
+            "/api/api-keys",
+        ] {
+            assert_eq!(send("GET", gated, 0, "same-origin").await.0, StatusCode::UNAUTHORIZED, "{gated}");
+        }
+        assert_eq!(send("GET", "/api/incidents", 0, "none").await.0, StatusCode::OK);
+        assert_eq!(send("GET", "/s/vip-hk", 0, "none").await.0, StatusCode::OK);
     }
 
     fn app(site: &str) -> App {

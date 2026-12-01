@@ -1,8 +1,20 @@
 import { describe, expect, it } from "vitest"
 import { createElement } from "preact"
-import { groupsOf, safeNodes, sample, speedHistory, type Node } from "./api"
+import {
+  applyWsFrame,
+  groupsOf,
+  incidentBody,
+  isIncidentActive,
+  safeNodes,
+  sample,
+  speedHistory,
+  type Incident,
+  type Node,
+} from "./api"
 import { normalizeConfig } from "./config"
 import { memo } from "./memo"
+import { carrierName, routePillClass, unlockShortLabel } from "../components/Badges"
+import { formatIncidentTimestamp, incidentSeverityMeta, incidentStatusMeta } from "../components/StatusPage"
 import {
   baseOf,
   bytes,
@@ -249,5 +261,243 @@ describe("api safety, fleet status & theme config validation", () => {
     )
     expect(parts).toEqual(["1 维护中", "1 离线"])
     expect(normalizeConfig({ default_view: "map" }).default_view).toBe("map")
+  })
+})
+
+describe("v4.0 incremental WS delta lossless merge & status page helpers", () => {
+  const makeRichNode = (id: number, name: string): Node =>
+    ({
+      id,
+      name,
+      sort: id,
+      public: true,
+      online: true,
+      country: "US",
+      group: "北美核心",
+      public_remark: "CN2 GIA | DMIT",
+      mute_until: 0,
+      sla_30d: 99.98,
+      uptime_bars: Array.from({ length: 30 }, () => 100),
+      last_seen: 1764615000,
+      last_seen_ago: 0,
+      os: "Debian GNU/Linux 13",
+      kernel: "6.12.6-amd64",
+      arch: "x86_64",
+      virt: "kvm",
+      cpu_name: "AMD EPYC 9654",
+      cpu_cores: 4,
+      mem_total: 8 * 1024 ** 3,
+      swap_total: 1024 ** 3,
+      disk_total: 80 * 1024 ** 3,
+      agent_version: "4.0.0",
+      price: 39.9,
+      currency: "USD",
+      billing_cycle: "yearly",
+      expires_at: "2027-06-01",
+      expires_in: 180,
+      traffic_limit: 1024 ** 4,
+      traffic_mode: "sum",
+      traffic_reset_day: 1,
+      total_rx: 5000,
+      total_tx: 6000,
+      month_rx: 1000,
+      month_tx: 2000,
+      month_used: 3000,
+      month_start: "2026-12-01",
+      day_rx: 100,
+      day_tx: 200,
+      metrics: {
+        uptime: 3600,
+        cpu: 10.5,
+        cpu_steal: 0.2,
+        cpu_iowait: 0.4,
+        load: [0.42, 0.38, 0.31],
+        mem_total: 8 * 1024 ** 3,
+        mem_used: 2 * 1024 ** 3,
+        mem_cached: 1024 ** 3,
+        swap_total: 1024 ** 3,
+        swap_used: 0,
+        disk_total: 80 * 1024 ** 3,
+        disk_used: 20 * 1024 ** 3,
+        disks: [{ mount: "/", fs: "ext4", total: 80 * 1024 ** 3, used: 20 * 1024 ** 3 }],
+        net_rx: 1024,
+        net_tx: 2048,
+        total_rx: 5000,
+        total_tx: 6000,
+        month_rx: 1000,
+        month_tx: 2000,
+        tcp: 24,
+        udp: 6,
+        procs: 105,
+        temp: 44.5,
+        oom_kills: 0,
+        containers_running: 2,
+        containers_total: 2,
+        containers: [{ name: "nginx", state: "running", cpu: 1.2, mem: 32 * 1024 ** 2 }],
+        gpus: [{ name: "RTX 4090", util: 55, mem_used: 8 * 1024 ** 3, mem_total: 24 * 1024 ** 3, temp: 62 }],
+        smart: [{ device: "nvme0n1", model: "Samsung 990 PRO", health: "ok", wear_pct: 2, power_hours: 3200 }],
+        routes: [{ carrier: "CT", detail: "59.43.* Direct", line: "CN2 GIA", rtt_ms: 132 }],
+        unlocks: [{ region: "US", service: "Netflix", status: "ok" }],
+        services: [{ detail: "active", kind: "systemd", name: "nginx", ok: true, target: "systemd:nginx" }],
+      },
+    }) as Node
+
+  it("applies snapshot, merges fast-only deltas losslessly, replaces full nodes, and prunes removed IDs", () => {
+    const n1 = makeRichNode(1, "LA · CN2 GIA")
+    const n2 = makeRichNode(2, "Tokyo · SoftBank")
+    const inc: Incident = {
+      id: 10,
+      title: "Planned Route Optimization",
+      status: "monitoring",
+      severity: "maintenance",
+      message: "BGP convergence test",
+      created_at: 1764615000,
+    }
+
+    // 1. Snapshot frame
+    const snap = applyWsFrame(null, { type: "snapshot", nodes: [n1, n2], incidents: [inc] })
+    expect(snap.nodes).toHaveLength(2)
+    expect(snap.incidents).toEqual([inc])
+
+    // 2. Fast-only delta on node #1 (no `node` object attached)
+    const afterFast = applyWsFrame(snap.nodes, {
+      type: "delta",
+      ts: 1764615002,
+      upserts: [
+        {
+          id: 1,
+          online: true,
+          last_seen: 1764615002,
+          last_seen_ago: 0,
+          mute_until: 0,
+          day_rx: 150,
+          day_tx: 260,
+          month_rx: 1050,
+          month_tx: 2060,
+          month_used: 3110,
+          total_rx: 5050,
+          total_tx: 6060,
+          fast: {
+            uptime: 3602,
+            cpu: 48.8,
+            mem_used: 3 * 1024 ** 3,
+            net_rx: 98_304,
+            net_tx: 49_152,
+            disk_used: 21 * 1024 ** 3,
+            swap_used: 128,
+            tcp: 39,
+            udp: 11,
+            procs: 112,
+            temp: 51.2,
+            oom_kills: 2,
+          },
+        },
+      ],
+      removed: [],
+    })
+
+    const merged1 = afterFast.nodes[0]
+    expect(merged1.metrics?.cpu).toBe(48.8)
+    expect(merged1.metrics?.net_rx).toBe(98_304)
+    expect(merged1.metrics?.oom_kills).toBe(2)
+    expect(merged1.month_used).toBe(3110)
+    expect(merged1.total_rx).toBe(5050)
+    // Verify slow arrays & SLA fields are 100% preserved!
+    expect(merged1.sla_30d).toBe(99.98)
+    expect(merged1.uptime_bars).toHaveLength(30)
+    expect(merged1.metrics?.disks).toEqual(n1.metrics?.disks)
+    expect(merged1.metrics?.containers).toEqual(n1.metrics?.containers)
+    expect(merged1.metrics?.gpus).toEqual(n1.metrics?.gpus)
+    expect(merged1.metrics?.smart).toEqual(n1.metrics?.smart)
+    expect(merged1.metrics?.routes).toEqual(n1.metrics?.routes)
+    expect(merged1.metrics?.unlocks).toEqual(n1.metrics?.unlocks)
+    expect(merged1.metrics?.services).toEqual(n1.metrics?.services)
+    expect(merged1.metrics?.load).toEqual([0.42, 0.38, 0.31])
+    expect(afterFast.incidents).toBeUndefined()
+
+    // 3. Full-node upsert (updating node #2 name + inserting node #3) + pruning removed node #1
+    const n2Updated = { ...n2, name: "Tokyo · Pro v4" }
+    const n3New = makeRichNode(3, "Frankfurt · 9929")
+    const afterFullAndPrune = applyWsFrame(afterFast.nodes, {
+      type: "delta",
+      ts: 1764615004,
+      upserts: [
+        {
+          id: 2,
+          online: true,
+          last_seen: 1764615004,
+          day_rx: 0,
+          day_tx: 0,
+          month_rx: 0,
+          month_tx: 0,
+          total_rx: 0,
+          total_tx: 0,
+          node: n2Updated,
+        },
+        {
+          id: 3,
+          online: true,
+          last_seen: 1764615004,
+          day_rx: 0,
+          day_tx: 0,
+          month_rx: 0,
+          month_tx: 0,
+          total_rx: 0,
+          total_tx: 0,
+          node: n3New,
+        },
+      ],
+      removed: [1],
+    })
+
+    expect(afterFullAndPrune.nodes.map((n) => n.id)).toEqual([2, 3])
+    expect(afterFullAndPrune.nodes[0].name).toBe("Tokyo · Pro v4")
+    expect(afterFullAndPrune.nodes[1].name).toBe("Frankfurt · 9929")
+
+    // 4. Offline transition via delta (`online: false, fast: null`)
+    const afterOffline = applyWsFrame(afterFullAndPrune.nodes, {
+      type: "delta",
+      ts: 1764615006,
+      upserts: [
+        {
+          id: 2,
+          online: false,
+          last_seen: 1764615000,
+          last_seen_ago: 6,
+          day_rx: 10,
+          day_tx: 20,
+          month_rx: 100,
+          month_tx: 200,
+          total_rx: 500,
+          total_tx: 600,
+          fast: null,
+        },
+      ],
+      removed: [],
+    })
+    expect(afterOffline.nodes[0].online).toBe(false)
+    expect(afterOffline.nodes[0].metrics).toBeNull()
+    expect(afterOffline.nodes[0].sla_30d).toBe(99.98)
+  })
+
+  it("formats v4.0 route pills, unlock labels, and incident status helpers", () => {
+    expect(carrierName("CT")).toBe("电信")
+    expect(carrierName("CU")).toBe("联通")
+    expect(carrierName("CM")).toBe("移动")
+    expect(routePillClass("CN2 GIA")).toContain("80")
+    expect(routePillClass("CU 9929")).toContain("225")
+    expect(routePillClass("CMIN2")).toContain("275")
+    expect(unlockShortLabel({ region: "SG", service: "Netflix", status: "ok" })).toBe("NF SG")
+    expect(unlockShortLabel({ region: "US", service: "ChatGPT", status: "ok" })).toBe("GPT US")
+
+    expect(isIncidentActive({ id: 1, title: "A", status: "investigating", created_at: 1000 })).toBe(true)
+    expect(isIncidentActive({ id: 2, title: "B", status: "resolved", created_at: 1000 })).toBe(false)
+    expect(
+      isIncidentActive({ id: 3, title: "C", status: "monitoring", created_at: 1000, resolved_at: 1200 }),
+    ).toBe(false)
+    expect(incidentBody({ id: 1, title: "A", status: "monitoring", created_at: 1, body: "  hello  " })).toBe("hello")
+    expect(incidentStatusMeta("investigating").label).toBe("正在排查")
+    expect(incidentSeverityMeta("critical")?.label).toBe("严重故障")
+    expect(formatIncidentTimestamp(1764615000)).toMatch(/\d{2}/)
   })
 })

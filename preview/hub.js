@@ -2,8 +2,8 @@
 // in the theme's own page, it answers the public API reads a theme may make from
 // deterministic generated data through fetch, XMLHttpRequest and WebSocket.
 // Values follow the clock, so a theme polling or listening on the socket sees
-// them move. Updated for Lee-probe v3.0 (GPUs, Containers, SMART, Maintenance,
-// ICMP/Jitter & live SVG Status Badges).
+// them move. Updated for Lee-probe v4.0 (Delta WS Stream, Public Status Pages &
+// RSS, Incidents, Carrier Routes, Streaming/AI Unlocks, Service Watch & OOM).
 
 (() => {
   "use strict"
@@ -228,6 +228,104 @@
       ]
     }
 
+    // v4.0 Carrier Return-Route Fingerprints (`routes`)
+    if (id === 1) {
+      extras.routes = [
+        { carrier: "CT", detail: "221.111.* SoftBank Direct", line: "SoftBank", rtt_ms: 46 },
+        { carrier: "CU", detail: "221.111.* SoftBank Direct", line: "SoftBank", rtt_ms: 51 },
+        { carrier: "CM", detail: "223.120.* HK-TYO CMI", line: "CMI", rtt_ms: 58 },
+      ]
+    } else if (id === 2) {
+      extras.routes = [
+        { carrier: "CT", detail: "223.120.* CMI Direct", line: "CMI", rtt_ms: 32 },
+        { carrier: "CU", detail: "219.158.* AS4837 Direct", line: "4837", rtt_ms: 38 },
+        { carrier: "CM", detail: "223.120.* AS58453 Direct", line: "CMI", rtt_ms: 19 },
+      ]
+    } else if (id === 4) {
+      extras.routes = [
+        { carrier: "CT", detail: "112.174.* KT Kornet", line: "KT Direct", rtt_ms: 44 },
+        { carrier: "CU", detail: "218.105.* AS9929", line: "9929", rtt_ms: 49 },
+      ]
+    } else if (id === 5 || id === 17) {
+      extras.routes = [
+        { carrier: "CT", detail: "59.43.* AS4809 Direct", line: "CN2 GIA", rtt_ms: 132 },
+        { carrier: "CU", detail: "218.105.* AS9929 Direct", line: "9929", rtt_ms: 139 },
+        { carrier: "CM", detail: "223.120.* AS58807 Direct", line: "CMIN2", rtt_ms: 144 },
+      ]
+    } else if (id === 6 || id === 10) {
+      extras.routes = [
+        { carrier: "CT", detail: "59.43.* AS4809 Direct", line: id === 10 ? "CN2 GIA" : "9929", rtt_ms: id === 10 ? 158 : 141 },
+        { carrier: "CU", detail: "218.105.* AS9929 Direct", line: "9929", rtt_ms: id === 10 ? 162 : 136 },
+        { carrier: "CM", detail: "223.120.* AS58807", line: "CMIN2", rtt_ms: id === 10 ? 168 : 151 },
+      ]
+    }
+
+    // v4.0 Streaming & AI Unlocks (`unlocks`)
+    if (id === 1) {
+      extras.unlocks = [
+        { region: "JP", service: "Netflix", status: "ok" },
+        { region: "JP", service: "ChatGPT", status: "ok" },
+        { region: "JP", service: "Claude", status: "ok" },
+        { region: "JP", service: "Disney+", status: "ok" },
+        { region: "JP", service: "YouTube", status: "ok" },
+        { region: "JP", service: "TikTok", status: "ok" },
+      ]
+    } else if (id === 2) {
+      extras.unlocks = [
+        { region: "HK", service: "Netflix", status: "org" },
+        { region: "HK", service: "Disney+", status: "ok" },
+        { region: "HK", service: "YouTube", status: "ok" },
+        { region: "", service: "ChatGPT", status: "no" },
+      ]
+    } else if (id === 4) {
+      extras.unlocks = [
+        { region: "KR", service: "Netflix", status: "ok" },
+        { region: "KR", service: "ChatGPT", status: "ok" },
+        { region: "KR", service: "Claude", status: "ok" },
+        { region: "KR", service: "YouTube", status: "ok" },
+      ]
+    } else if (id === 5 || id === 6 || id === 10) {
+      const reg = id === 10 ? "GB" : "US"
+      extras.unlocks = [
+        { region: reg, service: "Netflix", status: "ok" },
+        { region: reg, service: "ChatGPT", status: "ok" },
+        { region: reg, service: "Claude", status: "ok" },
+        { region: reg, service: "Disney+", status: id === 6 ? "org" : "ok" },
+        { region: reg, service: "YouTube", status: "ok" },
+        { region: reg, service: "TikTok", status: "ok" },
+      ]
+    }
+
+    // v4.0 Watched Services (`services`) & Kernel OOM Kills (`oom_kills`)
+    if (id === 1) {
+      extras.oom_kills = 0
+      extras.services = [
+        { detail: "active", kind: "systemd", name: "vllm", ok: true, target: "systemd:vllm" },
+        { detail: "active", kind: "systemd", name: "caddy", ok: true, target: "systemd:caddy" },
+        { detail: "listening", kind: "port", name: "443", ok: true, target: "port:443" },
+      ]
+    } else if (id === 2 || id === 5) {
+      extras.oom_kills = 0
+      extras.services = [
+        { detail: "active", kind: "systemd", name: "nginx", ok: true, target: "systemd:nginx" },
+        { detail: "running", kind: "proc", name: "xray", ok: true, target: "proc:xray" },
+        { detail: "listening", kind: "port", name: "443", ok: true, target: "port:443" },
+      ]
+    } else if (id === 7) {
+      extras.oom_kills = 2
+      extras.services = [
+        { detail: "active", kind: "systemd", name: "docker", ok: true, target: "systemd:docker" },
+        { detail: "running", kind: "proc", name: "nvidia-persistenced", ok: true, target: "proc:nvidia-persistenced" },
+        { detail: "closed", kind: "port", name: "9100", ok: false, target: "port:9100" },
+      ]
+    } else if (id === 10) {
+      extras.oom_kills = 0
+      extras.services = [
+        { detail: "active", kind: "systemd", name: "haproxy", ok: true, target: "systemd:haproxy" },
+        { detail: "active", kind: "systemd", name: "keepalived", ok: true, target: "systemd:keepalived" },
+      ]
+    }
+
     return extras
   }
 
@@ -331,7 +429,7 @@
       mem_total: memTotal,
       swap_total: GiB,
       disk_total: diskTotal,
-      agent_version: "3.0.0",
+      agent_version: "4.0.0",
       ...(state === "fresh"
         ? { last_seen: 0, last_seen_ago: null }
         : { last_seen: online ? now : now - OFFLINE_FOR, last_seen_ago: online ? 0 : OFFLINE_FOR }),
@@ -355,9 +453,182 @@
     }
   }
 
+  function buildIncidents(now) {
+    return [
+      {
+        id: 2,
+        title: "法兰克福可用区 (DE-CIX) 9929 回程路由演练观察",
+        status: "monitoring",
+        severity: "maintenance",
+        message: "法兰克福节点正在执行例行 BGP / 9929 回程收敛优化演练，亚太与北美主力可用区流量零受影响。",
+        created_at: now - 2400,
+        updated_at: now - 480,
+        resolved_at: null,
+      },
+      {
+        id: 1,
+        title: "新加坡 Equinix SG1 上游海缆波分倒换已恢复",
+        status: "resolved",
+        severity: "minor",
+        message: "上游运营商已完成主备波分路由倒换，跨洲往返延迟与丢包率均已恢复基线水平。",
+        created_at: now - 4 * 86400,
+        updated_at: now - 4 * 86400 + 1950,
+        resolved_at: now - 4 * 86400 + 1950,
+      },
+    ]
+  }
+
+  function stripNodeHardware(n) {
+    const m = n.metrics
+      ? {
+          ...n.metrics,
+          containers: undefined,
+          containers_running: undefined,
+          containers_total: undefined,
+          gpus: undefined,
+          smart: undefined,
+          disks: undefined,
+        }
+      : null
+    return {
+      ...n,
+      price: 0,
+      currency: "",
+      expires_at: null,
+      expires_in: null,
+      billing_months: 0,
+      cpu_name: "",
+      os: "",
+      kernel: "",
+      virt: "",
+      metrics: m,
+    }
+  }
+
+  function buildStatusPage(slug, url) {
+    const now = Math.floor(Date.now() / 1000)
+    const showHardware = slug === "hw-lab" || url.searchParams.get("hw") === "1"
+    const rawNodes = NODES.slice(0, 10).map((n) => node(n, now))
+    const nodes = showHardware ? rawNodes : rawNodes.map(stripNodeHardware)
+    const slaVals = nodes.filter((n) => typeof n.sla_30d === "number")
+    const fleet_sla_30d = slaVals.length
+      ? +(slaVals.reduce((a, b) => a + b.sla_30d, 0) / slaVals.length).toFixed(2)
+      : 99.96
+    const fullMatrix = latencyMatrix(url)
+    const allowedIds = new Set(nodes.map((n) => n.id))
+    const matrix = {
+      ...fullMatrix,
+      nodes: fullMatrix.nodes.filter((r) => allowedIds.has(r.node_id)),
+    }
+    return {
+      page: {
+        id: 1,
+        slug,
+        title: slug === "prod-cloud" ? "Aurora Cloud 全球核心基础设施状态" : `Aurora Status · ${slug}`,
+        subtitle: "核心生产可用区 SLA、三网连通性与实时服务事件追踪",
+        logo_url: "",
+        show_hardware: showHardware,
+        show_matrix: true,
+      },
+      fleet_sla_30d,
+      nodes,
+      incidents: buildIncidents(now),
+      matrix,
+    }
+  }
+
+  function buildStatusPageRss(slug, url) {
+    const sp = buildStatusPage(slug, url)
+    const pageUrl = `${url.origin}/s/${encodeURIComponent(slug)}`
+    const items = sp.incidents
+      .map(
+        (inc) => `    <item>
+      <guid isPermaLink="false">${escXml(slug)}-incident-${inc.id}</guid>
+      <title>[${escXml(inc.status.toUpperCase())}] ${escXml(inc.title)}</title>
+      <link>${escXml(pageUrl)}</link>
+      <pubDate>${new Date(inc.created_at * 1000).toUTCString()}</pubDate>
+      <description>${escXml(inc.message || "")}</description>
+    </item>`,
+      )
+      .join("\n")
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>${escXml(sp.page.title)}</title>
+    <link>${escXml(pageUrl)}</link>
+    <description>${escXml(sp.page.subtitle || "Service Status RSS Feed")}</description>
+    <lastBuildDate>${new Date().toUTCString()}</lastBuildDate>
+${items}
+  </channel>
+</rss>`
+    return { status: 200, type: "application/rss+xml; charset=utf-8", body: xml }
+  }
+
   const snapshot = () => {
     const now = Math.floor(Date.now() / 1000)
-    return { admin: false, nodes: NODES.map((n) => node(n, now)) }
+    return { admin: false, nodes: NODES.map((n) => node(n, now)), incidents: buildIncidents(now) }
+  }
+
+  function deltaFrame(includeFullNode) {
+    const now = Math.floor(Date.now() / 1000)
+    const upserts = NODES.map((n) => {
+      const full = node(n, now)
+      if (includeFullNode) {
+        return {
+          id: full.id,
+          online: full.online,
+          last_seen: full.last_seen,
+          last_seen_ago: full.last_seen_ago,
+          mute_until: full.mute_until,
+          day_rx: full.day_rx,
+          day_tx: full.day_tx,
+          month_rx: full.month_rx,
+          month_tx: full.month_tx,
+          month_used: full.month_used,
+          total_rx: full.total_rx,
+          total_tx: full.total_tx,
+          node: full,
+        }
+      }
+      const m = full.metrics
+      return {
+        id: full.id,
+        online: full.online,
+        last_seen: full.last_seen,
+        last_seen_ago: full.last_seen_ago,
+        mute_until: full.mute_until,
+        day_rx: full.day_rx,
+        day_tx: full.day_tx,
+        month_rx: full.month_rx,
+        month_tx: full.month_tx,
+        month_used: full.month_used,
+        total_rx: full.total_rx,
+        total_tx: full.total_tx,
+        fast: m
+          ? {
+              uptime: m.uptime,
+              cpu: m.cpu,
+              cpu_steal: m.cpu_steal,
+              cpu_iowait: m.cpu_iowait,
+              load: m.load,
+              mem_used: m.mem_used,
+              mem_cached: m.mem_cached,
+              net_rx: m.net_rx,
+              net_tx: m.net_tx,
+              disk_used: m.disk_used,
+              disk_read: m.disk_read,
+              disk_write: m.disk_write,
+              swap_used: m.swap_used,
+              tcp: m.tcp,
+              udp: m.udp,
+              procs: m.procs,
+              temp: m.temp,
+              oom_kills: m.oom_kills,
+            }
+          : null,
+      }
+    })
+    return { type: "delta", ts: now, upserts, removed: [] }
   }
 
   function latencyMatrix(url) {
@@ -542,7 +813,7 @@
         history_days: HISTORY_DAYS,
         public_page: true,
         site: url.origin,
-        site_name: "Aurora Flagship v3.0 · 预览站",
+        site_name: "Aurora Flagship v4.0 · 预览站",
         totp_enabled: true,
         passkey_enabled: true,
         oidc_enabled: false,
@@ -550,6 +821,11 @@
       })
     }
     if (path === "/api/nodes") return json(snapshot())
+    if (path === "/api/incidents") return json({ incidents: buildIncidents(Math.floor(Date.now() / 1000)) })
+    const spRss = /^\/api\/status-pages\/([a-z0-9-]+)\/rss\.xml$/i.exec(path)
+    if (spRss) return buildStatusPageRss(spRss[1], url)
+    const spJson = /^\/api\/status-pages\/([a-z0-9-]+)$/i.exec(path)
+    if (spJson) return json(buildStatusPage(spJson[1], url))
     if (path === "/api/latency-matrix") return json(latencyMatrix(url))
     if (path === "/api/badge/summary.svg") return summaryBadge(url)
     const bm = /^\/api\/badge\/node\/(\d+)\.svg$/.exec(path)
@@ -567,7 +843,7 @@
         default_view: "grid",
         show_billing: true,
         target_currency: "CNY",
-        notice: "Lee-probe v3.0 旗舰升级：新增全球脉冲世界地图、一键生成 2x 超清剩余价值出鸡海报、GPU / Docker 容器 / S.M.A.R.T. 硬盘寿命全景监控！",
+        notice: "Lee-probe v4.0 旗舰升级：支持 /api/ws?delta=1 增量无损流、/s/prod-cloud 独立公开状态页与 SLA 报表导出、三网回程路由指纹 (CN2 GIA / 9929 / CMIN2)、流媒体与 AI 解锁检测及进程/OOM 守护！",
       })
     }
     return text(404, "主题预览站没有这个接口")
@@ -600,7 +876,7 @@
   // ---- the socket ----
 
   class PreviewSocket extends EventTarget {
-    constructor(url, gzip) {
+    constructor(url, gzip, deltaMode) {
       super()
       Object.assign(this, {
         url: url.href.replace(/^http/, "ws"),
@@ -615,6 +891,8 @@
         onclose: null,
       })
       this._gzip = gzip
+      this._delta = deltaMode
+      this._tick = 0
       setTimeout(() => {
         if (this.readyState !== 0) return
         this.readyState = 1
@@ -628,7 +906,19 @@
       this[`on${event.type}`]?.call(this, event)
     }
     async _push() {
-      let data = JSON.stringify(snapshot())
+      let payload
+      if (this._delta) {
+        if (this._tick === 0) {
+          const snap = snapshot()
+          payload = { type: "snapshot", nodes: snap.nodes, incidents: snap.incidents }
+        } else {
+          payload = deltaFrame(this._tick % 15 === 0)
+        }
+        this._tick++
+      } else {
+        payload = snapshot()
+      }
+      let data = JSON.stringify(payload)
       if (this._gzip) {
         const packed = new Response(new Blob([data]).stream().pipeThrough(new CompressionStream("gzip")))
         data = this.binaryType === "arraybuffer" ? await packed.arrayBuffer() : await packed.blob()
@@ -662,7 +952,9 @@
     construct(Native, args, newTarget) {
       const url = resolve(args[0])
       const hub = url.host === location.host && url.pathname === "/api/ws"
-      return hub ? new PreviewSocket(url, url.searchParams.has("gzip")) : Reflect.construct(Native, args, newTarget)
+      return hub
+        ? new PreviewSocket(url, url.searchParams.has("gzip"), url.searchParams.get("delta") === "1")
+        : Reflect.construct(Native, args, newTarget)
     },
   })
 

@@ -10,11 +10,31 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, TimeZone, Utc};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tokio::runtime::RuntimeFlavor;
 use tracing::{info, warn};
 
+use crate::crypto::{Keyring, ENC_PREFIX};
 use crate::recurring::Recurring;
 use crate::zone::Zone;
+
+/// Setting keys whose values are AEAD-encrypted at rest in SQLite and decrypted
+/// into the in-memory settings cache on load.
+pub const ENCRYPTED_SETTINGS: [&str; 5] = [
+    "totp_secret",
+    "oidc_client_secret",
+    "notify_telegram_token",
+    "notify_webhook_url",
+    "notify_webhook_headers",
+];
+
+fn is_encrypted_setting(key: &str) -> bool {
+    ENCRYPTED_SETTINGS.contains(&key)
+}
+
+fn sha256_hex(input: &str) -> String {
+    hex::encode(Sha256::digest(input.as_bytes()))
+}
 
 /// The SQLite error code anywhere in `e`'s chain, to tell kinds of failure
 /// apart by.
@@ -45,6 +65,7 @@ pub struct Db {
     next_reader: AtomicUsize,
     wal_path: String,
     conn: Mutex<Connection>,
+    keyring: Keyring,
     /// In-memory cache of every `setting` row so `get()` and `lookup()` perform
     /// zero disk I/O and never contend with `conn` or commit an open batch.
     settings: RwLock<HashMap<String, String>>,
@@ -158,6 +179,9 @@ CREATE TABLE IF NOT EXISTS node (
   -- nor loses the recovery that pairs with it.
   down_since INTEGER NOT NULL DEFAULT 0,
   mute_until INTEGER NOT NULL DEFAULT 0,
+  token_hash TEXT NOT NULL DEFAULT '',
+  watch_targets TEXT NOT NULL DEFAULT '',
+  probe_extra INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
 );
 
@@ -287,6 +311,57 @@ CREATE TABLE IF NOT EXISTS passkey (
   created_at INTEGER NOT NULL,
   last_used  INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS alert_log (
+  id           INTEGER PRIMARY KEY,
+  created_at   INTEGER NOT NULL,
+  event        TEXT    NOT NULL,
+  node_name    TEXT    NOT NULL DEFAULT '',
+  channel_id   INTEGER NOT NULL DEFAULT 0,
+  channel_name TEXT    NOT NULL DEFAULT '',
+  channel_kind TEXT    NOT NULL DEFAULT '',
+  title        TEXT    NOT NULL DEFAULT '',
+  message      TEXT    NOT NULL DEFAULT '',
+  status       TEXT    NOT NULL DEFAULT 'ok',
+  http_code    INTEGER NOT NULL DEFAULT 0,
+  error_msg    TEXT    NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS status_page (
+  id            INTEGER PRIMARY KEY,
+  slug          TEXT    NOT NULL UNIQUE,
+  title         TEXT    NOT NULL,
+  subtitle      TEXT    NOT NULL DEFAULT '',
+  logo_url      TEXT    NOT NULL DEFAULT '',
+  groups        TEXT    NOT NULL DEFAULT '',
+  node_ids      TEXT    NOT NULL DEFAULT '',
+  show_hardware INTEGER NOT NULL DEFAULT 0,
+  show_matrix   INTEGER NOT NULL DEFAULT 1,
+  created_at    INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS incident (
+  id          INTEGER PRIMARY KEY,
+  title       TEXT    NOT NULL,
+  body        TEXT    NOT NULL DEFAULT '',
+  severity    TEXT    NOT NULL DEFAULT 'warning',
+  status      TEXT    NOT NULL DEFAULT 'investigating',
+  page_slug   TEXT    NOT NULL DEFAULT '',
+  node_ids    TEXT    NOT NULL DEFAULT '',
+  created_at  INTEGER NOT NULL,
+  updated_at  INTEGER NOT NULL,
+  resolved_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS api_key (
+  id           INTEGER PRIMARY KEY,
+  name         TEXT    NOT NULL,
+  prefix       TEXT    NOT NULL,
+  key_hash     TEXT    NOT NULL UNIQUE,
+  scopes       TEXT    NOT NULL DEFAULT 'read',
+  created_at   INTEGER NOT NULL,
+  last_used_at INTEGER NOT NULL DEFAULT 0
+);
 "#;
 
 /// Schema revision this build expects, stamped into `PRAGMA user_version`.
@@ -303,7 +378,7 @@ CREATE TABLE IF NOT EXISTS passkey (
 /// cannot: `open` runs `SCHEMA` before migrating, and on an older file the
 /// column is not there yet. `an_upgraded_release_matches_a_fresh_database`
 /// holds every migration to these rules, starting from v1.0.0's schema.
-const SCHEMA_VERSION: i64 = 17;
+const SCHEMA_VERSION: i64 = 18;
 
 /// Adds a column older databases lack. A duplicate column indicates the
 /// migration has already run; every other error must propagate.
@@ -353,7 +428,8 @@ fn migrate_to_1(conn: &Connection) -> Result<()> {
     // The column held a sha256 of the token and now holds the token itself.
     // Databases predating the change retain digests no agent can present, so
     // those nodes require a new token issued from the panel.
-    if schema_mentions(conn, "node", "token_hash")? {
+    let node_cols = columns_of(conn, "node")?;
+    if node_cols.contains("token_hash") && !node_cols.contains("token") {
         conn.execute("ALTER TABLE node RENAME COLUMN token_hash TO token", [])?;
         info!("renamed node.token_hash to node.token; existing nodes need a fresh token");
     }
@@ -544,6 +620,122 @@ fn migrate_to_17(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// v4.0: envelope encryption at rest (`Keyring`), O(1) `node.token_hash`
+/// index, node service/route/unlock config columns, alert audit logs, public
+/// status pages, incidents, and scoped API keys.
+fn migrate_to_18(conn: &Connection, keyring: &Keyring) -> Result<()> {
+    add_column(conn, "node", "token_hash TEXT NOT NULL DEFAULT ''")?;
+    add_column(conn, "node", "watch_targets TEXT NOT NULL DEFAULT ''")?;
+    add_column(conn, "node", "probe_extra INTEGER NOT NULL DEFAULT 0")?;
+
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS alert_log (
+           id           INTEGER PRIMARY KEY,
+           created_at   INTEGER NOT NULL,
+           event        TEXT    NOT NULL,
+           node_name    TEXT    NOT NULL DEFAULT '',
+           channel_id   INTEGER NOT NULL DEFAULT 0,
+           channel_name TEXT    NOT NULL DEFAULT '',
+           channel_kind TEXT    NOT NULL DEFAULT '',
+           title        TEXT    NOT NULL DEFAULT '',
+           message      TEXT    NOT NULL DEFAULT '',
+           status       TEXT    NOT NULL DEFAULT 'ok',
+           http_code    INTEGER NOT NULL DEFAULT 0,
+           error_msg    TEXT    NOT NULL DEFAULT ''
+         );
+         CREATE TABLE IF NOT EXISTS status_page (
+           id            INTEGER PRIMARY KEY,
+           slug          TEXT    NOT NULL UNIQUE,
+           title         TEXT    NOT NULL,
+           subtitle      TEXT    NOT NULL DEFAULT '',
+           logo_url      TEXT    NOT NULL DEFAULT '',
+           groups        TEXT    NOT NULL DEFAULT '',
+           node_ids      TEXT    NOT NULL DEFAULT '',
+           show_hardware INTEGER NOT NULL DEFAULT 0,
+           show_matrix   INTEGER NOT NULL DEFAULT 1,
+           created_at    INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS incident (
+           id          INTEGER PRIMARY KEY,
+           title       TEXT    NOT NULL,
+           body        TEXT    NOT NULL DEFAULT '',
+           severity    TEXT    NOT NULL DEFAULT 'warning',
+           status      TEXT    NOT NULL DEFAULT 'investigating',
+           page_slug   TEXT    NOT NULL DEFAULT '',
+           node_ids    TEXT    NOT NULL DEFAULT '',
+           created_at  INTEGER NOT NULL,
+           updated_at  INTEGER NOT NULL,
+           resolved_at INTEGER NOT NULL DEFAULT 0
+         );
+         CREATE TABLE IF NOT EXISTS api_key (
+           id           INTEGER PRIMARY KEY,
+           name         TEXT    NOT NULL,
+           prefix       TEXT    NOT NULL,
+           key_hash     TEXT    NOT NULL UNIQUE,
+           scopes       TEXT    NOT NULL DEFAULT 'read',
+           created_at   INTEGER NOT NULL,
+           last_used_at INTEGER NOT NULL DEFAULT 0
+         );",
+    )?;
+
+    let nodes: Vec<(i64, String, String)> = conn
+        .prepare("SELECT id, token, token_hash FROM node")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (id, stored_token, existing_hash) in nodes {
+        let plain = keyring.open(&stored_token);
+        let want_hash = if plain.is_empty() { existing_hash.clone() } else { sha256_hex(&plain) };
+        let want_token = if plain.is_empty() || stored_token.starts_with(ENC_PREFIX) {
+            stored_token.clone()
+        } else {
+            keyring.seal(&plain)?
+        };
+        if want_token != stored_token || want_hash != existing_hash {
+            conn.execute(
+                "UPDATE node SET token = ?2, token_hash = ?3 WHERE id = ?1",
+                params![id, want_token, want_hash],
+            )?;
+        }
+    }
+
+    for key in ENCRYPTED_SETTINGS {
+        if let Some(val) = setting(conn, key)? {
+            if !val.is_empty() && !val.starts_with(ENC_PREFIX) {
+                put_setting(conn, key, &keyring.seal(&val)?)?;
+            }
+        }
+    }
+
+    let channels: Vec<(i64, String, String)> = conn
+        .prepare("SELECT id, target, secret FROM notify_channel")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (id, target, secret) in channels {
+        let sealed_target = if target.is_empty() || target.starts_with(ENC_PREFIX) {
+            None
+        } else {
+            Some(keyring.seal(&target)?)
+        };
+        let sealed_secret = if secret.is_empty() || secret.starts_with(ENC_PREFIX) {
+            None
+        } else {
+            Some(keyring.seal(&secret)?)
+        };
+        if sealed_target.is_some() || sealed_secret.is_some() {
+            conn.execute(
+                "UPDATE notify_channel SET target = ?2, secret = ?3 WHERE id = ?1",
+                params![
+                    id,
+                    sealed_target.as_deref().unwrap_or(&target),
+                    sealed_secret.as_deref().unwrap_or(&secret),
+                ],
+            )?;
+        }
+    }
+
+    Ok(())
+}
+
 /// Brings a database already in service up to `SCHEMA_VERSION` and stamps it.
 /// `from` is its current version, so a fresh file passes `SCHEMA_VERSION` and
 /// receives only the stamp.
@@ -555,7 +747,7 @@ fn migrate_to_17(conn: &Connection) -> Result<()> {
 ///
 /// Restoring a backup also arrives here: the copy carries its own version and
 /// requires the same migrations a restart would have run.
-fn migrate(conn: &Connection, from: i64) -> Result<()> {
+fn migrate(conn: &Connection, from: i64, keyring: &Keyring) -> Result<()> {
     let tx = conn.unchecked_transaction()?;
     if from < 1 {
         migrate_to_1(&tx)?;
@@ -608,13 +800,19 @@ fn migrate(conn: &Connection, from: i64) -> Result<()> {
     if from < 17 {
         migrate_to_17(&tx)?;
     }
+    if from < 18 {
+        migrate_to_18(&tx, keyring)?;
+    }
+    tx.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_node_token_hash ON node(token_hash);",
+    )?;
     tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
     tx.commit()?;
     Ok(())
 }
 
 /// Every table this build keeps.
-const TABLES: [&str; 12] = [
+const TABLES: [&str; 16] = [
     "setting",
     "node",
     "traffic",
@@ -627,11 +825,24 @@ const TABLES: [&str; 12] = [
     "ping_hour",
     "notify_channel",
     "passkey",
+    "alert_log",
+    "status_page",
+    "incident",
+    "api_key",
 ];
 
 /// Tables added by migrations after v1.0.0. A backup taken before they existed
 /// lacks them and is still restored by this build.
-const ADDED_TABLES: [&str; 4] = ["metric_hour", "ping_hour", "notify_channel", "passkey"];
+const ADDED_TABLES: [&str; 8] = [
+    "metric_hour",
+    "ping_hour",
+    "notify_channel",
+    "passkey",
+    "alert_log",
+    "status_page",
+    "incident",
+    "api_key",
+];
 
 /// One node's stored configuration and last known facts.
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
@@ -746,6 +957,12 @@ pub struct Node {
     /// `mute_until > now`.
     #[serde(default)]
     pub mute_until: i64,
+    /// Comma-separated service/process/port watch targets pushed to the agent.
+    #[serde(default)]
+    pub watch_targets: String,
+    /// Bitmask of optional background agent checks (`1` = route, `2` = unlock).
+    #[serde(default)]
+    pub probe_extra: i64,
 }
 
 fn yes() -> bool {
@@ -778,6 +995,8 @@ pub struct NodePatch {
     pub ipv6_pin: Option<String>,
     pub group: Option<String>,
     pub mute_until: Option<i64>,
+    pub watch_targets: Option<String>,
+    pub probe_extra: Option<i64>,
 }
 
 fn expiry_patch<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
@@ -941,6 +1160,113 @@ pub struct PasskeyRecord {
     pub sign_count: i64,
 }
 
+/// One row of the `alert_log` ring buffer.
+#[derive(Serialize, Debug, Clone)]
+pub struct AlertLogRow {
+    pub id: i64,
+    pub created_at: i64,
+    pub event: String,
+    pub node_name: String,
+    pub channel_id: i64,
+    pub channel_name: String,
+    pub channel_kind: String,
+    pub title: String,
+    pub message: String,
+    pub status: String,
+    pub http_code: i64,
+    pub error_msg: String,
+}
+
+/// Input for recording one notification delivery outcome in `alert_log`.
+pub struct AlertLogInput<'a> {
+    pub event: &'a str,
+    pub node_name: &'a str,
+    pub channel_id: i64,
+    pub channel_name: &'a str,
+    pub channel_kind: &'a str,
+    pub title: &'a str,
+    pub message: &'a str,
+    pub status: &'a str,
+    pub http_code: i64,
+    pub error_msg: &'a str,
+}
+
+/// Stored row in `status_page`.
+#[derive(Serialize, Debug, Clone)]
+pub struct StatusPageRow {
+    pub id: i64,
+    pub slug: String,
+    pub title: String,
+    pub subtitle: String,
+    pub logo_url: String,
+    pub groups: String,
+    pub node_ids: Vec<i64>,
+    pub show_hardware: bool,
+    pub show_matrix: bool,
+    pub created_at: i64,
+}
+
+/// Write payload for creating or updating a `status_page` row.
+#[derive(Debug, Clone, Default)]
+pub struct StatusPageInput {
+    pub slug: String,
+    pub title: String,
+    pub subtitle: String,
+    pub logo_url: String,
+    pub groups: String,
+    pub node_ids: Vec<i64>,
+    pub show_hardware: bool,
+    pub show_matrix: bool,
+}
+
+/// Stored row in `incident` (strict alphabetical field order for deterministic JSON).
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct IncidentRow {
+    pub body: String,
+    pub created_at: i64,
+    pub id: i64,
+    pub message: String,
+    pub node_ids: Vec<i64>,
+    pub page_slug: String,
+    pub resolved_at: Option<i64>,
+    pub severity: String,
+    pub status: String,
+    pub title: String,
+    pub updated_at: i64,
+}
+
+/// Write payload for creating or updating an `incident` row.
+#[derive(Debug, Clone, Default)]
+pub struct IncidentInput {
+    pub title: String,
+    pub body: String,
+    pub severity: String,
+    pub status: String,
+    pub page_slug: String,
+    pub node_ids: Vec<i64>,
+}
+
+/// Public-safe summary of a scoped API key (`key_hash` is never serialized).
+#[derive(Serialize, Debug, Clone)]
+pub struct ApiKeyInfo {
+    pub id: i64,
+    pub name: String,
+    pub prefix: String,
+    pub scopes: String,
+    pub created_at: i64,
+    pub last_used_at: i64,
+}
+
+/// Returned once when a new scoped API key is created.
+#[derive(Serialize, Debug, Clone)]
+pub struct CreatedApiKey {
+    pub id: i64,
+    pub name: String,
+    pub prefix: String,
+    pub scopes: String,
+    pub key: String,
+}
+
 /// Points SQLite's temporary files -- the copy `VACUUM` rebuilds the database
 /// into, and any sort too large for memory -- at the directory holding the
 /// database. Every deployment keeps that directory writable and sized for the
@@ -1014,10 +1340,15 @@ struct LoadedCaches {
     has_passkeys: bool,
 }
 
-fn load_caches(conn: &Connection) -> Result<LoadedCaches> {
+fn load_caches(conn: &Connection, keyring: &Keyring) -> Result<LoadedCaches> {
     let settings = conn
         .prepare("SELECT key, value FROM setting")?
-        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .query_map([], |r| {
+            let key: String = r.get(0)?;
+            let stored: String = r.get(1)?;
+            let val = if is_encrypted_setting(&key) { keyring.open(&stored) } else { stored };
+            Ok((key, val))
+        })?
         .collect::<rusqlite::Result<HashMap<_, _>>>()?;
     let now = Utc::now().timestamp();
     let sessions = conn
@@ -1324,6 +1655,7 @@ impl Drop for Db {
 
 impl Db {
     pub fn open(path: &str) -> Result<Self> {
+        let keyring = Keyring::load_or_create(path)?;
         let conn = Connection::open(path)?;
         // Queried before CREATE TABLE runs: a file with no tables receives the
         // current schema directly rather than the history of how it was reached.
@@ -1334,7 +1666,7 @@ impl Db {
         restrict(path);
 
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        migrate(&conn, if fresh { SCHEMA_VERSION } else { version })?;
+        migrate(&conn, if fresh { SCHEMA_VERSION } else { version }, &keyring)?;
         // A file from a release that kept no high marks gets them now, from its
         // rows. Otherwise deleting the newest node or probe before the next one
         // is created would lose its id, and `next_id` would issue it again.
@@ -1350,12 +1682,13 @@ impl Db {
                 .collect::<Result<Vec<_>>>()?;
             (pool, format!("{file}-wal"))
         };
-        let caches = load_caches(&conn)?;
+        let caches = load_caches(&conn, &keyring)?;
         Ok(Self {
             readers,
             next_reader: AtomicUsize::new(0),
             wal_path,
             conn: Mutex::new(conn),
+            keyring,
             settings: RwLock::new(caches.settings),
             sessions: RwLock::new(caches.sessions),
             has_passkeys: AtomicBool::new(caches.has_passkeys),
@@ -1366,7 +1699,7 @@ impl Db {
     }
 
     fn reload_caches(&self, conn: &Connection) -> Result<()> {
-        let caches = load_caches(conn)?;
+        let caches = load_caches(conn, &self.keyring)?;
         *self.settings.write().unwrap_or_else(|e| e.into_inner()) = caches.settings;
         *self.sessions.write().unwrap_or_else(|e| e.into_inner()) = caches.sessions;
         self.has_passkeys.store(caches.has_passkeys, Ordering::Relaxed);
@@ -1508,7 +1841,12 @@ impl Db {
 
     pub fn set(&self, key: &str, value: &str) -> Result<()> {
         let conn = self.conn();
-        put_setting(&conn, key, value)?;
+        if is_encrypted_setting(key) {
+            let sealed = self.keyring.seal(value)?;
+            put_setting(&conn, key, &sealed)?;
+        } else {
+            put_setting(&conn, key, value)?;
+        }
         self.settings
             .write()
             .unwrap_or_else(|e| e.into_inner())
@@ -1565,7 +1903,7 @@ impl Db {
     pub fn nodes(&self) -> Result<Vec<Node>> {
         let conn = self.conn();
         let mut stmt = conn.prepare_cached(&format!("SELECT {NODE_COLUMNS} FROM node ORDER BY sort, id"))?;
-        let rows = stmt.query_map([], |r| Ok(row_to_node(r)))?;
+        let rows = stmt.query_map([], |r| Ok(row_to_node(r, &self.keyring)))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
@@ -1573,7 +1911,7 @@ impl Db {
         Ok(self
             .conn()
             .prepare_cached(&format!("SELECT {NODE_COLUMNS} FROM node WHERE id = ?1"))?
-            .query_row([id], |r| Ok(row_to_node(r)))
+            .query_row([id], |r| Ok(row_to_node(r, &self.keyring)))
             .optional()?)
     }
 
@@ -1584,8 +1922,20 @@ impl Db {
     /// probe here, at most [`Self::MAX_PROBES_PER_NODE`] rows, a limit
     /// `save_ping_task` enforces.
     pub fn create_node(&self, n: &Node, token: &str) -> Result<i64> {
+        let sealed_token = self.keyring.seal(token)?;
+        let token_hash = if token.is_empty() { String::new() } else { sha256_hex(token) };
         let mut conn = self.conn();
         let tx = conn.transaction()?;
+        if !token_hash.is_empty() {
+            let exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM node WHERE token_hash = ?1)",
+                [&token_hash],
+                |r| r.get(0),
+            )?;
+            if exists {
+                anyhow::bail!("duplicate node token");
+            }
+        }
         let id = next_id(&tx, "node")?;
         tx.execute(
             // A new node goes first, where the one who just added it looks. The
@@ -1593,12 +1943,13 @@ impl Db {
             // placed first.
             "INSERT INTO node (id, name, token, sort, public, price, currency, billing_cycle,
                                expires_at, remark, traffic_limit, traffic_mode, traffic_reset_day, created_at,
-                               group_name, traffic_reset_time, billing_timezone, traffic_base, mute_until)
+                               group_name, traffic_reset_time, billing_timezone, traffic_base, mute_until,
+                               token_hash, watch_targets, probe_extra)
              VALUES (?14,?1,?2,(SELECT COALESCE(MIN(sort),1)-1 FROM node),?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,
-                     ?15,?16,?17,?18)",
+                     ?15,?16,?17,?18,?19,?20,?21)",
             params![
                 n.name,
-                token,
+                sealed_token,
                 n.public,
                 n.price,
                 n.currency,
@@ -1614,7 +1965,10 @@ impl Db {
                 n.traffic_reset_time,
                 n.billing_timezone,
                 n.traffic_base,
-                n.mute_until
+                n.mute_until,
+                token_hash,
+                n.watch_targets,
+                n.probe_extra
             ],
         )?;
         // Created in a group, it joins that group's rows as a node moved into it
@@ -1693,7 +2047,9 @@ impl Db {
                                  traffic_reset_time=COALESCE(?19,traffic_reset_time),
                                  billing_timezone=COALESCE(?20,billing_timezone),
                                  traffic_base=COALESCE(?21,traffic_base),
-                                 mute_until=COALESCE(?22,mute_until)
+                                 mute_until=COALESCE(?22,mute_until),
+                                 watch_targets=COALESCE(?23,watch_targets),
+                                 probe_extra=COALESCE(?24,probe_extra)
                  WHERE id=?1",
             )?;
             for id in ids {
@@ -1719,7 +2075,9 @@ impl Db {
                     n.traffic_reset_time,
                     n.billing_timezone,
                     n.traffic_base,
-                    n.mute_until
+                    n.mute_until,
+                    n.watch_targets,
+                    n.probe_extra
                 ])?;
                 // Dropping the transaction uncommitted rolls back the nodes
                 // already updated.
@@ -1828,11 +2186,38 @@ impl Db {
     /// Replaces a node's token, which immediately locks out the old one. False
     /// when no node has this id.
     pub fn reset_token(&self, id: i64, token: &str) -> Result<bool> {
-        Ok(self.conn().execute("UPDATE node SET token=?2 WHERE id=?1", params![id, token])? > 0)
+        let sealed = self.keyring.seal(token)?;
+        let token_hash = if token.is_empty() { String::new() } else { sha256_hex(token) };
+        let conn = self.conn();
+        if !token_hash.is_empty() {
+            let exists: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM node WHERE token_hash = ?1 AND id <> ?2)",
+                params![&token_hash, id],
+                |r| r.get(0),
+            )?;
+            if exists {
+                anyhow::bail!("duplicate node token");
+            }
+        }
+        Ok(conn.execute(
+            "UPDATE node SET token=?2, token_hash=?3 WHERE id=?1",
+            params![id, sealed, token_hash],
+        )? > 0)
     }
 
     pub fn node_by_token(&self, token: &str) -> Result<Option<i64>> {
-        Ok(self.conn().query_row("SELECT id FROM node WHERE token = ?1", [token], |r| r.get(0)).optional()?)
+        if token.is_empty() {
+            return Ok(None);
+        }
+        let want = sha256_hex(token);
+        let row: Option<(i64, String)> = self
+            .conn()
+            .prepare_cached("SELECT id, token_hash FROM node WHERE token_hash = ?1")?
+            .query_row([&want], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        Ok(row
+            .filter(|(_, stored)| crate::auth::constant_eq(stored.as_bytes(), want.as_bytes()))
+            .map(|(id, _)| id))
     }
 
     /// Stores the facts an agent sends on connect and again whenever they change,
@@ -3234,7 +3619,7 @@ impl Db {
         // could not use while reporting a failure to the panel -- the one
         // arrangement in which the restore has failed and the original data is
         // also gone.
-        migrate(&candidate, version)?;
+        migrate(&candidate, version, &self.keyring)?;
         // The migration lands in a -wal beside a backup taken from a running hub.
         // Checkpointed here so the copy below reads a single file.
         let _ = candidate.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
@@ -3251,7 +3636,8 @@ impl Db {
         // `CREATE TABLE`. Extra columns are ignored.
         let reference = Connection::open_in_memory()?;
         reference.execute_batch(SCHEMA)?;
-        migrate(&reference, SCHEMA_VERSION)?;
+        let ref_keyring = Keyring::from_bytes([0u8; 32])?;
+        migrate(&reference, SCHEMA_VERSION, &ref_keyring)?;
         for table in TABLES {
             let want = columns_of(&reference, table)?;
             let got = columns_of(&candidate, table)?;
@@ -3500,6 +3886,16 @@ impl Db {
     /// When `full` is `false` (public audience), only `public == true` nodes and
     /// tasks assigned to them are returned, and `target` is never exposed.
     pub fn latency_matrix(&self, hours: i64, full: bool, now: i64) -> Result<serde_json::Value> {
+        self.latency_matrix_filtered(hours, full, now, None)
+    }
+
+    pub fn latency_matrix_filtered(
+        &self,
+        hours: i64,
+        full: bool,
+        now: i64,
+        only_nodes: Option<&HashSet<i64>>,
+    ) -> Result<serde_json::Value> {
         let hours = hours.clamp(1, MAX_RETENTION_DAYS * 24);
         let since = now.saturating_sub(hours * 3_600);
 
@@ -3507,15 +3903,18 @@ impl Db {
         let conn = reader.transaction()?;
         let rolled_at = rolled(&conn)?.unwrap_or(i64::MIN);
 
-        let node_sql = if full {
+        let node_sql = if full || only_nodes.is_some() {
             "SELECT id, name, country FROM node ORDER BY sort, id"
         } else {
             "SELECT id, name, country FROM node WHERE public != 0 ORDER BY sort, id"
         };
-        let nodes: Vec<(i64, String, String)> = conn
+        let mut nodes: Vec<(i64, String, String)> = conn
             .prepare_cached(node_sql)?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect::<Result<_, _>>()?;
+        if let Some(allowed) = only_nodes {
+            nodes.retain(|(id, _, _)| allowed.contains(id));
+        }
 
         let visible_nodes: HashSet<i64> = nodes.iter().map(|(id, _, _)| *id).collect();
         let mut assigned_tasks = HashSet::new();
@@ -3796,12 +4195,14 @@ impl Db {
              FROM notify_channel ORDER BY id",
         )?;
         let rows = stmt.query_map([], |r| {
+            let stored_target: String = r.get(3)?;
+            let stored_secret: String = r.get(4)?;
             Ok(NotifyChannelRow {
                 id: r.get(0)?,
                 name: r.get(1)?,
                 kind: r.get(2)?,
-                target: r.get(3)?,
-                secret: r.get(4)?,
+                target: self.keyring.open(&stored_target),
+                secret: self.keyring.open(&stored_secret),
                 groups: r.get(5)?,
                 events: r.get(6)?,
                 enabled: r.get::<_, i64>(7)? != 0,
@@ -3819,12 +4220,14 @@ impl Db {
                  FROM notify_channel WHERE id = ?1",
             )?
             .query_row([id], |r| {
+                let stored_target: String = r.get(3)?;
+                let stored_secret: String = r.get(4)?;
                 Ok(NotifyChannelRow {
                     id: r.get(0)?,
                     name: r.get(1)?,
                     kind: r.get(2)?,
-                    target: r.get(3)?,
-                    secret: r.get(4)?,
+                    target: self.keyring.open(&stored_target),
+                    secret: self.keyring.open(&stored_secret),
                     groups: r.get(5)?,
                     events: r.get(6)?,
                     enabled: r.get::<_, i64>(7)? != 0,
@@ -3835,6 +4238,8 @@ impl Db {
     }
 
     pub fn create_notify_channel(&self, input: &NotifyChannelInput) -> Result<i64> {
+        let sealed_target = self.keyring.seal(&input.target)?;
+        let sealed_secret = self.keyring.seal(&input.secret)?;
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         let count: i64 = tx.query_row("SELECT COUNT(*) FROM notify_channel", [], |r| r.get(0))?;
@@ -3849,8 +4254,8 @@ impl Db {
                 id,
                 input.name,
                 input.kind,
-                input.target,
-                input.secret,
+                sealed_target,
+                sealed_secret,
                 input.groups,
                 input.events,
                 i64::from(input.enabled),
@@ -3866,7 +4271,9 @@ impl Db {
     }
 
     pub fn update_notify_channel(&self, id: i64, input: &NotifyChannelInput) -> Result<bool> {
+        let sealed_target = self.keyring.seal(&input.target)?;
         let replace_secret = !input.secret.is_empty() || input.clear_secret;
+        let sealed_secret = if replace_secret { self.keyring.seal(&input.secret)? } else { String::new() };
         let changed = self.conn().execute(
             "UPDATE notify_channel
              SET name = ?2,
@@ -3881,9 +4288,9 @@ impl Db {
                 id,
                 input.name,
                 input.kind,
-                input.target,
+                sealed_target,
                 replace_secret,
-                input.secret,
+                sealed_secret,
                 input.groups,
                 input.events,
                 i64::from(input.enabled),
@@ -3988,6 +4395,449 @@ impl Db {
         self.has_passkeys.store(any, Ordering::Relaxed);
         Ok(changed > 0)
     }
+
+    // ---- alert audit log, status pages, incidents & scoped API keys ----
+
+    pub const MAX_ALERT_LOGS: i64 = 500;
+    pub const MAX_STATUS_PAGES: i64 = 32;
+    pub const MAX_INCIDENTS: i64 = 200;
+    pub const MAX_API_KEYS: i64 = 64;
+
+    pub fn insert_alert_log(&self, entry: &AlertLogInput<'_>) -> Result<i64> {
+        let conn = self.conn();
+        conn.execute(
+            "INSERT INTO alert_log (created_at, event, node_name, channel_id, channel_name, channel_kind,
+                                    title, message, status, http_code, error_msg)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                Utc::now().timestamp(),
+                entry.event,
+                entry.node_name,
+                entry.channel_id,
+                entry.channel_name,
+                entry.channel_kind,
+                entry.title,
+                entry.message,
+                entry.status,
+                entry.http_code,
+                entry.error_msg,
+            ],
+        )?;
+        let id = conn.last_insert_rowid();
+        conn.execute(
+            "DELETE FROM alert_log
+             WHERE id NOT IN (SELECT id FROM alert_log ORDER BY id DESC LIMIT ?1)",
+            [Self::MAX_ALERT_LOGS],
+        )?;
+        Ok(id)
+    }
+
+    pub fn alert_logs(&self, limit: usize) -> Result<Vec<AlertLogRow>> {
+        let cap = limit.clamp(1, Self::MAX_ALERT_LOGS as usize) as i64;
+        let conn = self.reader();
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, created_at, event, node_name, channel_id, channel_name, channel_kind,
+                    title, message, status, http_code, error_msg
+             FROM alert_log ORDER BY id DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([cap], row_to_alert_log)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn alert_log(&self, id: i64) -> Result<Option<AlertLogRow>> {
+        Ok(self
+            .conn()
+            .prepare_cached(
+                "SELECT id, created_at, event, node_name, channel_id, channel_name, channel_kind,
+                        title, message, status, http_code, error_msg
+                 FROM alert_log WHERE id = ?1",
+            )?
+            .query_row([id], row_to_alert_log)
+            .optional()?)
+    }
+
+    pub fn clear_alert_logs(&self) -> Result<()> {
+        self.conn().execute("DELETE FROM alert_log", [])?;
+        Ok(())
+    }
+
+    pub fn status_pages(&self) -> Result<Vec<StatusPageRow>> {
+        let conn = self.reader();
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, slug, title, subtitle, logo_url, groups, node_ids, show_hardware, show_matrix, created_at
+             FROM status_page ORDER BY id",
+        )?;
+        let rows = stmt.query_map([], row_to_status_page)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn status_page_by_slug(&self, slug: &str) -> Result<Option<StatusPageRow>> {
+        Ok(self
+            .reader()
+            .prepare_cached(
+                "SELECT id, slug, title, subtitle, logo_url, groups, node_ids, show_hardware, show_matrix, created_at
+                 FROM status_page WHERE slug = ?1",
+            )?
+            .query_row([slug], row_to_status_page)
+            .optional()?)
+    }
+
+    pub fn create_status_page(&self, input: &StatusPageInput) -> Result<i64> {
+        let node_csv = format_id_csv(&input.node_ids);
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let count: i64 = tx.query_row("SELECT COUNT(*) FROM status_page", [], |r| r.get(0))?;
+        if count >= Self::MAX_STATUS_PAGES {
+            refuse!("状态页最多创建 {} 个", Self::MAX_STATUS_PAGES);
+        }
+        let id = next_id(&tx, "status_page")?;
+        tx.execute(
+            "INSERT INTO status_page (id, slug, title, subtitle, logo_url, groups, node_ids,
+                                      show_hardware, show_matrix, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                id,
+                input.slug,
+                input.title,
+                input.subtitle,
+                input.logo_url,
+                input.groups,
+                node_csv,
+                i64::from(input.show_hardware),
+                i64::from(input.show_matrix),
+                Utc::now().timestamp(),
+            ],
+        )
+        .map_err(|e| match e.sqlite_error_code() {
+            Some(rusqlite::ErrorCode::ConstraintViolation) => {
+                anyhow::Error::from(e).context(crate::Shown("该状态页路径 slug 已被占用".to_owned()))
+            }
+            _ => e.into(),
+        })?;
+        tx.commit()?;
+        self.settings
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert("status_page_id_issued".to_owned(), id.to_string());
+        Ok(id)
+    }
+
+    pub fn update_status_page(&self, id: i64, input: &StatusPageInput) -> Result<bool> {
+        let node_csv = format_id_csv(&input.node_ids);
+        let changed = self
+            .conn()
+            .execute(
+                "UPDATE status_page
+                 SET slug = ?2, title = ?3, subtitle = ?4, logo_url = ?5,
+                     groups = ?6, node_ids = ?7, show_hardware = ?8, show_matrix = ?9
+                 WHERE id = ?1",
+                params![
+                    id,
+                    input.slug,
+                    input.title,
+                    input.subtitle,
+                    input.logo_url,
+                    input.groups,
+                    node_csv,
+                    i64::from(input.show_hardware),
+                    i64::from(input.show_matrix),
+                ],
+            )
+            .map_err(|e| match e.sqlite_error_code() {
+                Some(rusqlite::ErrorCode::ConstraintViolation) => {
+                    anyhow::Error::from(e).context(crate::Shown("该状态页路径 slug 已被占用".to_owned()))
+                }
+                _ => e.into(),
+            })?;
+        Ok(changed > 0)
+    }
+
+    pub fn delete_status_page(&self, id: i64) -> Result<bool> {
+        let changed = self.conn().execute("DELETE FROM status_page WHERE id = ?1", [id])?;
+        Ok(changed > 0)
+    }
+
+    pub fn incidents(&self) -> Result<Vec<IncidentRow>> {
+        let conn = self.reader();
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, title, body, severity, status, page_slug, node_ids, created_at, updated_at, resolved_at
+             FROM incident ORDER BY created_at DESC, id DESC",
+        )?;
+        let rows = stmt.query_map([], row_to_incident)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Incidents visible on `/` (`slug = None`, returning global active or
+    /// recently resolved incidents) or on `/s/{slug}` (`slug = Some(s)`,
+    /// returning global + page-specific incident history).
+    pub fn public_incidents(&self, slug: Option<&str>, now: i64) -> Result<Vec<IncidentRow>> {
+        let conn = self.reader();
+        if let Some(s) = slug {
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, title, body, severity, status, page_slug, node_ids, created_at, updated_at, resolved_at
+                 FROM incident
+                 WHERE page_slug = '' OR page_slug = ?1
+                 ORDER BY created_at DESC, id DESC LIMIT 50",
+            )?;
+            let rows = stmt.query_map([s], row_to_incident)?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        } else {
+            let cutoff = now.saturating_sub(86_400);
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, title, body, severity, status, page_slug, node_ids, created_at, updated_at, resolved_at
+                 FROM incident
+                 WHERE page_slug = '' AND (status <> 'resolved' OR resolved_at >= ?1)
+                 ORDER BY created_at DESC, id DESC LIMIT 20",
+            )?;
+            let rows = stmt.query_map([cutoff], row_to_incident)?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        }
+    }
+
+    pub fn create_incident(&self, input: &IncidentInput) -> Result<i64> {
+        let now = Utc::now().timestamp();
+        let resolved_at = if input.status == "resolved" { now } else { 0 };
+        let node_csv = format_id_csv(&input.node_ids);
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let count: i64 = tx.query_row("SELECT COUNT(*) FROM incident", [], |r| r.get(0))?;
+        if count >= Self::MAX_INCIDENTS {
+            tx.execute(
+                "DELETE FROM incident
+                 WHERE id NOT IN (SELECT id FROM incident ORDER BY id DESC LIMIT ?1)",
+                [Self::MAX_INCIDENTS - 1],
+            )?;
+        }
+        let id = next_id(&tx, "incident")?;
+        tx.execute(
+            "INSERT INTO incident (id, title, body, severity, status, page_slug, node_ids,
+                                   created_at, updated_at, resolved_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                id,
+                input.title,
+                input.body,
+                input.severity,
+                input.status,
+                input.page_slug,
+                node_csv,
+                now,
+                now,
+                resolved_at,
+            ],
+        )?;
+        tx.commit()?;
+        self.settings
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert("incident_id_issued".to_owned(), id.to_string());
+        Ok(id)
+    }
+
+    pub fn update_incident(&self, id: i64, input: &IncidentInput) -> Result<bool> {
+        let now = Utc::now().timestamp();
+        let node_csv = format_id_csv(&input.node_ids);
+        let is_resolved = input.status == "resolved";
+        let changed = self.conn().execute(
+            "UPDATE incident
+             SET title = ?2,
+                 body = ?3,
+                 severity = ?4,
+                 status = ?5,
+                 page_slug = ?6,
+                 node_ids = ?7,
+                 updated_at = ?8,
+                 resolved_at = CASE
+                     WHEN ?9 AND resolved_at = 0 THEN ?8
+                     WHEN NOT ?9 THEN 0
+                     ELSE resolved_at
+                 END
+             WHERE id = ?1",
+            params![
+                id,
+                input.title,
+                input.body,
+                input.severity,
+                input.status,
+                input.page_slug,
+                node_csv,
+                now,
+                is_resolved,
+            ],
+        )?;
+        Ok(changed > 0)
+    }
+
+    pub fn delete_incident(&self, id: i64) -> Result<bool> {
+        let changed = self.conn().execute("DELETE FROM incident WHERE id = ?1", [id])?;
+        Ok(changed > 0)
+    }
+
+    pub fn api_keys(&self) -> Result<Vec<ApiKeyInfo>> {
+        let conn = self.reader();
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, name, prefix, scopes, created_at, last_used_at
+             FROM api_key ORDER BY id DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(ApiKeyInfo {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                prefix: r.get(2)?,
+                scopes: r.get(3)?,
+                created_at: r.get(4)?,
+                last_used_at: r.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn create_api_key(&self, name: &str, scopes: &str) -> Result<CreatedApiKey> {
+        let raw_bytes = rand::random::<[u8; 24]>();
+        let raw_key = format!("lp_{}", hex::encode(raw_bytes));
+        let prefix: String = raw_key.chars().take(11).collect();
+        let key_hash = sha256_hex(&raw_key);
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let count: i64 = tx.query_row("SELECT COUNT(*) FROM api_key", [], |r| r.get(0))?;
+        if count >= Self::MAX_API_KEYS {
+            refuse!("API Key 最多创建 {} 个", Self::MAX_API_KEYS);
+        }
+        let id = next_id(&tx, "api_key")?;
+        tx.execute(
+            "INSERT INTO api_key (id, name, prefix, key_hash, scopes, created_at, last_used_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0)",
+            params![id, name, &prefix, &key_hash, scopes, Utc::now().timestamp()],
+        )?;
+        tx.commit()?;
+        self.settings
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert("api_key_id_issued".to_owned(), id.to_string());
+        Ok(CreatedApiKey {
+            id,
+            name: name.to_owned(),
+            prefix,
+            scopes: scopes.to_owned(),
+            key: raw_key,
+        })
+    }
+
+    pub fn delete_api_key(&self, id: i64) -> Result<bool> {
+        let changed = self.conn().execute("DELETE FROM api_key WHERE id = ?1", [id])?;
+        Ok(changed > 0)
+    }
+
+    pub fn verify_api_key(&self, raw_key: &str, required_scope: &str) -> Result<bool> {
+        if !raw_key.starts_with("lp_") || raw_key.len() < 16 {
+            return Ok(false);
+        }
+        let want = sha256_hex(raw_key);
+        let found: Option<(i64, String, String, i64)> = {
+            let reader = self.reader();
+            reader
+                .prepare_cached(
+                    "SELECT id, key_hash, scopes, last_used_at FROM api_key WHERE key_hash = ?1",
+                )?
+                .query_row([&want], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .optional()?
+        };
+        let Some((id, stored_hash, scopes, last_used)) = found else {
+            return Ok(false);
+        };
+        if !crate::auth::constant_eq(stored_hash.as_bytes(), want.as_bytes()) {
+            return Ok(false);
+        }
+        let allowed = scopes
+            .split(',')
+            .map(str::trim)
+            .any(|s| s == required_scope || s == "admin" || s == "*");
+        if !allowed {
+            return Ok(false);
+        }
+        let now = Utc::now().timestamp();
+        if now.saturating_sub(last_used) >= 60 {
+            let _ = self.conn().execute(
+                "UPDATE api_key SET last_used_at = ?2 WHERE id = ?1",
+                params![id, now],
+            );
+        }
+        Ok(true)
+    }
+}
+
+fn parse_id_csv(csv: &str) -> Vec<i64> {
+    let mut out = Vec::new();
+    for part in csv.split(',') {
+        if let Ok(id) = part.trim().parse::<i64>() {
+            if id > 0 && !out.contains(&id) {
+                out.push(id);
+            }
+        }
+    }
+    out
+}
+
+fn format_id_csv(ids: &[i64]) -> String {
+    let mut seen = Vec::new();
+    for &id in ids {
+        if id > 0 && !seen.contains(&id) {
+            seen.push(id);
+        }
+    }
+    seen.iter().map(i64::to_string).collect::<Vec<_>>().join(",")
+}
+
+fn row_to_alert_log(r: &rusqlite::Row<'_>) -> rusqlite::Result<AlertLogRow> {
+    Ok(AlertLogRow {
+        id: r.get(0)?,
+        created_at: r.get(1)?,
+        event: r.get(2)?,
+        node_name: r.get(3)?,
+        channel_id: r.get(4)?,
+        channel_name: r.get(5)?,
+        channel_kind: r.get(6)?,
+        title: r.get(7)?,
+        message: r.get(8)?,
+        status: r.get(9)?,
+        http_code: r.get(10)?,
+        error_msg: r.get(11)?,
+    })
+}
+
+fn row_to_status_page(r: &rusqlite::Row<'_>) -> rusqlite::Result<StatusPageRow> {
+    let node_csv: String = r.get(6)?;
+    Ok(StatusPageRow {
+        id: r.get(0)?,
+        slug: r.get(1)?,
+        title: r.get(2)?,
+        subtitle: r.get(3)?,
+        logo_url: r.get(4)?,
+        groups: r.get(5)?,
+        node_ids: parse_id_csv(&node_csv),
+        show_hardware: r.get::<_, i64>(7)? != 0,
+        show_matrix: r.get::<_, i64>(8)? != 0,
+        created_at: r.get(9)?,
+    })
+}
+
+fn row_to_incident(r: &rusqlite::Row<'_>) -> rusqlite::Result<IncidentRow> {
+    let body: String = r.get(2)?;
+    let node_csv: String = r.get(6)?;
+    let resolved_raw: i64 = r.get(9)?;
+    Ok(IncidentRow {
+        message: body.clone(),
+        body,
+        created_at: r.get(7)?,
+        id: r.get(0)?,
+        node_ids: parse_id_csv(&node_csv),
+        page_slug: r.get(5)?,
+        resolved_at: (resolved_raw > 0).then_some(resolved_raw),
+        severity: r.get(3)?,
+        status: r.get(4)?,
+        title: r.get(1)?,
+        updated_at: r.get(8)?,
+    })
 }
 
 fn weighted_median(sorted: &[(i64, u64)], total: u64) -> f64 {
@@ -4076,7 +4926,15 @@ fn issued(conn: &Connection, table: &str) -> Result<i64> {
 }
 
 /// The tables whose ids [`next_id`] issues.
-pub(crate) const ID_TABLES: [&str; 4] = ["node", "ping_task", "notify_channel", "passkey"];
+pub(crate) const ID_TABLES: [&str; 7] = [
+    "node",
+    "ping_task",
+    "notify_channel",
+    "passkey",
+    "status_page",
+    "incident",
+    "api_key",
+];
 
 fn setting(conn: &Connection, key: &str) -> Result<Option<String>> {
     Ok(conn.query_row("SELECT value FROM setting WHERE key = ?1", [key], |r| r.get(0)).optional()?)
@@ -4100,9 +4958,9 @@ fn put_setting(conn: &Connection, key: &str, value: &str) -> Result<()> {
 const NODE_COLUMNS: &str = "id, name, public, sort, price, currency, billing_cycle, expires_at, remark, \
      public_remark, traffic_limit, traffic_base, traffic_mode, traffic_reset_day, traffic_reset_time, billing_timezone, hostname, os, kernel, arch, virt, cpu_name, \
      cpu_cores, mem_total, swap_total, disk_total, agent_version, ip, ip_other, ipv4, ipv6, country, country_pin, \
-     group_name, ipv4_pin, ipv6_pin, last_seen, notify, down_since, token, mute_until";
+     group_name, ipv4_pin, ipv6_pin, last_seen, notify, down_since, token, mute_until, watch_targets, probe_extra";
 
-fn row_to_node(r: &rusqlite::Row<'_>) -> Node {
+fn row_to_node(r: &rusqlite::Row<'_>, keyring: &Keyring) -> Node {
     // A struct expression evaluates its fields in the order written, which is
     // the order of NODE_COLUMNS.
     let next = std::cell::Cell::new(0);
@@ -4150,8 +5008,10 @@ fn row_to_node(r: &rusqlite::Row<'_>) -> Node {
         last_seen: n(),
         notify: n() != 0,
         down_since: n(),
-        token: s(),
+        token: keyring.open(&s()),
         mute_until: n(),
+        watch_targets: s(),
+        probe_extra: n(),
     };
     debug_assert_eq!(next.get(), r.as_ref().column_count(), "row_to_node reads every column of NODE_COLUMNS");
     node
@@ -4266,6 +5126,7 @@ mod tests {
             (&n.ipv4_pin, "ipv4_pin"),
             (&n.ipv6_pin, "ipv6_pin"),
             (&n.token, "token"),
+            (&n.watch_targets, "watch_targets"),
         ];
         let mut checked: Vec<&str> = text.iter().map(|t| t.1).collect();
         for (got, want) in text {
@@ -4284,6 +5145,7 @@ mod tests {
             (n.last_seen, "last_seen"),
             (n.down_since, "down_since"),
             (n.mute_until, "mute_until"),
+            (n.probe_extra, "probe_extra"),
         ];
         checked.extend(numbers.iter().map(|t| t.1));
         for (got, want) in numbers {
@@ -4871,7 +5733,7 @@ mod tests {
         {
             let conn = db.conn();
             conn.execute_batch("ALTER TABLE node DROP COLUMN country_ip").unwrap();
-            migrate(&conn, 4).unwrap();
+            migrate(&conn, 4, &db.keyring).unwrap();
         }
         assert!(!db.save_facts(kept, &facts, "198.51.100.4", "198.51.100.4").unwrap());
         assert_eq!(db.node(kept).unwrap().unwrap().country, "SG");
@@ -6445,5 +7307,153 @@ mod tests {
         assert_eq!(db.passkey_by_cred_id("cred-b64url").unwrap().unwrap().sign_count, 5);
         assert!(db.delete_passkey(pk_id).unwrap());
         assert!(!db.has_passkeys());
+    }
+
+    #[test]
+    fn v18_envelope_encryption_token_hash_logs_status_pages_incidents_and_api_keys_work() {
+        let scratch = Scratch::new();
+        let db = Db::open(&scratch.0).unwrap();
+
+        let id = db
+            .create_node(
+                &Node {
+                    name: "sg-edge".into(),
+                    watch_targets: "systemd:nginx,port:443".into(),
+                    probe_extra: 3,
+                    ..Default::default()
+                },
+                "raw-agent-secret-token",
+            )
+            .unwrap();
+        assert_eq!(db.node_by_token("raw-agent-secret-token").unwrap(), Some(id));
+        assert_eq!(db.node_by_token("wrong-token").unwrap(), None);
+        let loaded = db.node(id).unwrap().unwrap();
+        assert_eq!(loaded.token, "raw-agent-secret-token");
+        assert_eq!(loaded.watch_targets, "systemd:nginx,port:443");
+        assert_eq!(loaded.probe_extra, 3);
+
+        // Raw SQLite row holds zero plaintext tokens or credentials.
+        db.set("totp_secret", "JBSWY3DPEHPK3PXP").unwrap();
+        db.set("notify_telegram_token", "12345:AAH-bot-secret").unwrap();
+        let ch_id = db
+            .create_notify_channel(&NotifyChannelInput {
+                name: "Webhook".into(),
+                kind: "webhook".into(),
+                target: "https://hooks.example.com/secret-hook".into(),
+                secret: "hmac-signing-key".into(),
+                clear_secret: false,
+                groups: String::new(),
+                events: String::new(),
+                enabled: true,
+            })
+            .unwrap();
+        {
+            let conn = db.conn();
+            let (raw_tok, tok_hash): (String, String) = conn
+                .query_row("SELECT token, token_hash FROM node WHERE id = ?1", [id], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .unwrap();
+            assert!(raw_tok.starts_with(ENC_PREFIX), "node.token must be sealed at rest: {raw_tok}");
+            assert!(!raw_tok.contains("raw-agent-secret-token"));
+            assert_eq!(tok_hash, sha256_hex("raw-agent-secret-token"));
+
+            let raw_totp: String = conn
+                .query_row("SELECT value FROM setting WHERE key = 'totp_secret'", [], |r| r.get(0))
+                .unwrap();
+            assert!(raw_totp.starts_with(ENC_PREFIX));
+            assert_eq!(db.get("totp_secret").as_deref(), Some("JBSWY3DPEHPK3PXP"));
+
+            let (raw_target, raw_secret): (String, String) = conn
+                .query_row(
+                    "SELECT target, secret FROM notify_channel WHERE id = ?1",
+                    [ch_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert!(raw_target.starts_with(ENC_PREFIX));
+            assert!(raw_secret.starts_with(ENC_PREFIX));
+        }
+
+        // Re-opening from disk decrypts settings, node token, and notify_channel seamlessly.
+        drop(db);
+        let db = Db::open(&scratch.0).unwrap();
+        assert_eq!(db.get("totp_secret").as_deref(), Some("JBSWY3DPEHPK3PXP"));
+        assert_eq!(db.get("notify_telegram_token").as_deref(), Some("12345:AAH-bot-secret"));
+        assert_eq!(db.node(id).unwrap().unwrap().token, "raw-agent-secret-token");
+        let ch = db.notify_channel(ch_id).unwrap().unwrap();
+        assert_eq!(ch.target, "https://hooks.example.com/secret-hook");
+        assert_eq!(ch.secret, "hmac-signing-key");
+
+        // Alert log ring-buffer caps at 500 rows.
+        for i in 0..505 {
+            db.insert_alert_log(&AlertLogInput {
+                event: "service",
+                node_name: "sg-edge",
+                channel_id: ch_id,
+                channel_name: "Webhook",
+                channel_kind: "webhook",
+                title: &format!("alert-{i}"),
+                message: "nginx stopped",
+                status: "ok",
+                http_code: 200,
+                error_msg: "",
+            })
+            .unwrap();
+        }
+        let logs = db.alert_logs(600).unwrap();
+        assert_eq!(logs.len(), Db::MAX_ALERT_LOGS as usize);
+        assert_eq!(logs[0].title, "alert-504");
+        assert_eq!(logs.last().unwrap().title, "alert-5");
+
+        // Status pages, incidents, and scoped API keys round-trip cleanly.
+        let sp_id = db
+            .create_status_page(&StatusPageInput {
+                slug: "prod-apac".into(),
+                title: "APAC Production".into(),
+                subtitle: "Core edge status".into(),
+                logo_url: String::new(),
+                groups: "APAC".into(),
+                node_ids: vec![id],
+                show_hardware: false,
+                show_matrix: true,
+            })
+            .unwrap();
+        assert_eq!(db.status_page_by_slug("prod-apac").unwrap().unwrap().id, sp_id);
+
+        let inc_id = db
+            .create_incident(&IncidentInput {
+                title: "Submarine cable maintenance".into(),
+                body: "Rerouting via Tokyo".into(),
+                severity: "warning".into(),
+                status: "investigating".into(),
+                page_slug: String::new(),
+                node_ids: vec![id],
+            })
+            .unwrap();
+        assert_eq!(db.public_incidents(None, Utc::now().timestamp()).unwrap().len(), 1);
+        db.update_incident(
+            inc_id,
+            &IncidentInput {
+                title: "Submarine cable maintenance".into(),
+                body: "Completed".into(),
+                severity: "info".into(),
+                status: "resolved".into(),
+                page_slug: String::new(),
+                node_ids: vec![id],
+            },
+        )
+        .unwrap();
+        assert!(db.incidents().unwrap()[0].resolved_at.is_some());
+
+        let created_key = db.create_api_key("Grafana", "metrics,read").unwrap();
+        assert!(created_key.key.starts_with("lp_"));
+        assert!(db.verify_api_key(&created_key.key, "metrics").unwrap());
+        assert!(db.verify_api_key(&created_key.key, "read").unwrap());
+        assert!(!db.verify_api_key(&created_key.key, "write").unwrap());
+        assert!(!db.verify_api_key("lp_invalid_token_value_12345", "metrics").unwrap());
+        assert!(db.api_keys().unwrap()[0].last_used_at > 0);
+        assert!(db.delete_api_key(created_key.id).unwrap());
+        assert!(!db.verify_api_key(&created_key.key, "metrics").unwrap());
     }
 }

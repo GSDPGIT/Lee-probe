@@ -1,4 +1,4 @@
-import manifest from "../../theme.json"
+import { short as THEME_SHORT } from "../../theme.json"
 import { api } from "@/lib/api"
 
 export type ViewMode = "grid" | "compact" | "table" | "matrix" | "map"
@@ -38,7 +38,7 @@ export function normalizeConfig(saved: Record<string, unknown>): ThemeConfig {
 }
 
 export function loadConfig(): Promise<ThemeConfig> {
-  return api<Record<string, unknown>>(`/themes/${manifest.short}/config`)
+  return api<Record<string, unknown>>(`/themes/${THEME_SHORT}/config`)
     .then(normalizeConfig)
     .catch(() => DEFAULT_CONFIG)
 }

@@ -1,8 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks"
 import type { ComponentType } from "preact"
-import { api, groupsOf, useNodes, type MeResponse, type Node } from "@/lib/api"
+import {
+  api,
+  groupsOf,
+  incidentBody,
+  isIncidentActive,
+  useNodes,
+  type MeResponse,
+  type Node,
+} from "@/lib/api"
 import { loadConfig, type TargetCurrency, type ThemeConfig, type ViewMode } from "@/lib/config"
 import {
+  IconAlert,
+  IconChevronDown,
+  IconChevronRight,
   IconGlobe,
   IconGrid,
   IconMatrix,
@@ -60,6 +71,12 @@ type ShareModalProps = {
   onClose: () => void
 }
 
+type StatusPageProps = {
+  slug: string
+  themePref: ThemePref
+  onThemeChange: (next: ThemePref) => void
+}
+
 let detailPromise: Promise<ComponentType<DetailProps>> | null = null
 function fetchDetailChunk() {
   if (!detailPromise) detailPromise = import("@/components/NodeDetail").then((m) => m.NodeDetail)
@@ -82,6 +99,16 @@ let sharePromise: Promise<ComponentType<ShareModalProps>> | null = null
 function fetchShareChunk() {
   if (!sharePromise) sharePromise = import("@/components/ShareModal").then((m) => m.ShareModal)
   return sharePromise
+}
+
+let statusPagePromise: Promise<ComponentType<StatusPageProps>> | null = null
+function fetchStatusPageChunk() {
+  if (!statusPagePromise) statusPagePromise = import("@/components/StatusPage").then((m) => m.StatusPage)
+  return statusPagePromise
+}
+
+function readStatusSlug(): string | null {
+  return location.pathname.match(/^\/s\/([a-z0-9-]+)\/?$/i)?.[1] ?? null
 }
 
 function useNodeRoute() {
@@ -158,10 +185,25 @@ function useTriTheme() {
 
 export function App() {
   const [themePref, setThemePref] = useTriTheme()
+  const [statusSlug, setStatusSlug] = useState<string | null>(readStatusSlug)
+  const [StatusComp, setStatusComp] = useState<ComponentType<StatusPageProps> | null>(null)
+
+  useEffect(() => {
+    const onPop = () => setStatusSlug(readStatusSlug())
+    addEventListener("popstate", onPop)
+    return () => removeEventListener("popstate", onPop)
+  }, [])
+
+  useEffect(() => {
+    if (statusSlug) {
+      void fetchStatusPageChunk().then((Comp) => setStatusComp(() => Comp))
+    }
+  }, [statusSlug])
+
   const [me, setMe] = useState<MeResponse | null>(null)
   const [meErr, setMeErr] = useState("")
   const [config, setConfig] = useState<ThemeConfig | null>(null)
-  const { nodes, error, closed } = useNodes()
+  const { nodes, incidents, error, closed } = useNodes(!statusSlug)
   const [openId, navigate] = useNodeRoute()
 
   // Lazy-loaded chunks (zero entry-bundle overhead)
@@ -235,8 +277,18 @@ export function App() {
     }
   })
 
+  const [incidentCollapsed, setIncidentCollapsed] = useState(false)
+  const [dismissedIncKey, setDismissedIncKey] = useState<string>(() => {
+    try {
+      return sessionStorage.getItem("dismissed_incidents") ?? ""
+    } catch {
+      return ""
+    }
+  })
+
   // Global `/` shortcut to focus search
   useEffect(() => {
+    if (statusSlug) return
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "/" && openId === null && shareTarget === undefined) {
         const tag = (e.target as HTMLElement | null)?.tagName
@@ -247,7 +299,7 @@ export function App() {
     }
     addEventListener("keydown", onKeyDown)
     return () => removeEventListener("keydown", onKeyDown)
-  }, [openId, shareTarget])
+  }, [openId, shareTarget, statusSlug])
 
   const loadMe = useCallback(() => {
     return api<MeResponse>("/me")
@@ -259,19 +311,20 @@ export function App() {
   }, [])
 
   useEffect(() => {
+    if (statusSlug) return
     void loadMe()
     void loadConfig().then(setConfig)
-  }, [loadMe])
+  }, [loadMe, statusSlug])
 
   useEffect(() => {
-    if (closed) void loadMe()
-  }, [closed, loadMe])
+    if (!statusSlug && closed) void loadMe()
+  }, [closed, loadMe, statusSlug])
 
   useEffect(() => {
-    if (me && !me.public_page && !me.authed) {
+    if (!statusSlug && me && !me.public_page && !me.authed) {
       location.href = "/admin/"
     }
-  }, [me])
+  }, [me, statusSlug])
 
   const baseSorted = useMemo(
     () => [...(nodes ?? [])].sort((a, b) => a.sort - b.sort || a.id - b.id),
@@ -284,8 +337,9 @@ export function App() {
   )
 
   useEffect(() => {
+    if (statusSlug) return
     document.title = [selectedNode?.name, me?.site_name || "Aurora Monitor"].filter(Boolean).join(" · ")
-  }, [selectedNode?.name, me?.site_name])
+  }, [selectedNode?.name, me?.site_name, statusSlug])
 
   const groups = useMemo(() => groupsOf(baseSorted), [baseSorted])
   const ungroupedCount = useMemo(() => baseSorted.filter((n) => !n.group).length, [baseSorted])
@@ -310,7 +364,14 @@ export function App() {
       if (!q) return true
       const gpuNames = n.metrics?.gpus?.map((g) => g.name).join(" ") ?? ""
       const containerNames = n.metrics?.containers?.map((c) => c.name).join(" ") ?? ""
-      const hay = `${n.name} ${n.group ?? ""} ${n.country} ${n.os} ${n.virt} ${n.cpu_name} ${n.public_remark ?? ""} ${n.remark ?? ""} ${gpuNames} ${containerNames}`.toLowerCase()
+      const routeNames = n.metrics?.routes?.map((r) => `${r.carrier} ${r.line} ${r.detail}`).join(" ") ?? ""
+      const unlockNames =
+        n.metrics?.unlocks
+          ?.filter((u) => u.status === "ok" || u.status === "org")
+          .map((u) => `${u.service} ${u.region}`)
+          .join(" ") ?? ""
+      const serviceNames = n.metrics?.services?.map((s) => s.name).join(" ") ?? ""
+      const hay = `${n.name} ${n.group ?? ""} ${n.country} ${n.os} ${n.virt} ${n.cpu_name} ${n.public_remark ?? ""} ${n.remark ?? ""} ${gpuNames} ${containerNames} ${routeNames} ${unlockNames} ${serviceNames}`.toLowerCase()
       return hay.includes(q)
     })
 
@@ -342,6 +403,25 @@ export function App() {
       return (score(a) - score(b)) * effectiveDir
     })
   }, [groupNodes, query, statusFilter, sortBy, sortAsc, targetCurrency])
+
+  const activeIncidents = useMemo(() => incidents.filter(isIncidentActive), [incidents])
+  const activeIncKey = useMemo(
+    () => activeIncidents.map((i) => `${i.id}:${i.status}:${i.updated_at ?? ""}`).join("|"),
+    [activeIncidents],
+  )
+
+  if (statusSlug) {
+    return StatusComp ? (
+      <StatusComp slug={statusSlug} themePref={themePref} onThemeChange={setThemePref} />
+    ) : (
+      <div className="grid min-h-svh place-items-center p-6 text-sm text-muted-foreground">
+        <div className="flex items-center gap-2.5">
+          <span className="size-2 rounded-full bg-brand dot-pulse" />
+          <span>正在加载公开状态页…</span>
+        </div>
+      </div>
+    )
+  }
 
   if (!me) {
     return (
@@ -493,6 +573,77 @@ export function App() {
       </header>
 
       <main className="mx-auto max-w-[1440px] space-y-4 px-4 pt-4 sm:px-6">
+        {/* Global Active Incident / Maintenance Banner (`/api/incidents` or WS stream) */}
+        {activeIncidents.length > 0 && activeIncKey !== dismissedIncKey && (
+          <div
+            className={cn(
+              "surface overflow-hidden px-4 py-2.5 text-xs",
+              activeIncidents.some((i) => (i.severity || "").toLowerCase() === "critical")
+                ? "border-danger/35 bg-danger/[0.06]"
+                : activeIncidents.every(
+                      (i) =>
+                        i.status.toLowerCase() === "maintenance" ||
+                        (i.severity || "").toLowerCase() === "maintenance",
+                    )
+                  ? "border-maint/35 bg-maint/[0.06]"
+                  : "border-warn/35 bg-warn/[0.06]",
+            )}
+          >
+            <div className="flex items-center justify-between gap-3">
+              <button
+                type="button"
+                onClick={() => setIncidentCollapsed((c) => !c)}
+                className="flex min-w-0 flex-1 items-center gap-2 text-left"
+              >
+                <IconAlert className="size-4 shrink-0 text-warn" />
+                <span className="rounded bg-warn/18 px-1.5 py-0.5 text-[10px] font-semibold text-warn">
+                  {activeIncidents[0].status === "maintenance" ? "计划维护" : "实时事件"}
+                </span>
+                <span className="truncate font-semibold text-foreground">{activeIncidents[0].title}</span>
+                {activeIncidents.length > 1 && (
+                  <span className="tnum shrink-0 text-[11px] text-muted-foreground">
+                    (+{activeIncidents.length - 1} 项)
+                  </span>
+                )}
+                {incidentCollapsed ? (
+                  <IconChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
+                ) : (
+                  <IconChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
+                )}
+              </button>
+              <button
+                type="button"
+                title="隐藏当前事件提示"
+                onClick={() => {
+                  setDismissedIncKey(activeIncKey)
+                  try {
+                    sessionStorage.setItem("dismissed_incidents", activeIncKey)
+                  } catch {}
+                }}
+                className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                <IconX className="size-3.5" />
+              </button>
+            </div>
+
+            {!incidentCollapsed && (
+              <div className="mt-2 space-y-1.5 border-t border-border/60 pt-2">
+                {activeIncidents.map((inc) => {
+                  const body = incidentBody(inc)
+                  return (
+                    <div key={inc.id} className="leading-relaxed text-muted-foreground">
+                      {activeIncidents.length > 1 && (
+                        <span className="mr-1.5 font-semibold text-foreground">{inc.title}：</span>
+                      )}
+                      <span>{body || "运维团队正在跟进处理中。"}</span>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Collapsible Site Notice Banner */}
         {showNotice && config && (
           <div className="surface flex items-start justify-between gap-3 border-brand/25 bg-brand/[0.05] px-4 py-2.5 text-xs dark:border-brand/35 dark:bg-brand/[0.08]">
@@ -625,7 +776,7 @@ export function App() {
                         searchInputRef.current?.blur()
                       }
                     }}
-                    placeholder="搜索节点 / GPU / 容器 (/)"
+                    placeholder="搜索节点 / 线路 / 解锁 / GPU (/)"
                     className="h-8 w-full rounded-lg border bg-background/70 pr-7 pl-8 text-xs text-foreground placeholder:text-muted-foreground focus:border-brand focus:outline-none"
                   />
                   {query ? (

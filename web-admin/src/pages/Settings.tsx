@@ -1,22 +1,28 @@
-import { useRef } from "react"
-import { Upload } from "lucide-react"
+import { useCallback, useEffect, useRef, useState } from "react"
+import { Copy, Download, KeyRound, Plus, ShieldCheck, Sparkles, Trash2, Upload } from "lucide-react"
 import { toast } from "sonner"
 
+import { Command, ConfirmDialog, copy, Field, SwitchRow } from "@/components/common"
+import { ZoneInput } from "@/components/suggest"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
-
-import { Field, SwitchRow } from "@/components/common"
-import { ZoneInput } from "@/components/suggest"
+import { api, type ApiKeyItem } from "@/lib/api"
+import {
+  generateEd25519KeyPair,
+  type GeneratedOpsKeyPair,
+  normalizePubkeyHex,
+  saveSessionPrivateKey,
+} from "@/lib/ed25519"
 import { browserOffset, browserZone, hubZoneName, utcOffset } from "@/lib/format"
 import { unresolvedOf, useSettings, zonesOf } from "@/lib/settings"
 
-// The hub's limit on each icon, which keeps both under its 64 KiB body limit.
 const ICON_BYTES = 20 * 1024
 
 const decodedBytes = (url: string) => Math.floor(((url.length - url.indexOf(",") - 1) * 3) / 4)
 
-// `img` contained in a `side`-pixel square, centred.
 function drawIcon(img: HTMLImageElement, side: number, background: string | null, type: string, quality?: number) {
   const canvas = document.createElement("canvas")
   canvas.width = canvas.height = side
@@ -25,7 +31,6 @@ function drawIcon(img: HTMLImageElement, side: number, background: string | null
     context.fillStyle = background
     context.fillRect(0, 0, side, side)
   }
-  // An SVG without width and height has no intrinsic size; drawn square.
   const w = img.naturalWidth || side
   const h = img.naturalHeight || side
   const scale = side / Math.max(w, h)
@@ -33,11 +38,6 @@ function drawIcon(img: HTMLImageElement, side: number, background: string | null
   return canvas.toDataURL(type, quality)
 }
 
-// The two icons the hub serves from one picked image: the tab icon, an SVG kept
-// as it is or anything else scaled to 64 px (32 px at 2x), and the 180 px
-// apple-touch-icon iOS puts on the home screen. iOS fills a transparent one
-// with black, so it is drawn on white; a photo too detailed for a 20 KiB PNG
-// falls back to JPEG.
 async function siteIcons(file: File) {
   const url = URL.createObjectURL(file)
   try {
@@ -65,23 +65,424 @@ async function siteIcons(file: File) {
   }
 }
 
-// `onSaved` refreshes what the header shows, the site name among it.
-export function SettingsTab({ onSaved }: { onSaved: () => void }) {
+function downloadTextFile(filename: string, content: string) {
+  const blob = new Blob([content], { type: "application/x-pem-file;charset=utf-8" })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement("a")
+  a.href = url
+  a.download = filename
+  document.body.append(a)
+  a.click()
+  a.remove()
+  URL.revokeObjectURL(url)
+}
+
+function OpsKeyManagerCard({
+  pubkey,
+  onChangePubkey,
+  onSavePubkey,
+}: {
+  pubkey: string
+  onChangePubkey: (v: string) => void
+  onSavePubkey: (hex: string) => Promise<boolean>
+}) {
+  const [generated, setGenerated] = useState<GeneratedOpsKeyPair | null>(null)
+  const [generating, setGenerating] = useState(false)
+  const [saving, setSaving] = useState(false)
+
+  async function handleGenerate() {
+    setGenerating(true)
+    try {
+      const kp = await generateEd25519KeyPair()
+      saveSessionPrivateKey(kp.privateKeyPem)
+      onChangePubkey(kp.pubkeyHex)
+      await onSavePubkey(kp.pubkeyHex)
+      setGenerated(kp)
+    } catch (e) {
+      toast.error((e as Error).message || "当前浏览器不支持 WebCrypto Ed25519 密钥生成")
+    } finally {
+      setGenerating(false)
+    }
+  }
+
+  async function handleManualSave() {
+    let hex = ""
+    try {
+      hex = normalizePubkeyHex(pubkey)
+    } catch (e) {
+      toast.error((e as Error).message)
+      return
+    }
+    setSaving(true)
+    try {
+      onChangePubkey(hex)
+      await onSavePubkey(hex)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <Card className="gap-4 p-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="size-4 text-muted-foreground" />
+            <h3 className="text-sm font-medium">零信任安全轻运维公钥 (ops_pubkey)</h3>
+            <Badge variant={pubkey.trim() ? "secondary" : "outline"}>
+              {pubkey.trim() ? "已配置公钥" : "未配置"}
+            </Badge>
+          </div>
+          <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+            基于 Ed25519 非对称签名的零信任架构：Hub 与安装向导仅持有<strong>公钥</strong>，<strong>私钥</strong>永远留在管理员浏览器本地，即便 Hub 数据库泄露也无法向 Agent 伪造任何远程指令。
+          </p>
+        </div>
+        <Button size="sm" variant="secondary" disabled={generating} onClick={handleGenerate}>
+          <Sparkles className="size-3.5" />
+          {generating ? "生成中…" : "在浏览器本地生成 Ed25519 密钥对"}
+        </Button>
+      </div>
+
+      <Field
+        label="管理员 Ed25519 公钥"
+        hint="64 位十六进制（或 43 位 Base64URL）。保存后，「节点 → 安装 Agent」对话框将自动附带 --admin-pubkey 参数。"
+      >
+        <Input
+          spellCheck={false}
+          className="font-mono text-xs"
+          value={pubkey}
+          onChange={(e) => onChangePubkey(e.target.value)}
+          placeholder="例如：8f3a19c204b1e7d0...（64 位十六进制公钥）"
+        />
+      </Field>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <Button size="sm" disabled={saving} onClick={handleManualSave}>
+          保存运维公钥
+        </Button>
+        {pubkey.trim() && (
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={saving}
+            onClick={() => {
+              onChangePubkey("")
+              onSavePubkey("")
+            }}
+          >
+            清除公钥
+          </Button>
+        )}
+      </div>
+
+      {generated && (
+        <Dialog open onOpenChange={(o) => !o && setGenerated(null)}>
+          <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl">
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                <KeyRound className="size-4 text-primary" />
+                <span>请立即下载保存管理员 Ed25519 私钥</span>
+              </DialogTitle>
+              <DialogDescription className="leading-relaxed">
+                公钥已自动保存至 Hub，私钥已解锁至当前标签页内存。<strong>Hub 服务器绝不保存私钥</strong>，关闭此弹窗后无法再次导出，请务必妥善保管！
+              </DialogDescription>
+            </DialogHeader>
+
+            <div className="space-y-4 text-xs">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between font-medium">
+                  <span>管理员私钥 (PEM)</span>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      onClick={() => copy(generated.privateKeyPem, "已复制管理员私钥 PEM")}
+                    >
+                      <Copy className="size-3" /> 复制私钥
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      onClick={() => downloadTextFile("lee-probe-ops-ed25519.pem", generated.privateKeyPem)}
+                    >
+                      <Download className="size-3" /> 下载 .pem 文件
+                    </Button>
+                  </div>
+                </div>
+                <Command>{generated.privateKeyPem.trim()}</Command>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between font-medium">
+                  <span>Agent 启动参数 / 环境变量绑定方式</span>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    onClick={() => copy(`--admin-pubkey ${generated.pubkeyHex}`, "已复制 --admin-pubkey 参数")}
+                  >
+                    <Copy className="size-3" /> 复制参数
+                  </Button>
+                </div>
+                <Command>{`# 新装或重装节点：安装对话框已自动勾选注入此公钥\n--admin-pubkey ${generated.pubkeyHex}\n\n# 或写入已有节点的 Agent 环境配置文件：\nMONITOR_ADMIN_PUBKEY=${generated.pubkeyHex}`}</Command>
+              </div>
+            </div>
+
+            <DialogFooter className="border-t pt-4">
+              <Button type="button" onClick={() => setGenerated(null)}>
+                我已下载并妥善保存私钥
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
+    </Card>
+  )
+}
+
+function ApiKeysCard({ site }: { site: string }) {
+  const [keys, setKeys] = useState<ApiKeyItem[] | null>(null)
+  const [name, setName] = useState("")
+  const [scopeMetrics, setScopeMetrics] = useState(true)
+  const [scopeRead, setScopeRead] = useState(true)
+  const [creating, setCreating] = useState(false)
+  const [newlyCreated, setNewlyCreated] = useState<{ name: string; key: string; scopes: string } | null>(null)
+  const [deleting, setDeleting] = useState<ApiKeyItem | null>(null)
+  const [removing, setRemoving] = useState(false)
+
+  const load = useCallback(() => {
+    api<{ keys?: ApiKeyItem[] } | ApiKeyItem[]>("/api-keys")
+      .then((res) => {
+        setKeys(Array.isArray(res) ? res : (res.keys ?? []))
+      })
+      .catch(() => setKeys((prev) => prev ?? []))
+  }, [])
+
+  useEffect(() => {
+    load()
+  }, [load])
+
+  async function createKey(e: React.FormEvent) {
+    e.preventDefault()
+    if (!name.trim()) return toast.error("请填写密钥用途名称，例如 Grafana")
+    const scopes = [scopeMetrics && "metrics", scopeRead && "read"].filter(Boolean).join(",")
+    if (!scopes) return toast.error("请至少勾选一项访问权限")
+    setCreating(true)
+    try {
+      const res = await api<{ id: number; name: string; prefix: string; scopes: string; key: string }>("/api-keys", {
+        method: "POST",
+        body: JSON.stringify({ name: name.trim(), scopes }),
+      })
+      setNewlyCreated({ name: res.name, key: res.key, scopes: res.scopes })
+      setName("")
+      toast.success("只读 API 密钥已签发，请复制保存")
+      load()
+    } catch (err) {
+      toast.error((err as Error).message)
+    } finally {
+      setCreating(false)
+    }
+  }
+
+  async function removeKey() {
+    if (!deleting) return
+    setRemoving(true)
+    try {
+      await api(`/api-keys/${deleting.id}`, { method: "DELETE" })
+      toast.success(`已吊销密钥「${deleting.name}」`)
+      setDeleting(null)
+      load()
+    } catch (err) {
+      toast.error((err as Error).message)
+    } finally {
+      setRemoving(false)
+    }
+  }
+
+  const origin = site.replace(/\/$/, "")
+  const u = (() => {
+    try {
+      return new URL(origin)
+    } catch {
+      return null
+    }
+  })()
+  const scheme = u?.protocol === "http:" ? "http" : "https"
+  const hostTarget = u?.host || "probe.example.com"
+
+  const promSnippet = newlyCreated
+    ? `scrape_configs:
+  - job_name: "lee-probe"
+    metrics_path: "/api/metrics"
+    scheme: "${scheme}"
+    authorization:
+      credentials: "${newlyCreated.key}"
+    static_configs:
+      - targets: ["${hostTarget}"]`
+    : ""
+
+  const curlSnippet = newlyCreated
+    ? `curl -fsSL -H "Authorization: Bearer ${newlyCreated.key}" ${origin}/api/v1/fleet`
+    : ""
+
+  return (
+    <Card className="gap-4 p-5">
+      <div>
+        <div className="flex items-center gap-2">
+          <KeyRound className="size-4 text-muted-foreground" />
+          <h3 className="text-sm font-medium">Prometheus 指标与只读 OpenAPI 密钥</h3>
+          {keys && keys.length > 0 && (
+            <Badge variant="secondary" className="tnum font-normal">
+              {keys.length} 个有效密钥
+            </Badge>
+          )}
+        </div>
+        <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+          签发受限只读令牌 <code>lp_...</code>，供 Prometheus / VictoriaMetrics 抓取 <code>/api/metrics</code> 或供 Homepage / 外部面板读取 <code>/api/v1/fleet</code>。
+        </p>
+      </div>
+
+      <form onSubmit={createKey} className="flex flex-wrap items-end gap-3 rounded-xl border bg-muted/20 p-3.5">
+        <Field label="密钥备注名称" className="min-w-44 flex-1">
+          <Input
+            maxLength={40}
+            className="bg-background"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="例如：Prometheus / Grafana"
+          />
+        </Field>
+        <div className="flex items-center gap-3 pb-2 text-xs">
+          <label className="inline-flex cursor-pointer items-center gap-1.5">
+            <input
+              type="checkbox"
+              checked={scopeMetrics}
+              onChange={(e) => setScopeMetrics(e.target.checked)}
+              className="accent-primary"
+            />
+            <span>Prometheus (<code>metrics</code>)</span>
+          </label>
+          <label className="inline-flex cursor-pointer items-center gap-1.5">
+            <input
+              type="checkbox"
+              checked={scopeRead}
+              onChange={(e) => setScopeRead(e.target.checked)}
+              className="accent-primary"
+            />
+            <span>舰队 OpenAPI (<code>read</code>)</span>
+          </label>
+        </div>
+        <Button type="submit" size="sm" className="h-9" disabled={creating}>
+          <Plus className="size-4" /> {creating ? "签发中…" : "生成密钥"}
+        </Button>
+      </form>
+
+      {newlyCreated && (
+        <div className="space-y-3 rounded-xl border border-emerald-500/35 bg-emerald-500/5 p-4 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-medium text-emerald-700 dark:text-emerald-300">
+              新密钥「{newlyCreated.name}」已生成（仅显示此一次，数据库仅存哈希）：
+            </span>
+            <Button size="xs" variant="outline" onClick={() => copy(newlyCreated.key, "已复制 API 密钥")}>
+              <Copy className="size-3" /> 复制令牌
+            </Button>
+          </div>
+          <Command className="bg-background font-mono">{newlyCreated.key}</Command>
+
+          {newlyCreated.scopes.includes("metrics") && (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-muted-foreground">
+                <span>prometheus.yml 抓取配置示例：</span>
+                <button
+                  type="button"
+                  onClick={() => copy(promSnippet, "已复制 prometheus.yml 配置片段")}
+                  className="text-foreground hover:underline"
+                >
+                  复制配置
+                </button>
+              </div>
+              <Command className="bg-background">{promSnippet}</Command>
+            </div>
+          )}
+
+          {newlyCreated.scopes.includes("read") && (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-muted-foreground">
+                <span>只读舰队 JSON OpenAPI 调用示例：</span>
+                <button
+                  type="button"
+                  onClick={() => copy(curlSnippet, "已复制 curl 示例命令")}
+                  className="text-foreground hover:underline"
+                >
+                  复制命令
+                </button>
+              </div>
+              <Command className="bg-background">{curlSnippet}</Command>
+            </div>
+          )}
+        </div>
+      )}
+
+      {keys && keys.length > 0 && (
+        <div className="divide-y rounded-xl border bg-muted/15 px-3.5">
+          {keys.map((k) => (
+            <div key={k.id} className="flex items-center justify-between gap-3 py-2.5 text-xs">
+              <div className="min-w-0 space-y-0.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-medium text-sm">{k.name}</span>
+                  <code className="tnum rounded bg-muted px-1.5 py-0.5 font-mono text-[11px]">{k.prefix}…</code>
+                  {k.scopes.split(",").filter(Boolean).map((sc) => (
+                    <Badge key={sc} variant="outline" className="px-1.5 py-0 text-[10px] font-normal">
+                      {sc}
+                    </Badge>
+                  ))}
+                </div>
+                <div className="tnum text-muted-foreground">
+                  创建于 {new Date(k.created_at * 1000).toLocaleString("zh-CN")}
+                  {" · "}
+                  {k.last_used_at ? `最近调用 ${new Date(k.last_used_at * 1000).toLocaleString("zh-CN")}` : "尚未调用"}
+                </div>
+              </div>
+              <Button
+                size="icon"
+                variant="ghost"
+                title="吊销此密钥"
+                aria-label="吊销此密钥"
+                onClick={() => setDeleting(k)}
+              >
+                <Trash2 className="size-4 text-destructive" />
+              </Button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {deleting && (
+        <ConfirmDialog
+          title={`吊销 API 密钥「${deleting.name}」？`}
+          description="吊销后使用该密钥抓取 /api/metrics 或 /api/v1/fleet 的外部服务将立即收到 401 拒绝。"
+          confirmLabel="确认吊销"
+          busy={removing}
+          onClose={() => setDeleting(null)}
+          onConfirm={removeKey}
+        />
+      )}
+    </Card>
+  )
+}
+
+export function SettingsTab({ site, onSaved }: { site: string; onSaved: () => void }) {
   const { s, set, save } = useSettings()
   const iconPicker = useRef<HTMLInputElement>(null)
   if (!s) return null
   const cdnOnly = s.origin_cdn_only === "on"
-  // The offset dates follow now against this browser's: a hub on UTC by
-  // accident starts "today" at the wrong hour without any other sign.
   const hubOffset = Number(s.timezone_offset ?? 0)
   const here = hubZoneName(browserZone(), zonesOf(s))
   const offZone = hubOffset !== browserOffset()
-  // Applied on its own, as soon as a file is picked: a picked file is already a
-  // decision, and the form's save button below is easy to miss for it.
+
   const saveIcons = (icons: { favicon: string; touch_icon: string }, done: string) =>
     save(icons, done).then((ok) => {
-      // The tab's icon is cached under its fixed URL; a new query fetches the
-      // one just saved.
       const link = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
       if (ok && link) link.href = `/admin/favicon.svg?${Date.now()}`
     })
@@ -91,7 +492,22 @@ export function SettingsTab({ onSaved }: { onSaved: () => void }) {
       <Card className="gap-4 p-5">
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="站点名称">
-            <Input value={String(s.site_name ?? "")} onChange={(e) => set("site_name", e.target.value)} placeholder="Monitor" />
+            <Input
+              value={String(s.site_name ?? "")}
+              onChange={(e) => set("site_name", e.target.value)}
+              placeholder="Lee-probe"
+            />
+          </Field>
+          <Field
+            label="站点主域名 (site_url)"
+            hint="例如 https://probe.example.com；用于安装脚本、Passkey / OIDC 安全源绑定与 RSS 链接"
+          >
+            <Input
+              spellCheck={false}
+              value={String(s.site_url ?? "")}
+              onChange={(e) => set("site_url", e.target.value)}
+              placeholder="https://probe.example.com"
+            />
           </Field>
           <Field
             label="历史数据保留天数"
@@ -114,6 +530,7 @@ export function SettingsTab({ onSaved }: { onSaved: () => void }) {
           >
             <Input
               type="number"
+              className="tnum"
               value={String(s.retention_days ?? "")}
               onChange={(e) => set("retention_days", e.target.value)}
               placeholder="30"
@@ -148,16 +565,13 @@ export function SettingsTab({ onSaved }: { onSaved: () => void }) {
                   if (!file) return
                   siteIcons(file).then(
                     (icons) => saveIcons(icons, "站点图标已更新"),
-                    (e: Error) => toast.error(e.message),
+                    (err: Error) => toast.error(err.message),
                   )
                 }}
               />
             </div>
           </Field>
-          <Field
-            label="时区"
-            hint={`今日流量、到期汇总和通知时间按它算，当前 ${utcOffset(hubOffset)}`}
-          >
+          <Field label="时区" hint={`今日流量、到期汇总和通知时间按它算，当前 ${utcOffset(hubOffset)}`}>
             <ZoneInput
               zones={zonesOf(s)}
               empty={`跟随系统（${String(s.timezone_system || "名称未知")}）`}
@@ -235,8 +649,7 @@ export function SettingsTab({ onSaved }: { onSaved: () => void }) {
             onClick={() =>
               save({
                 site_name: String(s.site_name ?? ""),
-                // `||` rather than `??`: an emptied box saves the default, ""
-                // being the one value this key's write path refuses.
+                site_url: String(s.site_url ?? "").trim(),
                 retention_days: String(s.retention_days || "30"),
                 github_proxy: String(s.github_proxy ?? ""),
                 timezone: String(s.timezone ?? "").trim(),
@@ -249,6 +662,14 @@ export function SettingsTab({ onSaved }: { onSaved: () => void }) {
           </Button>
         </div>
       </Card>
+
+      <OpsKeyManagerCard
+        pubkey={String(s.ops_pubkey ?? "")}
+        onChangePubkey={(v) => set("ops_pubkey", v)}
+        onSavePubkey={(hex) => save({ ops_pubkey: hex }, hex ? "零信任运维公钥已保存" : "已清除零信任运维公钥")}
+      />
+
+      <ApiKeysCard site={String(s.site_url || site || location.origin)} />
     </div>
   )
 }

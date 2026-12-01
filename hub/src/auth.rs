@@ -31,6 +31,7 @@ const OIDC_STATE_COOKIE: &str = "monitor_oidc_state";
 /// SHA-256 digests of unused recovery codes. Never returned by `/api/settings`.
 pub const TOTP_SECRET: &str = "totp_secret";
 pub const TOTP_RECOVERY: &str = "totp_recovery_hashes";
+pub const TOTP_LAST_STEP: &str = "totp_last_step";
 /// Read by name in the panel's `Login.tsx`.
 const FAILURE_COOKIE: &str = "monitor_login_error";
 const SESSION_DAYS: i64 = 14;
@@ -227,8 +228,23 @@ pub async fn login(
                 }),
             );
         }
-        let valid_totp = base32_decode(&secret_b32)
-            .is_some_and(|secret| verify_totp(&secret, code, Utc::now().timestamp()));
+        let valid_totp = match base32_decode(&secret_b32) {
+            Some(secret) => {
+                let _step_guard = crate::db::lock(&app.totp_step_lock);
+                let last_step = app.db.get(TOTP_LAST_STEP).and_then(|s| s.parse::<u64>().ok());
+                if let Some(matched_step) =
+                    verify_totp_step(&secret, code, Utc::now().timestamp(), last_step)
+                {
+                    if let Err(e) = app.db.set(TOTP_LAST_STEP, &matched_step.to_string()) {
+                        return fail(e);
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+            None => false,
+        };
         let valid_second_factor = if valid_totp {
             true
         } else {
@@ -727,22 +743,33 @@ pub(crate) fn totp_at(secret: &[u8], counter: u64) -> u32 {
     bin % 1_000_000
 }
 
-pub(crate) fn verify_totp(secret: &[u8], code_str: &str, now_secs: i64) -> bool {
+pub(crate) fn verify_totp_step(
+    secret: &[u8],
+    code_str: &str,
+    now_secs: i64,
+    last_used_step: Option<u64>,
+) -> Option<u64> {
     let cleaned: String = code_str.chars().filter(|c| !c.is_whitespace() && *c != '-').collect();
     if cleaned.len() != 6 || !cleaned.bytes().all(|b| b.is_ascii_digit()) {
-        return false;
+        return None;
     }
     let Ok(code) = cleaned.parse::<u32>() else {
-        return false;
+        return None;
     };
     let step = now_secs.max(0) as u64 / 30;
-    let mut matched = 0u8;
+    let mut matched: Option<u64> = None;
     for delta in [-1i64, 0, 1] {
         if let Some(c) = step.checked_add_signed(delta) {
-            matched |= u8::from(totp_at(secret, c) == code);
+            if totp_at(secret, c) == code && last_used_step.is_none_or(|last| c > last) {
+                matched = Some(c);
+            }
         }
     }
-    matched != 0
+    matched
+}
+
+pub(crate) fn verify_totp(secret: &[u8], code_str: &str, now_secs: i64) -> bool {
+    verify_totp_step(secret, code_str, now_secs, None).is_some()
 }
 
 fn normalize_recovery_code(raw: &str) -> Option<String> {
@@ -836,7 +863,13 @@ pub async fn totp_enable(
     }
     let canonical = base32_encode(&secret_bytes);
     let (recovery_codes, recovery_hashes) = generate_recovery_codes();
-    if let Err(e) = app.db.set(TOTP_SECRET, &canonical).and_then(|()| app.db.set(TOTP_RECOVERY, &recovery_hashes)) {
+    let _step_guard = crate::db::lock(&app.totp_step_lock);
+    if let Err(e) = app
+        .db
+        .set(TOTP_SECRET, &canonical)
+        .and_then(|()| app.db.set(TOTP_RECOVERY, &recovery_hashes))
+        .and_then(|()| app.db.set(TOTP_LAST_STEP, ""))
+    {
         return fail(e);
     }
     Json(serde_json::json!({
@@ -847,7 +880,13 @@ pub async fn totp_enable(
 }
 
 pub async fn totp_disable(_: Admin, State(app): State<crate::Shared>) -> Response {
-    if let Err(e) = app.db.set(TOTP_SECRET, "").and_then(|()| app.db.set(TOTP_RECOVERY, "")) {
+    let _step_guard = crate::db::lock(&app.totp_step_lock);
+    if let Err(e) = app
+        .db
+        .set(TOTP_SECRET, "")
+        .and_then(|()| app.db.set(TOTP_RECOVERY, ""))
+        .and_then(|()| app.db.set(TOTP_LAST_STEP, ""))
+    {
         return fail(e);
     }
     Json(serde_json::json!({ "ok": true })).into_response()
@@ -908,20 +947,46 @@ fn host_without_port(raw: &str) -> Option<&str> {
     (!host.is_empty()).then_some(host)
 }
 
-fn resolve_rp_id(app: &App, headers: &HeaderMap) -> String {
-    if !app.site.is_empty() {
-        let site = &app.site;
+fn configured_site(app: &App) -> Option<String> {
+    let cli = app.site.trim().trim_end_matches('/');
+    if !cli.is_empty() {
+        return Some(cli.to_owned());
+    }
+    app.db
+        .get("site_url")
+        .map(|s| s.trim().trim_end_matches('/').to_owned())
+        .filter(|s| !s.is_empty())
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost") || matches!(host, "127.0.0.1" | "::1")
+}
+
+fn resolve_rp_id(app: &App, headers: &HeaderMap) -> Result<String> {
+    if let Some(site) = configured_site(app) {
         let after_scheme = site.split_once("://").map_or(site.as_str(), |(_, rest)| rest);
         let authority = after_scheme.split('/').next().unwrap_or(after_scheme);
         if let Some(host) = host_without_port(authority) {
-            return host.to_ascii_lowercase();
+            return Ok(host.to_ascii_lowercase());
         }
+        refuse!("站点地址（site_url / --site）格式无效");
     }
-    headers
+    let Some(raw_host) = headers
         .get(header::HOST)
         .and_then(|h| h.to_str().ok())
-        .and_then(host_without_port)
-        .map_or_else(|| "localhost".to_owned(), str::to_ascii_lowercase)
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+    else {
+        return Ok("localhost".to_owned());
+    };
+    let Some(host) = host_without_port(raw_host) else {
+        refuse!("请求 Host 头格式无效");
+    };
+    if is_loopback_host(host) {
+        Ok(host.to_ascii_lowercase())
+    } else {
+        refuse!("生产环境启用通行密钥前，请先在系统设置中配置站点地址（site_url）或通过 --site 指定域名")
+    }
 }
 
 fn b64url_decode(raw: &str) -> Result<Vec<u8>> {
@@ -1206,7 +1271,10 @@ pub async fn passkey_register_start(
     State(app): State<crate::Shared>,
     headers: HeaderMap,
 ) -> Response {
-    let rp_id = resolve_rp_id(&app, &headers);
+    let rp_id = match resolve_rp_id(&app, &headers) {
+        Ok(rp) => rp,
+        Err(e) => return fail(e),
+    };
     let rp_name = app
         .db
         .get("site_name")
@@ -1336,7 +1404,10 @@ pub async fn passkey_login_start(
     State(app): State<crate::Shared>,
     headers: HeaderMap,
 ) -> Response {
-    let rp_id = resolve_rp_id(&app, &headers);
+    let rp_id = match resolve_rp_id(&app, &headers) {
+        Ok(rp) => rp,
+        Err(e) => return fail(e),
+    };
     let allow_credentials = match app.db.passkey_cred_ids() {
         Ok(list) => list,
         Err(e) => return fail(e),
@@ -1437,18 +1508,24 @@ pub fn oidc_name(app: &App) -> String {
         .unwrap_or_else(|| "SSO 单点登录".to_owned())
 }
 
-fn oidc_redirect_uri(app: &App, headers: &HeaderMap) -> String {
-    if !app.site.is_empty() {
-        let site = app.site.trim_end_matches('/');
-        return format!("{site}/api/auth/oidc/callback");
+fn oidc_redirect_uri(app: &App, headers: &HeaderMap) -> Result<String> {
+    if let Some(site) = configured_site(app) {
+        return Ok(format!("{site}/api/auth/oidc/callback"));
     }
-    let scheme = if app.secure_cookies(headers) { "https" } else { "http" };
-    let host = headers
+    let raw_host = headers
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
-        .filter(|h| !h.trim().is_empty())
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
         .unwrap_or("localhost");
-    format!("{scheme}://{host}/api/auth/oidc/callback")
+    let Some(host_only) = host_without_port(raw_host) else {
+        refuse!("请求 Host 头格式无效");
+    };
+    if !is_loopback_host(host_only) {
+        refuse!("生产环境启用 OIDC 单点登录前，请先在系统设置中配置站点地址（site_url）或通过 --site 指定域名");
+    }
+    let scheme = if app.secure_cookies(headers) { "https" } else { "http" };
+    Ok(format!("{scheme}://{raw_host}/api/auth/oidc/callback"))
 }
 
 pub async fn oidc_start(State(app): State<crate::Shared>, headers: HeaderMap) -> Response {
@@ -1461,8 +1538,11 @@ pub async fn oidc_start(State(app): State<crate::Shared>, headers: HeaderMap) ->
     let Some(client_id) = app.db.get("oidc_client_id").filter(|v| !v.trim().is_empty()) else {
         return answer(StatusCode::PRECONDITION_FAILED, "没有配置 OIDC Client ID");
     };
+    let redirect_uri = match oidc_redirect_uri(&app, &headers) {
+        Ok(uri) => uri,
+        Err(e) => return fail(e),
+    };
     let state = random_token();
-    let redirect_uri = oidc_redirect_uri(&app, &headers);
     let sep = if auth_url.contains('?') { '&' } else { '?' };
     let url = format!(
         "{auth_url}{sep}response_type=code&client_id={}&redirect_uri={}&scope=openid%20profile%20email&state={state}",
@@ -1528,7 +1608,7 @@ pub async fn oidc_callback(
         let userinfo_url = app.db.get("oidc_userinfo_url").unwrap_or_default();
         let client_id = app.db.get("oidc_client_id").unwrap_or_default();
         let client_secret = app.db.get("oidc_client_secret").unwrap_or_default();
-        let redirect_uri = oidc_redirect_uri(&app, &headers);
+        let redirect_uri = oidc_redirect_uri(&app, &headers)?;
 
         #[derive(Deserialize)]
         struct OidcToken {
@@ -2113,10 +2193,20 @@ mod tests {
             State(app.clone()),
             peer(),
             HeaderMap::new(),
-            Json(LoginBody { password: "strong-pass-1234".into(), totp_code: Some(code_now) }),
+            Json(LoginBody { password: "strong-pass-1234".into(), totp_code: Some(code_now.clone()) }),
         )
         .await;
         assert_eq!(ok_totp.status(), StatusCode::OK);
+
+        // Replaying the exact same 6-digit TOTP code in the same 30s counter step is rejected!
+        let replay_totp = login(
+            State(app.clone()),
+            peer(),
+            HeaderMap::new(),
+            Json(LoginBody { password: "strong-pass-1234".into(), totp_code: Some(code_now) }),
+        )
+        .await;
+        assert_eq!(replay_totp.status(), StatusCode::UNAUTHORIZED);
 
         // Single-use recovery code works once and fails on reuse
         let ok_rec = login(
@@ -2154,6 +2244,11 @@ mod tests {
 
         let mut headers = HeaderMap::new();
         headers.insert(header::HOST, "probe.example.com".parse().unwrap());
+
+        // Strict origin binding: non-loopback Host without --site or site_url must be refused!
+        let unpinned = passkey_register_start(Admin, State(app.clone()), headers.clone()).await;
+        assert_eq!(unpinned.status(), StatusCode::BAD_REQUEST);
+        app.db.set("site_url", "https://probe.example.com").unwrap();
 
         // 1. Start registration
         let start_res = passkey_register_start(Admin, State(app.clone()), headers.clone()).await;

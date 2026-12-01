@@ -1,4 +1,4 @@
-import { ArrowUpCircle, Bell, Database, Palette, Radio, Server, Settings, Shield } from "lucide-react"
+import { ArrowUpCircle, Bell, Database, Globe, Palette, Radio, Server, Settings, Shield } from "lucide-react"
 import { useEffect, useRef } from "react"
 
 import { behind, outdatedAgents, useNodes, useStaticNodes } from "@/lib/api"
@@ -8,6 +8,7 @@ import { Notify } from "@/pages/Notify"
 import { Ping } from "@/pages/Ping"
 import { Security } from "@/pages/Security"
 import { SettingsTab } from "@/pages/Settings"
+import { StatusPages } from "@/pages/StatusPages"
 import { Themes } from "@/pages/Themes"
 import { Update, useVersions, type Versions } from "@/pages/Update"
 
@@ -15,6 +16,7 @@ import { Update, useVersions, type Versions } from "@/pages/Update"
 // reload returns to the same section.
 const ADMIN_SECTIONS = [
   { path: "/admin/nodes", label: "节点", icon: Server },
+  { path: "/admin/status-pages", label: "状态页与公告", icon: Globe },
   { path: "/admin/ping", label: "探测", icon: Radio },
   { path: "/admin/notify", label: "通知", icon: Bell },
   { path: "/admin/data", label: "数据", icon: Database },
@@ -109,7 +111,9 @@ export function Admin({
       </nav>
 
       <div className="min-w-0 flex-1">
-        {path === "/admin/ping" ? (
+        {path === "/admin/status-pages" ? (
+          <StatusPages site={site} />
+        ) : path === "/admin/ping" ? (
           <PingRoute />
         ) : path === "/admin/notify" ? (
           <Notify />
@@ -120,7 +124,7 @@ export function Admin({
         ) : path === "/admin/security" ? (
           <Security site={site} totpEnabled={totpEnabled} reloadMe={reloadMe} />
         ) : path === "/admin/settings" ? (
-          <SettingsTab onSaved={reloadMe} />
+          <SettingsTab site={site} onSaved={reloadMe} />
         ) : path === "/admin/update" ? (
           <UpdateRoute versions={versions} reload={reload} site={site} refusal={refusal} />
         ) : (

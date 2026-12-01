@@ -18,7 +18,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
-use chrono::{DateTime, NaiveDate, TimeZone, Timelike, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, TimeZone, Timelike, Utc};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -26,7 +26,7 @@ use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
 use crate::api::{answer, fail, Admin};
-use crate::db::{NotifyChannelInput, NotifyChannelRow};
+use crate::db::{AlertLogInput, NotifyChannelInput, NotifyChannelRow};
 use crate::recurring::Recurring;
 use crate::zone::Zone;
 use crate::{App, Shared};
@@ -75,7 +75,7 @@ pub const DEFAULT_BODY: &str =
 pub const DEFAULT_TEXT: &str = "{{title}}\n{{message}}";
 
 /// Numeric settings as `(key, min, max, default, the panel's name for it)`.
-const NUMBERS: [(&str, i64, i64, i64, &str); 8] = [
+const NUMBERS: [(&str, i64, i64, i64, &str); 9] = [
     // Minutes a node may stay away before it is reported. Agents reconnect within
     // seconds of a network or hub interruption, which one minute already covers.
     // Capped at FLAP_GRACE: a longer grace would outwait a flapping node too, and
@@ -94,6 +94,7 @@ const NUMBERS: [(&str, i64, i64, i64, &str); 8] = [
     ("notify_disk", 0, 100, 0, "磁盘告警阈值"),
     ("notify_loss", 0, 100, 0, "丢包告警阈值"),
     ("notify_cert", 0, 365, 14, "证书到期提醒"),
+    ("digest_hour", 0, 23, 9, "简报推送时间"),
 ];
 
 /// Consecutive sweeps at or above a metric threshold required before firing.
@@ -130,6 +131,17 @@ pub fn settings(app: &App, out: &mut serde_json::Map<String, Value>) {
     out.insert("notify_login".into(), json!(if login_alerts(app) { "on" } else { "off" }));
     out.insert("notify_container".into(), json!(if container_alerts(app) { "on" } else { "off" }));
     out.insert("notify_smart".into(), json!(if smart_alerts(app) { "on" } else { "off" }));
+    out.insert("notify_service".into(), json!(if service_alerts(app) { "on" } else { "off" }));
+    out.insert("notify_oom".into(), json!(if oom_alerts(app) { "on" } else { "off" }));
+    out.insert(
+        "digest_schedule".into(),
+        json!(
+            app.db
+                .get("digest_schedule")
+                .filter(|v| matches!(v.as_str(), "off" | "daily" | "weekly"))
+                .unwrap_or_else(|| "off".into())
+        ),
+    );
     out.insert("notify_telegram_chat".into(), json!(app.db.get("notify_telegram_chat").unwrap_or_default()));
     out.insert("notify_telegram_text".into(), json!(template(app, "notify_telegram_text", DEFAULT_TEXT)));
     out.insert("notify_webhook_body".into(), json!(template(app, "notify_webhook_body", DEFAULT_BODY)));
@@ -175,6 +187,11 @@ pub fn setting_error(key: &str, value: &str) -> Option<String> {
         "notify_login" => (!matches!(value, "on" | "off")).then_some("登录提醒只能是 on 或 off"),
         "notify_container" => (!matches!(value, "on" | "off")).then_some("容器异常提醒只能是 on 或 off"),
         "notify_smart" => (!matches!(value, "on" | "off")).then_some("硬盘 S.M.A.R.T. 提醒只能是 on 或 off"),
+        "notify_service" => (!matches!(value, "on" | "off")).then_some("守护服务提醒只能是 on 或 off"),
+        "notify_oom" => (!matches!(value, "on" | "off")).then_some("OOM 击杀提醒只能是 on 或 off"),
+        "digest_schedule" => {
+            (!matches!(value, "off" | "daily" | "weekly")).then_some("定期简报周期只能是 off、daily 或 weekly")
+        }
         "notify_webhook_headers" => return parse_headers(value).err(),
         // Empty clears a channel's field, or restores a template's default.
         "notify_telegram_token"
@@ -282,16 +299,40 @@ fn render(template: &str, note: &Note, site: &str, zone: Zone, json: bool) -> St
 }
 
 enum Channel {
-    Telegram { label: String, token: String, chat: String, text: String },
-    Bark { label: String, url: String, secret: String },
-    Feishu { label: String, url: String, secret: String },
-    Dingtalk { label: String, url: String, secret: String },
-    Wecom { label: String, url: String },
-    Discord { label: String, url: String },
-    Webhook { label: String, url: String, headers: String, body: String },
+    Telegram { id: i64, label: String, token: String, chat: String, text: String },
+    Bark { id: i64, label: String, url: String, secret: String },
+    Feishu { id: i64, label: String, url: String, secret: String },
+    Dingtalk { id: i64, label: String, url: String, secret: String },
+    Wecom { id: i64, label: String, url: String },
+    Discord { id: i64, label: String, url: String },
+    Webhook { id: i64, label: String, url: String, headers: String, body: String },
 }
 
 impl Channel {
+    fn id(&self) -> i64 {
+        match self {
+            Channel::Telegram { id, .. }
+            | Channel::Bark { id, .. }
+            | Channel::Feishu { id, .. }
+            | Channel::Dingtalk { id, .. }
+            | Channel::Wecom { id, .. }
+            | Channel::Discord { id, .. }
+            | Channel::Webhook { id, .. } => *id,
+        }
+    }
+
+    fn kind(&self) -> &'static str {
+        match self {
+            Channel::Telegram { .. } => "telegram",
+            Channel::Bark { .. } => "bark",
+            Channel::Feishu { .. } => "feishu",
+            Channel::Dingtalk { .. } => "dingtalk",
+            Channel::Wecom { .. } => "wecom",
+            Channel::Discord { .. } => "discord",
+            Channel::Webhook { .. } => "webhook",
+        }
+    }
+
     fn name(&self) -> &str {
         match self {
             Channel::Telegram { label, .. }
@@ -316,7 +357,9 @@ fn event_category(event: &str) -> &'static str {
         "expiry" | "renew" => "expiry",
         "cpu" | "cpu_ok" | "mem" | "mem_ok" | "disk" | "disk_ok" | "loss" | "loss_ok" => "load",
         "cert" => "cert",
-        "container" | "smart" => "hardware",
+        "container" | "smart" | "oom" => "hardware",
+        "service" | "service_ok" => "service",
+        "digest" => "digest",
         "login" => "login",
         _ => "other",
     }
@@ -352,6 +395,7 @@ pub(crate) fn channel_matches(row: &NotifyChannelRow, note: &Note) -> bool {
 }
 
 fn channel_from_row(app: &App, row: &NotifyChannelRow) -> Option<Channel> {
+    let id = row.id;
     let label = if row.name.trim().is_empty() {
         row.kind.clone()
     } else {
@@ -363,6 +407,7 @@ fn channel_from_row(app: &App, row: &NotifyChannelRow) -> Option<Channel> {
                 return None;
             }
             Some(Channel::Telegram {
+                id,
                 label,
                 token: row.secret.trim().to_owned(),
                 chat: row.target.trim().to_owned(),
@@ -370,23 +415,27 @@ fn channel_from_row(app: &App, row: &NotifyChannelRow) -> Option<Channel> {
             })
         }
         "bark" => Some(Channel::Bark {
+            id,
             label,
             url: row.target.trim().to_owned(),
             secret: row.secret.trim().to_owned(),
         }),
         "feishu" => Some(Channel::Feishu {
+            id,
             label,
             url: row.target.trim().to_owned(),
             secret: row.secret.trim().to_owned(),
         }),
         "dingtalk" => Some(Channel::Dingtalk {
+            id,
             label,
             url: row.target.trim().to_owned(),
             secret: row.secret.trim().to_owned(),
         }),
-        "wecom" => Some(Channel::Wecom { label, url: row.target.trim().to_owned() }),
-        "discord" => Some(Channel::Discord { label, url: row.target.trim().to_owned() }),
+        "wecom" => Some(Channel::Wecom { id, label, url: row.target.trim().to_owned() }),
+        "discord" => Some(Channel::Discord { id, label, url: row.target.trim().to_owned() }),
         "webhook" => Some(Channel::Webhook {
+            id,
             label,
             url: row.target.trim().to_owned(),
             headers: row.secret.clone(),
@@ -402,6 +451,7 @@ fn legacy_channels(app: &App) -> Vec<Channel> {
         (setting(app, "notify_telegram_token"), setting(app, "notify_telegram_chat"))
     {
         out.push(Channel::Telegram {
+            id: 0,
             label: "Telegram".into(),
             token,
             chat,
@@ -411,6 +461,7 @@ fn legacy_channels(app: &App) -> Vec<Channel> {
     if let Some(url) = setting(app, "notify_webhook_url") {
         let headers = app.db.get("notify_webhook_headers").unwrap_or_default();
         out.push(Channel::Webhook {
+            id: 0,
             label: "Webhook".into(),
             url,
             headers,
@@ -464,10 +515,13 @@ pub(crate) fn dingtalk_signed_url(base_url: &str, timestamp_ms: i64, secret: &st
     format!("{base_url}{sep}timestamp={timestamp_ms}&sign={encoded}")
 }
 
-fn alert_colors(event: &str) -> (&'static str, u32) {
+fn alert_colors(event: &str, title: &str) -> (&'static str, u32) {
+    if title.starts_with("🟢") {
+        return ("green", 0x10B981);
+    }
     match event {
-        "offline" | "container" | "smart" => ("red", 0xEF4444),
-        "online" | "cpu_ok" | "mem_ok" | "disk_ok" | "loss_ok" | "test" => ("green", 0x10B981),
+        "offline" | "container" | "smart" | "service" | "oom" => ("red", 0xEF4444),
+        "online" | "cpu_ok" | "mem_ok" | "disk_ok" | "loss_ok" | "service_ok" | "test" => ("green", 0x10B981),
         "traffic" | "expiry" | "cpu" | "mem" | "disk" | "loss" | "cert" => ("orange", 0xF59E0B),
         _ => ("blue", 0x3B82F6),
     }
@@ -481,6 +535,7 @@ fn alert_colors(event: &str) -> (&'static str, u32) {
 /// says, composed here from the status rather than quoted from the answer.
 struct Failure {
     retry: bool,
+    http_code: i64,
     reason: String,
     shown: String,
 }
@@ -503,12 +558,12 @@ fn client() -> &'static reqwest::Client {
     })
 }
 
-async fn post(app: &App, channel: &Channel, note: &Note) -> Result<(), Failure> {
+async fn post(app: &App, channel: &Channel, note: &Note) -> Result<u16, Failure> {
     let site = site_name(app);
     let zone = app.db.hub_zone();
     let time_str = clock(note.time, zone.clone());
     let full_title = format!("[{site}] {}", note.title);
-    let (feishu_tpl, discord_color) = alert_colors(note.event);
+    let (feishu_tpl, discord_color) = alert_colors(note.event, &note.title);
 
     let request = match channel {
         // Plain text: under a parse mode Telegram rejects a message whose node
@@ -602,6 +657,7 @@ async fn post(app: &App, channel: &Channel, note: &Note) -> Result<(), Failure> 
             map.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
             let headers = parse_headers(headers).map_err(|reason| Failure {
                 retry: false,
+                http_code: 0,
                 shown: reason.clone(),
                 reason,
             })?;
@@ -616,10 +672,12 @@ async fn post(app: &App, channel: &Channel, note: &Note) -> Result<(), Failure> 
     // and the panel.
     let mut response = request.send().await.map_err(|e| Failure {
         retry: true,
+        http_code: 0,
         shown: if e.is_timeout() { "请求超时" } else { "连不上对方服务器" }.into(),
         reason: format!("{:#}", anyhow::Error::from(e.without_url())),
     })?;
     let status = response.status();
+    let code = status.as_u16();
     let head = response.chunk().await.ok().flatten().unwrap_or_default();
     if status.is_success() {
         // Feishu (`code != 0`) and DingTalk / WeCom (`errcode != 0`) return HTTP 200
@@ -639,15 +697,15 @@ async fn post(app: &App, channel: &Channel, note: &Note) -> Result<(), Failure> 
                         .unwrap_or("unknown error");
                     return Err(Failure {
                         retry: false,
+                        http_code: i64::from(code),
                         shown: format!("机器人接口返回错误码 {err_code}，请检查 Webhook 地址或加签密钥"),
                         reason: format!("errcode {err_code}: {detail}"),
                     });
                 }
             }
         }
-        return Ok(());
+        return Ok(code);
     }
-    let code = status.as_u16();
     let why = match (channel.is_telegram(), code) {
         (_, 300..=399) => "地址发生了跳转，请填写跳转后的地址",
         (true, 401 | 404) => "Bot Token 不对",
@@ -661,12 +719,35 @@ async fn post(app: &App, channel: &Channel, note: &Note) -> Result<(), Failure> 
     };
     Err(Failure {
         retry: status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS,
+        http_code: i64::from(code),
         shown: format!("{why}（HTTP {code}）"),
         reason: format!(
             "{status}: {}",
             String::from_utf8_lossy(&head).chars().take(300).collect::<String>().trim()
         ),
     })
+}
+
+fn record_delivery(app: &App, channel: &Channel, note: &Note, outcome: &Result<u16, Failure>) {
+    let (status, http_code, error_msg) = match outcome {
+        Ok(code) => ("ok", i64::from(*code), ""),
+        Err(f) => ("failed", f.http_code, f.shown.as_str()),
+    };
+    let entry = AlertLogInput {
+        event: note.event,
+        node_name: &note.node,
+        channel_id: channel.id(),
+        channel_name: channel.name(),
+        channel_kind: channel.kind(),
+        title: &note.title,
+        message: &note.message,
+        status,
+        http_code,
+        error_msg,
+    };
+    if let Err(e) = tokio::task::block_in_place(|| app.db.insert_alert_log(&entry)) {
+        warn!("recording alert_log failed: {e:#}");
+    }
 }
 
 /// Queues an alert without waiting, so that sign-in and housekeeping never
@@ -687,10 +768,15 @@ pub async fn deliver(app: Shared, mut inbox: mpsc::Receiver<Note>) {
     while let Some(note) = inbox.recv().await {
         for channel in channels_for(&app, &note) {
             for attempt in 1..=ATTEMPTS {
-                match post(&app, &channel, &note).await {
-                    Ok(()) => break,
+                let res = post(&app, &channel, &note).await;
+                match &res {
+                    Ok(_) => {
+                        record_delivery(&app, &channel, &note, &res);
+                        break;
+                    }
                     Err(f) if !f.retry || attempt == ATTEMPTS => {
                         warn!("{} alert {:?} not delivered: {}", channel.name(), note.title, f.reason);
+                        record_delivery(&app, &channel, &note, &res);
                         break;
                     }
                     Err(f) => {
@@ -719,7 +805,9 @@ pub async fn test(_: Admin, State(app): State<Shared>) -> Response {
     }
     let mut failed = Vec::new();
     for channel in &channels {
-        if let Err(f) = post(&app, channel, &note).await {
+        let res = post(&app, channel, &note).await;
+        record_delivery(&app, channel, &note, &res);
+        if let Err(f) = res {
             warn!("{} test alert not delivered: {}", channel.name(), f.reason);
             failed.push(format!("{}：{}", channel.name(), f.shown));
         }
@@ -899,12 +987,115 @@ pub async fn test_channel(
         time: Utc::now().timestamp(),
         ..Default::default()
     };
-    match post(&app, &channel, &note).await {
-        Ok(()) => Json(json!({ "ok": true, "sent": [channel.name()] })).into_response(),
+    let res = post(&app, &channel, &note).await;
+    record_delivery(&app, &channel, &note, &res);
+    match res {
+        Ok(_) => Json(json!({ "ok": true, "sent": [channel.name()] })).into_response(),
         Err(f) => {
             warn!("{} test alert not delivered: {}", channel.name(), f.reason);
             answer(StatusCode::BAD_GATEWAY, format!("{}：{}", channel.name(), f.shown))
         }
+    }
+}
+
+fn known_event(raw: &str) -> &'static str {
+    match raw {
+        "offline" => "offline",
+        "online" => "online",
+        "traffic" => "traffic",
+        "expiry" => "expiry",
+        "renew" => "renew",
+        "cpu" => "cpu",
+        "cpu_ok" => "cpu_ok",
+        "mem" => "mem",
+        "mem_ok" => "mem_ok",
+        "disk" => "disk",
+        "disk_ok" => "disk_ok",
+        "loss" => "loss",
+        "loss_ok" => "loss_ok",
+        "cert" => "cert",
+        "container" => "container",
+        "smart" => "smart",
+        "service" => "service",
+        "service_ok" => "service_ok",
+        "oom" => "oom",
+        "digest" => "digest",
+        "login" => "login",
+        "test" => "test",
+        _ => "retry",
+    }
+}
+
+fn run_blocking_db<R>(f: impl FnOnce() -> R) -> R {
+    match tokio::runtime::Handle::try_current().map(|h| h.runtime_flavor()) {
+        Ok(tokio::runtime::RuntimeFlavor::MultiThread) => tokio::task::block_in_place(f),
+        _ => f(),
+    }
+}
+
+pub async fn list_logs(_: Admin, State(app): State<Shared>) -> Response {
+    match run_blocking_db(|| app.db.alert_logs(500)) {
+        Ok(logs) => Json(json!({ "logs": logs })).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+pub async fn clear_logs(_: Admin, State(app): State<Shared>) -> Response {
+    match run_blocking_db(|| app.db.clear_alert_logs()) {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+pub async fn retry_log(
+    _: Admin,
+    State(app): State<Shared>,
+    Path(id): Path<i64>,
+) -> Response {
+    let log = match run_blocking_db(|| app.db.alert_log(id)) {
+        Ok(Some(l)) => l,
+        Ok(None) => return answer(StatusCode::NOT_FOUND, "告警记录不存在"),
+        Err(e) => return fail(e),
+    };
+    let note = Note {
+        event: known_event(&log.event),
+        node: log.node_name,
+        groups: Vec::new(),
+        title: log.title,
+        message: log.message,
+        time: Utc::now().timestamp(),
+    };
+    let target_channels: Vec<Channel> = if log.channel_id > 0 {
+        match run_blocking_db(|| app.db.notify_channel(log.channel_id)) {
+            Ok(Some(row)) => channel_from_row(&app, &row).into_iter().collect(),
+            Ok(None) => return answer(StatusCode::BAD_REQUEST, "原通知通道已被删除"),
+            Err(e) => return fail(e),
+        }
+    } else {
+        let mut legacy: Vec<Channel> = legacy_channels(&app)
+            .into_iter()
+            .filter(|ch| ch.kind() == log.channel_kind)
+            .collect();
+        if legacy.is_empty() {
+            legacy = channels_for(&app, &note);
+        }
+        legacy
+    };
+    if target_channels.is_empty() {
+        return answer(StatusCode::BAD_REQUEST, "没有找到可重试的通知渠道");
+    }
+    let mut failed = Vec::new();
+    for channel in &target_channels {
+        let res = post(&app, channel, &note).await;
+        record_delivery(&app, channel, &note, &res);
+        if let Err(f) = res {
+            failed.push(format!("{}：{}", channel.name(), f.shown));
+        }
+    }
+    if failed.is_empty() {
+        Json(json!({ "ok": true })).into_response()
+    } else {
+        answer(StatusCode::BAD_GATEWAY, failed.join("；"))
     }
 }
 
@@ -921,6 +1112,14 @@ fn container_alerts(app: &App) -> bool {
 
 fn smart_alerts(app: &App) -> bool {
     app.db.get("notify_smart").as_deref() != Some("off")
+}
+
+fn service_alerts(app: &App) -> bool {
+    app.db.get("notify_service").as_deref() != Some("off")
+}
+
+fn oom_alerts(app: &App) -> bool {
+    app.db.get("notify_oom").as_deref() != Some("off")
 }
 
 pub fn signed_in(app: &App, how: &str, ip: IpAddr) {
@@ -980,6 +1179,161 @@ pub fn expiry_digest(app: &App, now: DateTime<impl TimeZone>) -> Result<Option<N
         })
         .collect();
     Ok(batch_grouped("expiry", "⏳", "即将到期", items))
+}
+
+/// Internal setting key holding the calendar date on which the scheduled fleet
+/// digest was last queued.
+pub(crate) const DIGEST_SENT: &str = "notify_digest_sent";
+
+fn monthly_cost_equiv(price: f64, cycle: &str) -> f64 {
+    match cycle.trim().to_ascii_lowercase().as_str() {
+        "quarterly" => price / 3.0,
+        "semiannually" | "semi-annual" | "half-yearly" => price / 6.0,
+        "annually" | "yearly" => price / 12.0,
+        "biennially" => price / 24.0,
+        "triennially" => price / 36.0,
+        _ => price,
+    }
+}
+
+pub fn build_fleet_digest(app: &App, now: DateTime<Utc>) -> Result<Note> {
+    let nodes = app.db.nodes()?;
+    let traffic = app.db.all_traffic();
+    let hub = app.db.hub_zone();
+    let sla = app.db.sla_summary(now, &hub).unwrap_or_default();
+    let online_ids: HashSet<i64> = app
+        .agents
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .keys()
+        .copied()
+        .collect();
+
+    let total_nodes = nodes.len();
+    let online_nodes = nodes.iter().filter(|n| online_ids.contains(&n.id)).count();
+    let offline_nodes = total_nodes.saturating_sub(online_nodes);
+
+    let sla_vals: Vec<f64> = nodes
+        .iter()
+        .filter_map(|n| sla.get(&n.id).and_then(|(pct, _)| *pct))
+        .collect();
+    let sla_line = if sla_vals.is_empty() {
+        "近 30 天可用率：暂无足够历史数据".to_owned()
+    } else {
+        let mean = sla_vals.iter().sum::<f64>() / sla_vals.len() as f64;
+        format!("近 30 天平均 SLA：{mean:.2}%")
+    };
+
+    let mut period_bytes: i128 = 0;
+    for t in traffic.values() {
+        period_bytes += i128::from(t.month_rx.max(0)) + i128::from(t.month_tx.max(0));
+    }
+    let period_gb = period_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+    let traffic_str = if period_gb >= 1024.0 {
+        format!("{:.2} TiB", period_gb / 1024.0)
+    } else {
+        format!("{period_gb:.2} GiB")
+    };
+
+    let mut costs: BTreeMap<String, f64> = BTreeMap::new();
+    for n in &nodes {
+        if n.price > 0.0 && n.price.is_finite() {
+            let cur = if n.currency.trim().is_empty() {
+                "USD".to_owned()
+            } else {
+                n.currency.trim().to_ascii_uppercase()
+            };
+            *costs.entry(cur).or_insert(0.0) += monthly_cost_equiv(n.price, &n.billing_cycle);
+        }
+    }
+    let cost_line = if costs.is_empty() {
+        "折算月度成本：未配置账单".to_owned()
+    } else {
+        let parts: Vec<String> = costs.into_iter().map(|(c, v)| format!("{c} {v:.2}")).collect();
+        format!("折算月度成本：{}", parts.join(" / "))
+    };
+
+    let soon_count = nodes
+        .iter()
+        .filter(|n| {
+            n.expires_at
+                .as_deref()
+                .and_then(|s| s.parse::<NaiveDate>().ok())
+                .is_some_and(|date| {
+                    let left = (date - Zone::billing(&n.billing_timezone, &hub).date(now)).num_days();
+                    (0..=14).contains(&left)
+                })
+        })
+        .count();
+
+    let message = format!(
+        "节点概览：共 {total_nodes} 台（在线 {online_nodes} · 离线 {offline_nodes}）\n{sla_line}\n本期累计流量：{traffic_str}\n{cost_line}\n14 天内到期：{soon_count} 台"
+    );
+    Ok(Note {
+        event: "digest",
+        title: "📊 舰队运行与成本简报".into(),
+        message,
+        time: now.timestamp(),
+        ..Default::default()
+    })
+}
+
+/// Scheduled daily or weekly (Monday) fleet & cost digest at `digest_hour` in
+/// the hub's timezone.
+pub fn fleet_digest(app: &App, now: DateTime<impl TimeZone>) -> Result<Option<Note>> {
+    let now = now.with_timezone(&Utc);
+    let schedule = app.db.get("digest_schedule").unwrap_or_default();
+    if !matches!(schedule.as_str(), "daily" | "weekly") {
+        return Ok(None);
+    }
+    let hour = number(app, "digest_hour") as u32;
+    let local = app.db.hub_zone().local(now);
+    let today = local.date_naive();
+    if local.hour() < hour {
+        return Ok(None);
+    }
+    if schedule == "weekly" && today.weekday() != chrono::Weekday::Mon {
+        return Ok(None);
+    }
+    let today_str = today.to_string();
+    if app.db.get(DIGEST_SENT).as_deref() == Some(today_str.as_str()) || !has_any_channel(app) {
+        return Ok(None);
+    }
+    let note = build_fleet_digest(app, now)?;
+    app.db.set(DIGEST_SENT, &today_str)?;
+    Ok(Some(note))
+}
+
+/// `POST /api/notify/digest-test`: builds and dispatches a live fleet digest
+/// immediately to verify templates and channel routing.
+pub async fn digest_test(_: Admin, State(app): State<Shared>) -> Response {
+    let note = match run_blocking_db(|| build_fleet_digest(&app, Utc::now())) {
+        Ok(n) => n,
+        Err(e) => return fail(e),
+    };
+    let mut channels = channels_for(&app, &note);
+    if channels.is_empty() {
+        // Fallback to any enabled channel if none explicitly listed "digest".
+        let probe_test = Note { event: "test", ..note.clone() };
+        channels = channels_for(&app, &probe_test);
+    }
+    if channels.is_empty() {
+        return answer(StatusCode::BAD_REQUEST, "还没有配置通知渠道");
+    }
+    let mut failed = Vec::new();
+    for channel in &channels {
+        let res = post(&app, channel, &note).await;
+        record_delivery(&app, channel, &note, &res);
+        if let Err(f) = res {
+            warn!("{} digest test not delivered: {}", channel.name(), f.reason);
+            failed.push(format!("{}：{}", channel.name(), f.shown));
+        }
+    }
+    if failed.is_empty() {
+        Json(json!({ "ok": true })).into_response()
+    } else {
+        answer(StatusCode::BAD_GATEWAY, failed.join("；"))
+    }
 }
 
 /// One alert for any number of nodes: a list in the message, the names in
@@ -1090,6 +1444,10 @@ pub struct Watch {
     container_alerted: HashMap<i64, HashSet<String>>,
     /// Per `node_id`, S.M.A.R.T. device names currently in an alerted critical/worn state.
     smart_alerted: HashMap<i64, HashSet<String>>,
+    /// Per `node_id`, watched service target identifiers currently alerted as down.
+    service_down: HashMap<i64, HashSet<String>>,
+    /// Per `node_id`, `(boot_id, last_oom_kills)` baseline for OOM increment detection.
+    oom_seen: HashMap<i64, (String, u64)>,
     /// The traffic section of a sweep, which fails apart from the rest of it.
     steps: Recurring,
 }
@@ -1103,6 +1461,8 @@ impl Default for Watch {
             cert_alerted: HashMap::new(),
             container_alerted: HashMap::new(),
             smart_alerted: HashMap::new(),
+            service_down: HashMap::new(),
+            oom_seen: HashMap::new(),
             steps: Recurring::new("recording the traffic steps announced"),
         }
     }
@@ -1191,6 +1551,8 @@ fn sweep(app: &App, watch: &mut Watch, now: i64, steady: i64) -> Result<Vec<Note
     watch.thresholds.retain(|(id, _), _| ids.contains(id));
     watch.container_alerted.retain(|id, _| ids.contains(id));
     watch.smart_alerted.retain(|id, _| ids.contains(id));
+    watch.service_down.retain(|id, _| ids.contains(id));
+    watch.oom_seen.retain(|id, _| ids.contains(id));
     let grace = number(app, "notify_grace") * 60;
     let armed = has_any_channel(app);
     // Taken after the reads above, which a vacuum can hold for minutes: a list
@@ -1369,6 +1731,8 @@ fn sweep_thresholds(
     let cert_th = number(app, "notify_cert");
     let check_containers = container_alerts(app);
     let check_smart = smart_alerts(app);
+    let check_services = service_alerts(app);
+    let check_oom = oom_alerts(app);
 
     watch.thresholds.retain(|(_, kind), _| match kind {
         MetricKind::Cpu => cpu_th > 0,
@@ -1385,6 +1749,12 @@ fn sweep_thresholds(
     if !check_smart {
         watch.smart_alerted.clear();
     }
+    if !check_services {
+        watch.service_down.clear();
+    }
+    if !check_oom {
+        watch.oom_seen.clear();
+    }
     if !armed {
         return;
     }
@@ -1396,6 +1766,8 @@ fn sweep_thresholds(
             }
             watch.container_alerted.remove(&node.id);
             watch.smart_alerted.remove(&node.id);
+            watch.service_down.remove(&node.id);
+            watch.oom_seen.remove(&node.id);
         } else if !live_reports.contains_key(&node.id) || node.mute_until > now {
             for kind in [MetricKind::Cpu, MetricKind::Mem, MetricKind::Disk, MetricKind::Loss] {
                 if let Some(state) = watch.thresholds.get_mut(&(node.id, kind)) {
@@ -1411,6 +1783,8 @@ fn sweep_thresholds(
     let (mut loss_hi, mut loss_ok) = (Vec::new(), Vec::new());
     let mut container_bad = Vec::new();
     let mut smart_bad = Vec::new();
+    let (mut service_bad, mut service_ok) = (Vec::new(), Vec::new());
+    let mut oom_bad = Vec::new();
 
     for node in nodes.iter().filter(|n| n.notify && n.mute_until <= now) {
         let Some(Some(rep)) = live_reports.get(&node.id) else { continue };
@@ -1522,6 +1896,63 @@ fn sweep_thresholds(
                 alerted.retain(|dev| current_bad.contains(dev));
             }
         }
+
+        if check_services {
+            if let Some(services) = rep.services() {
+                let mut current_down = HashSet::new();
+                let mut reported_keys = HashSet::new();
+                let down_set = watch.service_down.entry(node.id).or_default();
+                for svc in services {
+                    let key = if svc.target.is_empty() {
+                        svc.name.clone()
+                    } else {
+                        svc.target.clone()
+                    };
+                    if key.is_empty() {
+                        continue;
+                    }
+                    reported_keys.insert(key.clone());
+                    let label = if svc.name.is_empty() {
+                        key.clone()
+                    } else if svc.kind.is_empty() {
+                        svc.name.clone()
+                    } else {
+                        format!("{} ({})", svc.name, svc.kind)
+                    };
+                    if !svc.ok {
+                        current_down.insert(key.clone());
+                        if down_set.insert(key) {
+                            let detail = if svc.detail.is_empty() {
+                                format!("服务 {label} 异常停止")
+                            } else {
+                                format!("服务 {label} 异常（{}）", svc.detail)
+                            };
+                            service_bad.push((node.name.as_str(), grp, detail));
+                        }
+                    } else if down_set.remove(&key) {
+                        service_ok.push((node.name.as_str(), grp, format!("服务 {label} 已恢复正常")));
+                    }
+                }
+                down_set.retain(|k| current_down.contains(k) && reported_keys.contains(k));
+            }
+        }
+
+        if check_oom {
+            if let Some(kills) = rep.figure("oom_kills").and_then(serde_json::Number::as_u64) {
+                let boot = rep.boot_id_str().unwrap_or("").to_owned();
+                if let Some((prev_boot, prev_kills)) = watch.oom_seen.get(&node.id) {
+                    if *prev_boot == boot && kills > *prev_kills {
+                        let delta = kills - *prev_kills;
+                        oom_bad.push((
+                            node.name.as_str(),
+                            grp,
+                            format!("新增 {delta} 次内核 OOM 进程击杀（启动以来累计 {kills} 次）"),
+                        ));
+                    }
+                }
+                watch.oom_seen.insert(node.id, (boot, kills));
+            }
+        }
     }
 
     if loss_th > 0 {
@@ -1564,6 +1995,9 @@ fn sweep_thresholds(
     notes.extend(batch_grouped("loss_ok", "🟢", "探测丢包已恢复", loss_ok));
     notes.extend(batch_grouped("container", "🐳", "容器异常退出", container_bad));
     notes.extend(batch_grouped("smart", "🚨", "硬盘 S.M.A.R.T. 预警", smart_bad));
+    notes.extend(batch_grouped("service", "🚨", "守护服务异常", service_bad));
+    notes.extend(batch_grouped("service", "🟢", "守护服务已恢复", service_ok));
+    notes.extend(batch_grouped("oom", "💥", "内核 OOM 击杀告警", oom_bad));
 
     if cert_th > 0 {
         if let Ok(tasks) = app.db.ping_tasks() {
@@ -2321,5 +2755,70 @@ mod tests {
 
         // Next sweep with same broken container/disk does NOT repeat the alerts
         assert!(sweep(&app, &mut watch, now + 360, 360).unwrap().is_empty());
+    }
+
+    #[test]
+    fn v18_service_alerts_oom_increment_detection_and_fleet_digest_work() {
+        let app = app();
+        with_channel(&app);
+        let now = 1_850_000_000;
+        let id = node(&app, "jp-core", true, now);
+        app.db
+            .update_node(
+                id,
+                &NodePatch { price: Some(12.0), currency: Some("USD".into()), ..Default::default() },
+            )
+            .unwrap();
+        connect(&app, id);
+
+        let set_report = |boot: &str, oom: u64, nginx_ok: bool| {
+            let rep: crate::agent_ws::Report = serde_json::from_value(json!({
+                "boot_id": boot,
+                "cpu": 5.0,
+                "oom_kills": oom,
+                "services": [{
+                    "detail": if nginx_ok { "active" } else { "inactive" },
+                    "kind": "systemd",
+                    "name": "nginx",
+                    "ok": nginx_ok,
+                    "target": "systemd:nginx"
+                }]
+            }))
+            .unwrap();
+            app.agents.write().unwrap().get_mut(&id).unwrap().metrics = Some(rep);
+        };
+
+        let mut watch = Watch::default();
+        // Sweep 1: baseline oom_kills = 3 (no alert on initial baseline), nginx down -> service alert!
+        set_report("boot-1", 3, false);
+        let n1 = sweep(&app, &mut watch, now, 0).unwrap();
+        assert_eq!(n1.len(), 1);
+        assert_eq!(n1[0].event, "service");
+        assert!(n1[0].title.contains("守护服务异常"));
+
+        // Sweep 2: oom_kills climbs 3 -> 5 under same boot_id, nginx still down -> only oom fires!
+        set_report("boot-1", 5, false);
+        let n2 = sweep(&app, &mut watch, now + 30, 30).unwrap();
+        assert_eq!(n2.len(), 1);
+        assert_eq!(n2[0].event, "oom");
+        assert!(n2[0].message.contains("新增 2 次"));
+
+        // Sweep 3: nginx recovers, reboot resets oom_kills to 0 -> only service recovery fires!
+        set_report("boot-2", 0, true);
+        let n3 = sweep(&app, &mut watch, now + 60, 60).unwrap();
+        assert_eq!(n3.len(), 1);
+        assert_eq!(n3[0].event, "service");
+        assert!(n3[0].title.contains("已恢复"));
+
+        // Scheduled daily fleet digest respects digest_schedule & digest_hour and deduplicates per day
+        app.db.set("digest_schedule", "daily").unwrap();
+        app.db.set("digest_hour", "8").unwrap();
+        let before_hour = Local.with_ymd_and_hms(2026, 12, 1, 7, 30, 0).unwrap();
+        let at_hour = Local.with_ymd_and_hms(2026, 12, 1, 8, 0, 0).unwrap();
+        assert!(fleet_digest(&app, before_hour).unwrap().is_none());
+        let digest = fleet_digest(&app, at_hour).unwrap().unwrap();
+        assert_eq!(digest.event, "digest");
+        assert!(digest.message.contains("USD 12.00"));
+        assert!(fleet_digest(&app, at_hour).unwrap().is_none(), "sent at most once per day");
     }
 }

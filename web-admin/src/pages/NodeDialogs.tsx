@@ -186,14 +186,17 @@ function currencyHint(code: string) {
   }
 }
 
-type NodeTab = "basic" | "traffic" | "billing"
+type NodeTab = "basic" | "guard" | "traffic" | "billing"
 const NODE_TABS: { key: NodeTab; label: string }[] = [
   { key: "basic", label: "基本" },
+  { key: "guard", label: "守护与探测" },
   { key: "traffic", label: "流量" },
   { key: "billing", label: "计费" },
 ]
 // The page each field is set on; the rest are on 基本.
 const PAGE_OF: Partial<Record<keyof Node, NodeTab>> = {
+  watch_targets: "guard",
+  probe_extra: "guard",
   traffic_mode: "traffic",
   traffic_limit: "traffic",
   traffic_base: "traffic",
@@ -216,6 +219,11 @@ export function NodeForm({ node, nodes, onClose, onSaved }: {
 }) {
   const [tab, setTab] = useState<NodeTab>("basic")
   const [form, setForm] = useState(node)
+  const initialWatch = Array.isArray(node.watch_targets)
+    ? node.watch_targets.join(", ")
+    : (node.watch_targets ?? "")
+  const [watchTargets, setWatchTargets] = useState(initialWatch)
+  const [probeExtra, setProbeExtra] = useState(node.probe_extra ?? 0)
   // The GB everything on the traffic page is entered in, the provider's.
   const gb = gbOf(form.traffic_base)
   const [limitGb, setLimitGb] = useState(String(node.traffic_limit / gbOf(node.traffic_base) || ""))
@@ -269,7 +277,17 @@ export function NodeForm({ node, nodes, onClose, onSaved }: {
     // The hub refuses a length out of range and stores a named one by name, so
     // an unchanged length is compared in months, not in spelling.
     const cycle = unit === "once" ? "once" : `${length}m`
-    const patch = changes(node, {
+    const normalizedWatch = watchTargets
+      .split(",")
+      .map((t) => t.trim())
+      .filter(Boolean)
+      .join(",")
+    const normalizedInitialWatch = initialWatch
+      .split(",")
+      .map((t) => t.trim())
+      .filter(Boolean)
+      .join(",")
+    const patch: Record<string, unknown> = changes(node, {
       name: form.name.trim(),
       public: form.public,
       remark: form.remark,
@@ -291,8 +309,14 @@ export function NodeForm({ node, nodes, onClose, onSaved }: {
       ipv6_pin: (form.ipv6_pin ?? "").trim(),
       country_pin: (form.country_pin ?? "").trim().toUpperCase(),
     })
+    if (normalizedWatch !== normalizedInitialWatch) patch.watch_targets = normalizedWatch
+    if (probeExtra !== (node.probe_extra ?? 0)) patch.probe_extra = probeExtra
     const correction = trafficCorrection(pristine.current, traffic, gb)
-    if ([patch.traffic_limit, ...Object.values(correction)].some((v) => v !== undefined && (!Number.isSafeInteger(v) || v < 0))) {
+    if (
+      [patch.traffic_limit as number | undefined, ...Object.values(correction)].some(
+        (v) => v !== undefined && (!Number.isSafeInteger(v) || v < 0),
+      )
+    ) {
       return refuse("traffic", "流量必须是有效的非负数，且不能超出精确计数范围")
     }
     // The pages holding what the request in flight sends.
@@ -315,7 +339,7 @@ export function NodeForm({ node, nodes, onClose, onSaved }: {
       }
       toast.success("节点设置已保存")
       onClose()
-      onSaved(patch.group)
+      onSaved(patch.group as string | undefined)
     } catch (e) {
       // The hub names the field it refused but not the page: shown from a page
       // holding none of what was sent, the first page that does is brought up.
@@ -452,6 +476,67 @@ export function NodeForm({ node, nodes, onClose, onSaved }: {
                       </Button>
                     )}
                   </div>
+                </div>
+              </div>
+            )}
+            {tab === "guard" && (
+              <div className="space-y-5">
+                <Field
+                  label="服务 / 进程 / 端口守护 (watch_targets)"
+                  hint="逗号分隔多个守护目标。Agent 每 10 秒本地巡检一次，异常或恢复时自动触发关键服务告警。"
+                >
+                  <Input
+                    value={watchTargets}
+                    onChange={(e) => setWatchTargets(e.target.value)}
+                    spellCheck={false}
+                    className="font-mono text-xs"
+                    placeholder="systemd:nginx, proc:xray, port:443, win_svc:Spooler"
+                  />
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    <span className="text-[11px] text-muted-foreground">快捷添加示例：</span>
+                    {["systemd:nginx", "systemd:docker", "proc:xray", "port:80", "port:443", "win_svc:W3SVC"].map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => {
+                          const existing = watchTargets
+                            .split(",")
+                            .map((s) => s.trim())
+                            .filter(Boolean)
+                          if (!existing.includes(preset)) {
+                            setWatchTargets([...existing, preset].join(", "))
+                          }
+                        }}
+                        className="rounded border bg-muted/40 px-2 py-0.5 font-mono text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
+                      >
+                        + {preset}
+                      </button>
+                    ))}
+                  </div>
+                </Field>
+
+                <div className="space-y-3 border-t pt-4">
+                  <h4 className="text-sm font-medium">扩展网络与流媒体探测 (probe_extra)</h4>
+                  <OptionRow
+                    title="开启三网回程路由检测"
+                    hint="自动识别电信 (CT) / 联通 (CU) / 移动 (CM) 回程线路（如 CN2 GIA / 9929 / CMIN2），每 12 小时低频巡检"
+                    toggle
+                  >
+                    <Switch
+                      checked={(probeExtra & 1) !== 0}
+                      onCheckedChange={(on) => setProbeExtra((prev) => (on ? prev | 1 : prev & ~1))}
+                    />
+                  </OptionRow>
+                  <OptionRow
+                    title="开启流媒体 / AI 解锁检测"
+                    hint="检测 Netflix、YouTube、ChatGPT、Claude、Disney+、TikTok 解锁状态与落地区域，每 12 小时低频巡检"
+                    toggle
+                  >
+                    <Switch
+                      checked={(probeExtra & 2) !== 0}
+                      onCheckedChange={(on) => setProbeExtra((prev) => (on ? prev | 2 : prev & ~2))}
+                    />
+                  </OptionRow>
                 </div>
               </div>
             )}

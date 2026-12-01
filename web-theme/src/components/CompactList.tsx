@@ -1,9 +1,10 @@
 import { memo } from "@/lib/memo"
 import type { Node } from "@/lib/api"
 import type { TargetCurrency } from "@/lib/config"
-import { BillingBadges, CountryFlag, TempBadge, WorkloadBadges } from "@/components/Badges"
+import { BillingBadges, CountryFlag, RouteUnlockPills, TempBadge, WorkloadBadges } from "@/components/Badges"
 import { IconArrowDown, IconArrowUp, OsIcon } from "@/components/Icons"
-import { MiniBar, UptimeBars } from "@/components/Meter"
+import { UptimeBars } from "@/components/Meter"
+import { MiniBar } from "@/components/MiniBar"
 import { cn } from "@/lib/cn"
 import {
   baseOf,
@@ -146,13 +147,19 @@ const CompactRow = memo(function CompactRow({
           )}
           <WorkloadBadges node={node} compact />
           {m?.temp && <TempBadge temp={m.temp} />}
-          {firstTag && (
-            <span
-              title={firstTag}
-              className="hidden max-w-26 truncate rounded-md bg-brand/8 px-1.5 py-0.5 text-[10px] font-medium text-brand ring-1 ring-inset ring-brand/18 2xl:inline-block dark:bg-brand/12 dark:ring-brand/25"
-            >
-              {firstTag}
-            </span>
+          {m && (m.routes?.length || m.unlocks?.length) ? (
+            <div className="hidden 2xl:block">
+              <RouteUnlockPills routes={m.routes} unlocks={m.unlocks} compact />
+            </div>
+          ) : (
+            firstTag && (
+              <span
+                title={firstTag}
+                className="hidden max-w-26 truncate rounded-md bg-brand/8 px-1.5 py-0.5 text-[10px] font-medium text-brand ring-1 ring-inset ring-brand/18 2xl:inline-block dark:bg-brand/12 dark:ring-brand/25"
+              >
+                {firstTag}
+              </span>
+            )
           )}
           {/* Mobile speed summary */}
           <div className="tnum flex items-center gap-2 text-[11px] font-medium lg:hidden">

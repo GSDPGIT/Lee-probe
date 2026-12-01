@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useState } from "react"
 import {
   Activity,
   Box,
+  CheckCircle2,
   Copy,
   Cpu,
   Disc,
@@ -11,7 +12,11 @@ import {
   MemoryStick,
   Network,
   RefreshCw,
+  Route,
   Share2,
+  ShieldAlert,
+  Sparkles,
+  Terminal,
   Thermometer,
   XIcon,
 } from "lucide-react"
@@ -37,7 +42,10 @@ import {
   type Node,
   type NodeMetricsResponse,
   type PingSeries,
+  type RouteInfo,
+  type ServiceStatus,
   type SmartInfo,
+  type UnlockInfo,
 } from "@/lib/api"
 import { bytes, rate, uptime } from "@/lib/format"
 import { GroupInput } from "@/pages/NodeDialogs"
@@ -611,17 +619,122 @@ function UptimeStrip({ sla, bars }: { sla?: number | null; bars?: number[] | nul
   )
 }
 
+function ServicesSection({ services }: { services?: ServiceStatus[] }) {
+  if (!services?.length) return null
+  const okCount = services.filter((s) => s.ok).length
+  return (
+    <section className="space-y-2.5">
+      <div className="flex items-center justify-between">
+        <h3 className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+          <CheckCircle2 className="size-3.5" /> 关键服务 / 进程 / 端口守护
+        </h3>
+        <span className="tnum text-xs text-muted-foreground">
+          正常 <span className="font-medium text-foreground">{okCount}</span> / {services.length}
+        </span>
+      </div>
+      <div className="grid gap-2 sm:grid-cols-2">
+        {services.map((s) => (
+          <div
+            key={s.target}
+            className="flex items-center justify-between gap-2 rounded-lg border bg-muted/20 px-3 py-2 text-xs"
+          >
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <Badge variant="outline" className="px-1 py-0 text-[10px] font-normal uppercase text-muted-foreground">
+                  {s.kind}
+                </Badge>
+                <code className="truncate font-mono font-medium">{s.name}</code>
+              </div>
+              {s.detail && <div className="truncate text-[11px] text-muted-foreground">{s.detail}</div>}
+            </div>
+            <Badge
+              variant="outline"
+              className={`shrink-0 px-1.5 py-0 text-[10px] font-normal ${
+                s.ok
+                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                  : "border-over/40 bg-over/10 text-over"
+              }`}
+            >
+              {s.ok ? "正常" : "异常"}
+            </Badge>
+          </div>
+        ))}
+      </div>
+    </section>
+  )
+}
+
+function RoutesAndUnlocksSection({ routes, unlocks }: { routes?: RouteInfo[]; unlocks?: UnlockInfo[] }) {
+  if (!routes?.length && !unlocks?.length) return null
+  const carrierLabel: Record<string, string> = { CT: "电信", CU: "联通", CM: "移动", INTL: "国际" }
+  return (
+    <section className="space-y-3">
+      {routes && routes.length > 0 && (
+        <div className="space-y-2">
+          <h3 className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+            <Route className="size-3.5" /> 三网回程路由指纹
+          </h3>
+          <div className="flex flex-wrap gap-2">
+            {routes.map((r, i) => (
+              <div
+                key={`${r.carrier}-${i}`}
+                title={r.detail}
+                className="inline-flex items-center gap-1.5 rounded-lg border bg-muted/20 px-2.5 py-1.5 text-xs"
+              >
+                <Badge variant="secondary" className="px-1.5 py-0 text-[10px] font-medium">
+                  {carrierLabel[r.carrier] ?? r.carrier}
+                </Badge>
+                <span className="font-medium">{r.line}</span>
+                {r.rtt_ms !== undefined && r.rtt_ms !== null && (
+                  <span className="tnum text-[11px] text-muted-foreground">{r.rtt_ms}ms</span>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {unlocks && unlocks.length > 0 && (
+        <div className="space-y-2">
+          <h3 className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+            <Sparkles className="size-3.5" /> 流媒体与 AI 解锁检测
+          </h3>
+          <div className="flex flex-wrap gap-1.5">
+            {unlocks.map((u) => {
+              const tone =
+                u.status === "ok"
+                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                  : u.status === "org"
+                    ? "border-near/40 bg-near/10 text-near"
+                    : "border-border text-muted-foreground opacity-70"
+              const tag = u.status === "ok" ? (u.region || "解锁") : u.status === "org" ? "自制" : "未解锁"
+              return (
+                <Badge key={u.service} variant="outline" className={`gap-1 px-2 py-0.5 text-xs font-normal ${tone}`}>
+                  <span>{u.service}</span>
+                  <span className="tnum font-medium">{tag}</span>
+                </Badge>
+              )
+            })}
+          </div>
+        </div>
+      )}
+    </section>
+  )
+}
+
 export function NodeMonitorDrawer({
   nodeId,
   initialNode,
   nodes,
   site,
+  onOpenOps,
   onClose,
 }: {
   nodeId: number
   initialNode: Node
   nodes: Node[]
   site: string
+  onOpenOps?: (node: Node) => void
   onClose: () => void
 }) {
   const node = nodes.find((n) => n.id === nodeId) ?? initialNode
@@ -767,12 +880,24 @@ export function NodeMonitorDrawer({
                   .join(" · ") || "尚未收到系统规格上报"}
               </DialogPrimitive.Description>
             </div>
-            <DialogPrimitive.Close
-              aria-label="关闭监控抽屉"
-              className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-            >
-              <XIcon className="size-4" />
-            </DialogPrimitive.Close>
+            <div className="flex shrink-0 items-center gap-1">
+              {onOpenOps && node.online && (
+                <Button
+                  size="xs"
+                  variant="outline"
+                  onClick={() => onOpenOps(node)}
+                  title="打开零信任安全轻运维"
+                >
+                  <Terminal className="size-3.5" /> 轻运维
+                </Button>
+              )}
+              <DialogPrimitive.Close
+                aria-label="关闭监控抽屉"
+                className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              >
+                <XIcon className="size-4" />
+              </DialogPrimitive.Close>
+            </div>
           </div>
 
           <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-6 py-5 [scrollbar-gutter:stable]">
@@ -843,8 +968,15 @@ export function NodeMonitorDrawer({
                   {m ? `${bytes(m.mem_used)} / ${bytes(memTotal)}` : bytes(memTotal)}
                   {m?.mem_cached !== undefined && m.mem_cached > 0 && `（缓存 ${bytes(m.mem_cached)}）`}
                 </div>
-                <div className="tnum text-[11px] text-muted-foreground">
-                  Swap：{swapTotal > 0 ? `${m ? bytes(m.swap_used) : "0 B"} / ${bytes(swapTotal)} (${swapPct.toFixed(0)}%)` : "未启用"}
+                <div className="tnum flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                  <span>
+                    Swap：{swapTotal > 0 ? `${m ? bytes(m.swap_used) : "0 B"} / ${bytes(swapTotal)} (${swapPct.toFixed(0)}%)` : "未启用"}
+                  </span>
+                  {(m?.oom_kills ?? 0) > 0 && (
+                    <span className="inline-flex items-center gap-0.5 font-medium text-over">
+                      <ShieldAlert className="size-3" /> OOM {m!.oom_kills} 次
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -884,6 +1016,10 @@ export function NodeMonitorDrawer({
                 </div>
               </div>
             </section>
+
+            <ServicesSection services={m?.services} />
+
+            <RoutesAndUnlocksSection routes={m?.routes} unlocks={m?.unlocks} />
 
             <GpuSection gpus={m?.gpus} />
 

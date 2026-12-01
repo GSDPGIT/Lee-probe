@@ -75,8 +75,16 @@ curl -fsS -o /dev/null -H "Cookie: $COOKIE" -H 'Origin: https://hub.example.com'
 ID=$(curl -fsS -H "Cookie: $COOKIE" "$URL/api/nodes" | jq -r '.nodes[0].id // empty')
 TOKEN=$(curl -fsS -H "Cookie: $COOKIE" "$URL/api/nodes/$ID/token" | jq -r '.token // empty')
 [ -n "$TOKEN" ] || fail "the panel shows no token for the new node"
+[ -f "$DIR/hub.db.key" ] || fail "the hub did not create a master .key file beside hub.db"
 
-MONITOR_ALLOW_PRIVATE_PING=1 "$AGENT" --server "$URL" --token "$TOKEN" --interval 1 >"$DIR/agent.log" 2>&1 &
+cat >"$DIR/agent.env" <<EOF
+MONITOR_SERVER=$URL
+MONITOR_TOKEN=$TOKEN
+MONITOR_INTERVAL=1
+MONITOR_ALLOW_PRIVATE_PING=1
+EOF
+
+"$AGENT" --env-file "$DIR/agent.env" >"$DIR/agent.log" 2>&1 &
 AGENT_PID=$!
 wait_for "the node to report" reported
 # The panel's frame is cached for up to 1.9 s, and nothing an agent does renews
@@ -120,5 +128,24 @@ BAD=$(echo "$PUBLIC" | jq -c '.nodes[0] | {os, arch, cpu_cores, mem_total, agent
 if grep -q 'reports without' "$DIR/hub.log"; then
 	fail "the hub finds fields missing from the agent's reports"
 fi
+
+# v4.0 E2E checks: Prometheus `/api/metrics` with scoped API key + sanitized `/s/<slug>` status page.
+API_KEY=$(curl -fsS -H "Cookie: $COOKIE" -H 'Origin: https://hub.example.com' -H 'Sec-Fetch-Site: same-origin' \
+	-H 'content-type: application/json' -d '{"name":"e2e-prom","scopes":"metrics,read"}' "$URL/api/api-keys" |
+	jq -r '.key // empty')
+[ -n "$API_KEY" ] || fail "creating a scoped API key returned no key"
+METRICS_TXT=$(curl -fsS -H "Authorization: Bearer $API_KEY" "$URL/api/metrics")
+printf '%s\n' "$METRICS_TXT" | grep -q 'lee_probe_node_online' ||
+	fail "/api/metrics missing lee_probe_node_online: $METRICS_TXT"
+
+curl -fsS -o /dev/null -H "Cookie: $COOKIE" -H 'Origin: https://hub.example.com' -H 'Sec-Fetch-Site: same-origin' \
+	-H 'content-type: application/json' \
+	-d "{\"slug\":\"e2e-status\",\"title\":\"E2E Cloud\",\"node_ids\":[$ID],\"show_hardware\":false,\"show_matrix\":true}" \
+	"$URL/api/admin/status-pages" || fail "creating status page failed"
+SP_JSON=$(curl -fsS "$URL/api/status-pages/e2e-status")
+echo "$SP_JSON" | jq -e '.page.title == "E2E Cloud" and (.nodes[0].cpu_name // "") == ""' >/dev/null ||
+	fail "status page failed to strip hardware fields: $SP_JSON"
+curl -fsS "$URL/api/status-pages/e2e-status/rss.xml" | grep -q '<rss' ||
+	fail "status page RSS feed invalid"
 
 echo "e2e: $("$HUB" --help | head -1) with agent $(echo "$PUBLIC" | jq -r '.nodes[0].agent_version'): ok"

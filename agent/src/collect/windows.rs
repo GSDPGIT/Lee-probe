@@ -24,6 +24,7 @@ use windows_sys::Win32::System::SystemInformation::{
 };
 use windows_sys::Win32::System::Threading::GetSystemTimes;
 
+use super::windows_ext::WinExtCollector;
 use super::{
     epoch, pick, totals, DiskMount, Facts, Ifaces, Metrics, NetRateTracker, MAX_DISK_MOUNTS,
     MIN_DISK_MOUNT_BYTES,
@@ -58,6 +59,7 @@ pub struct Collector {
     cpu_cores: u32,
     prev_cpu: Option<WinCpuSample>,
     net_tracker: NetRateTracker,
+    ext: WinExtCollector,
 }
 
 impl Default for Collector {
@@ -84,6 +86,7 @@ impl Collector {
             cpu_cores,
             prev_cpu: None,
             net_tracker: NetRateTracker::default(),
+            ext: WinExtCollector::new(),
         }
     }
 
@@ -129,6 +132,7 @@ impl Collector {
         let (tcp, udp) = socket_counts();
         // `GetTickCount64` returns milliseconds since boot; clamp at 1s once booted.
         let uptime = (unsafe { GetTickCount64() } / 1000).max(1);
+        let (gpus, smart, temp) = self.ext.sample(now);
 
         Metrics {
             boot_id,
@@ -155,12 +159,16 @@ impl Collector {
             tcp,
             udp,
             procs,
-            temp: None,
+            temp,
             containers_running: None,
             containers_total: None,
             containers: Vec::new(),
-            gpus: Vec::new(),
-            smart: Vec::new(),
+            gpus,
+            smart,
+            oom_kills: None,
+            routes: Vec::new(),
+            services: Vec::new(),
+            unlocks: Vec::new(),
         }
     }
 

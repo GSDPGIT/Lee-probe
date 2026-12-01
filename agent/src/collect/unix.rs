@@ -8,6 +8,8 @@ use std::ffi::{c_char, c_int, c_void, CStr};
 use std::net::IpAddr;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+#[cfg(target_os = "macos")]
+use super::macos_ext::MacExtCollector;
 use super::{
     epoch, lends_address, pick, totals, DiskMount, Facts, Ifaces, Metrics, NetRateTracker, MAX_DISK_MOUNTS,
     MIN_DISK_MOUNT_BYTES,
@@ -81,6 +83,8 @@ pub struct Collector {
     /// Tracks 32-bit `if_data` byte counter wraparounds on macOS (`prev_rx32, prev_tx32, acc_rx64, acc_tx64`).
     #[cfg(target_os = "macos")]
     wrap_counters: HashMap<String, (u32, u32, u64, u64)>,
+    #[cfg(target_os = "macos")]
+    ext: MacExtCollector,
 }
 
 impl Default for Collector {
@@ -117,6 +121,8 @@ impl Collector {
             mach_host,
             #[cfg(target_os = "macos")]
             wrap_counters: HashMap::new(),
+            #[cfg(target_os = "macos")]
+            ext: MacExtCollector::new(),
         }
     }
 
@@ -173,6 +179,11 @@ impl Collector {
         let now_unix = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let uptime = now_unix.saturating_sub(self.boot_sec).max(1);
 
+        #[cfg(target_os = "macos")]
+        let (gpus, smart, temp) = self.ext.sample(now);
+        #[cfg(target_os = "freebsd")]
+        let (gpus, smart, temp) = (Vec::new(), Vec::new(), None);
+
         Metrics {
             boot_id,
             iface: self.ifaces.spec.clone(),
@@ -198,12 +209,16 @@ impl Collector {
             tcp,
             udp,
             procs,
-            temp: None,
+            temp,
             containers_running: None,
             containers_total: None,
             containers: Vec::new(),
-            gpus: Vec::new(),
-            smart: Vec::new(),
+            gpus,
+            smart,
+            oom_kills: None,
+            routes: Vec::new(),
+            services: Vec::new(),
+            unlocks: Vec::new(),
         }
     }
 

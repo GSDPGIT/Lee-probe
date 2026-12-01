@@ -1,5 +1,6 @@
-//! Pure parsers and sysfs scanners for v3.0 container, GPU, and S.M.A.R.T.
-//! telemetry. Compiled on Linux and in unit tests across all OS platforms.
+//! Pure parsers and sysfs scanners for container, GPU, and S.M.A.R.T.
+//! telemetry. Compiled across Linux, macOS, Windows, and unit tests.
+#![cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
 
 use std::fs;
 use std::path::Path;

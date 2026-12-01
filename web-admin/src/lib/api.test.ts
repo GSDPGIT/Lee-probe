@@ -367,19 +367,11 @@ assert.equal(upgradeCommand("https://probe.example.com"), "curl -fsSL https://pr
 assert.equal(uninstallCommand("https://probe.example.com"), "curl -fsSL https://probe.example.com/install.sh | sh -s -- --uninstall")
 assert.equal(installCommand("http://127.0.0.1:9911", "tok123", undefined, undefined), "")
 
-// v3.0: Windows PowerShell install / register / upgrade / uninstall commands.
-assert.equal(
-  installCommand("https://probe.example.com", "tok123", 5, "Ethernet", "windows"),
-  "powershell -ExecutionPolicy Bypass -Command \"& ([scriptblock]::Create((irm 'https://probe.example.com/install.ps1'))) --server 'https://probe.example.com' --token 'tok123' --interval 5 --iface 'Ethernet'\"",
-)
-assert.equal(
-  registerCommand("https://probe.example.com", "reg789", undefined, undefined, "windows"),
-  "powershell -ExecutionPolicy Bypass -Command \"& ([scriptblock]::Create((irm 'https://probe.example.com/install.ps1'))) --server 'https://probe.example.com' --register 'reg789'\"",
-)
-assert.ok(upgradeCommand("https://probe.example.com", "windows").includes("install.ps1')"))
-assert.ok(uninstallCommand("https://probe.example.com", "windows").includes("--uninstall"))
+// v3.0 & v4.0: Cross-platform command & Ed25519 zero-trust unit suites.
+await import("./commands.test.ts")
+await import("./ed25519.test.ts")
 
-// v3.0: Batch maintenance mute window & staticNodeKey mute tracking.
+// v3.0 & v4.0: Batch maintenance mute window & staticNodeKey mute/watch_targets/probe_extra tracking.
 {
   const sent: unknown[] = []
   globalThis.fetch = async (_: RequestInfo | URL, init?: RequestInit) => {
@@ -394,7 +386,7 @@ assert.ok(uninstallCommand("https://probe.example.com", "windows").includes("--u
     name: "SG-01",
     public: true,
     online: true,
-    agent_version: "3.0.0",
+    agent_version: "4.0.0",
     group: "亚太",
     country: "SG",
     ip: "198.51.100.2",
@@ -404,8 +396,12 @@ assert.ok(uninstallCommand("https://probe.example.com", "windows").includes("--u
     ipv6_pin: "",
     notify: true,
     mute_until: 0,
+    watch_targets: "systemd:nginx",
+    probe_extra: 0,
   }
   assert.notEqual(staticNodeKey(nodeBase), staticNodeKey({ ...nodeBase, mute_until: 1800000000 }))
+  assert.notEqual(staticNodeKey(nodeBase), staticNodeKey({ ...nodeBase, watch_targets: "systemd:nginx,port:443" }))
+  assert.notEqual(staticNodeKey(nodeBase), staticNodeKey({ ...nodeBase, probe_extra: 3 }))
 }
 
 // v3.0: HTTP 428 JSON TOTP challenge parsing in ApiError.

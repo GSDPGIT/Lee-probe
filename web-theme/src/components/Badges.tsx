@@ -1,5 +1,5 @@
 import { useState } from "preact/hooks"
-import type { Node } from "@/lib/api"
+import type { Node, RouteInfo, UnlockInfo } from "@/lib/api"
 import type { TargetCurrency } from "@/lib/config"
 import { cn } from "@/lib/cn"
 import {
@@ -111,7 +111,7 @@ export function TempBadge({ temp }: { temp?: number }) {
   )
 }
 
-/** Compact purple GPU & cyan Docker container micro-badges for cards and list rows. */
+/** Compact GPU, Docker container, Service Watch & OOM micro-badges for cards and list rows. */
 export function WorkloadBadges({ node, compact = false }: { node: Node; compact?: boolean }) {
   const m = node.online ? node.metrics : null
   if (!m) return null
@@ -120,16 +120,48 @@ export function WorkloadBadges({ node, compact = false }: { node: Node; compact?
   const cTotal = m.containers_total ?? m.containers?.length ?? 0
   const cRun = m.containers_running ?? m.containers?.filter((c) => c.state === "running").length ?? 0
   const hasContainers = cTotal > 0 || m.containers_running !== undefined
+  const services = m.services ?? []
+  const hasServices = services.length > 0
+  const downSvcs = hasServices ? services.filter((s) => !s.ok) : []
+  const oomKills = m.oom_kills ?? 0
 
-  if (!hasGpu && !hasContainers) return null
+  if (!hasGpu && !hasContainers && !hasServices && oomKills <= 0) return null
 
   const maxGpuUtil = hasGpu ? Math.round(Math.max(...gpus!.map((g) => g.util))) : 0
   const gpuTitle = hasGpu
     ? gpus!.map((g) => `${g.name}: ${g.util.toFixed(1)}% · ${Math.round(g.temp)}°C`).join("\n")
     : undefined
+  const svcTitle = hasServices
+    ? services.map((s) => `${s.ok ? "✓" : "✕"} ${s.name} (${s.target}): ${s.detail}`).join("\n")
+    : undefined
 
   return (
     <>
+      {oomKills > 0 && (
+        <span
+          title={`内核/容器自启动以来累计触发 ${oomKills} 次 OOM Kill`}
+          className="tnum inline-flex shrink-0 items-center gap-0.5 rounded bg-danger/14 px-1.5 py-0.5 text-[10px] font-semibold text-danger ring-1 ring-inset ring-danger/32"
+        >
+          OOM ×{oomKills}
+        </span>
+      )}
+      {hasServices && (
+        <span
+          title={svcTitle}
+          className={cn(
+            "tnum inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium ring-1 ring-inset",
+            downSvcs.length > 0
+              ? "bg-danger/14 font-semibold text-danger ring-danger/32"
+              : "bg-online/11 text-online ring-online/25",
+          )}
+        >
+          {downSvcs.length > 0 ? (
+            <span>{compact ? `⚠${downSvcs.length}异常` : `${downSvcs.length} 服务异常`}</span>
+          ) : (
+            <span>{compact ? `✓${services.length}` : `${services.length}/${services.length} 守护正常`}</span>
+          )}
+        </span>
+      )}
       {hasGpu && (
         <span
           title={gpuTitle}
@@ -154,6 +186,112 @@ export function WorkloadBadges({ node, compact = false }: { node: Node; compact?
         </span>
       )}
     </>
+  )
+}
+
+export function carrierName(carrier: string): string {
+  switch (carrier.toUpperCase()) {
+    case "CT":
+      return "电信"
+    case "CU":
+      return "联通"
+    case "CM":
+      return "移动"
+    case "INTL":
+      return "国际"
+    default:
+      return carrier
+  }
+}
+
+export function routePillClass(line: string): string {
+  const upper = line.toUpperCase()
+  if (upper.includes("GIA") || upper.includes("CN2")) {
+    return "bg-[oklch(0.76_0.15_80/0.16)] text-[oklch(0.45_0.14_75)] ring-[oklch(0.76_0.15_80/0.34)] dark:text-[oklch(0.85_0.13_82)]"
+  }
+  if (upper.includes("9929") || upper.includes("CUII")) {
+    return "bg-[oklch(0.68_0.15_225/0.14)] text-[oklch(0.45_0.14_230)] ring-[oklch(0.68_0.15_225/0.30)] dark:text-[oklch(0.81_0.13_225)]"
+  }
+  if (upper.includes("CMIN2") || upper.includes("CMI")) {
+    return "bg-[oklch(0.62_0.18_275/0.14)] text-[oklch(0.46_0.17_275)] ring-[oklch(0.62_0.18_275/0.30)] dark:text-[oklch(0.81_0.14_275)]"
+  }
+  return "bg-muted/85 text-foreground/85 ring-border"
+}
+
+export function unlockShortLabel(u: UnlockInfo): string {
+  const svc =
+    u.service === "Netflix"
+      ? "NF"
+      : u.service === "Disney+"
+        ? "Disney+"
+        : u.service === "YouTube"
+          ? "YT"
+          : u.service === "ChatGPT"
+            ? "GPT"
+            : u.service === "TikTok"
+              ? "TikTok"
+              : u.service
+  return u.region ? `${svc} ${u.region}` : svc
+}
+
+/** Jewel-toned carrier return-route & streaming/AI unlock micro-pills. */
+export function RouteUnlockPills({
+  routes,
+  unlocks,
+  compact = false,
+}: {
+  routes?: RouteInfo[]
+  unlocks?: UnlockInfo[]
+  compact?: boolean
+}) {
+  const rList = routes ?? []
+  const uList = (unlocks ?? []).filter((u) => u.status === "ok" || u.status === "org")
+  if (rList.length === 0 && uList.length === 0) return null
+
+  const maxR = compact ? 2 : 3
+  const maxU = compact ? 2 : 4
+  const shownR = rList.slice(0, maxR)
+  const shownU = uList.slice(0, maxU)
+  const extra = Math.max(0, rList.length - shownR.length) + Math.max(0, uList.length - shownU.length)
+
+  return (
+    <div className="flex flex-wrap items-center gap-1">
+      {shownR.map((r, i) => {
+        const cLabel = carrierName(r.carrier)
+        const text = compact ? r.line : `${cLabel} ${r.line}`
+        return (
+          <span
+            key={`r-${r.carrier}-${i}`}
+            title={`${cLabel}回程: ${r.line} (${r.detail})${r.rtt_ms != null ? ` · ${r.rtt_ms}ms` : ""}`}
+            className={cn(
+              "tnum inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-semibold ring-1 ring-inset",
+              routePillClass(r.line),
+            )}
+          >
+            {text}
+          </span>
+        )
+      })}
+      {shownU.map((u, i) => {
+        const isOrg = u.status === "org"
+        return (
+          <span
+            key={`u-${u.service}-${i}`}
+            title={`${u.service}${u.region ? ` (${u.region})` : ""}: ${isOrg ? "仅解锁自制剧" : "原生全量解锁"}`}
+            className={cn(
+              "inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[10px] font-medium ring-1 ring-inset",
+              isOrg
+                ? "bg-warn/12 text-warn ring-warn/28"
+                : "bg-[oklch(0.66_0.16_165/0.12)] text-[oklch(0.44_0.14_165)] ring-[oklch(0.66_0.16_165/0.26)] dark:text-[oklch(0.80_0.14_165)]",
+            )}
+          >
+            <span>{unlockShortLabel(u)}</span>
+            {isOrg && <span className="text-[9px] opacity-80">自制</span>}
+          </span>
+        )
+      })}
+      {extra > 0 && <span className="tnum text-[10px] text-muted-foreground">+{extra}</span>}
+    </div>
   )
 }
 

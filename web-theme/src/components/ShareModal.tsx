@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks"
 import { api, type LatencyMatrixResponse, type Node } from "@/lib/api"
 import type { TargetCurrency } from "@/lib/config"
+import { carrierName, unlockShortLabel } from "@/components/Badges"
 import { IconCheck, IconCopy, IconDownload, IconShare, IconX } from "@/components/Icons"
 import { cn } from "@/lib/cn"
 import {
@@ -145,9 +146,14 @@ export function ShareModal({
 
     const draw = (flagImg: HTMLImageElement | null) => {
       if (cancelled) return
+      const m = node.online ? node.metrics : null
+      const routes = m?.routes ?? []
+      const unlocks = (m?.unlocks ?? []).filter((u) => u.status === "ok" || u.status === "org")
+      const hasNetRibbon = routes.length > 0 || unlocks.length > 0
+
       const scale = 2
       const W = 660
-      const H = 400
+      const H = hasNetRibbon ? 444 : 400
       canvas.width = W * scale
       canvas.height = H * scale
       ctx.save()
@@ -291,7 +297,6 @@ export function ShareModal({
       ctx.lineWidth = 1
       ctx.stroke()
 
-      const m = node.online ? node.metrics : null
       const base = baseOf(node)
       const mUsed = monthUsage(node)
 
@@ -398,8 +403,60 @@ export function ShareModal({
         ctx.fillText(truncateText(ctx, v, rightW - 82), rightX + 70, ry)
       })
 
-      // 5. Bottom Banner: 30-Day SLA Strip & Carrier Latency Pills
-      const slaY = 286
+      // 5. Optional v4.0 Carrier Return-Route & Streaming/AI Unlock Ribbon
+      if (hasNetRibbon) {
+        const ribY = 285
+        const ribH = 38
+        roundRectPath(ctx, padX, ribY, W - padX * 2, ribH, 10)
+        ctx.fillStyle = "rgba(255, 255, 255, 0.032)"
+        ctx.fill()
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.08)"
+        ctx.lineWidth = 1
+        ctx.stroke()
+
+        let rx = padX + 12
+        ctx.font = `600 10.5px ${fontSans}`
+        ctx.fillStyle = "#94a3b8"
+        ctx.fillText("线路与解锁", rx, ribY + 23)
+        rx += ctx.measureText("线路与解锁").width + 10
+
+        for (const r of routes.slice(0, 3)) {
+          const rLabel = `${carrierName(r.carrier)} ${r.line}${r.rtt_ms != null ? ` ${r.rtt_ms}ms` : ""}`
+          ctx.font = `600 10.5px ${fontSans}`
+          const pw = ctx.measureText(rLabel).width + 14
+          if (rx + pw > W - padX - 10) break
+          const upper = r.line.toUpperCase()
+          const isGia = upper.includes("GIA") || upper.includes("CN2")
+          const is9929 = upper.includes("9929") || upper.includes("CUII")
+          roundRectPath(ctx, rx, ribY + 8.5, pw, 21, 5.5)
+          ctx.fillStyle = isGia
+            ? "rgba(245, 158, 11, 0.17)"
+            : is9929
+              ? "rgba(56, 189, 248, 0.16)"
+              : "rgba(129, 140, 248, 0.16)"
+          ctx.fill()
+          ctx.fillStyle = isGia ? "#fcd34d" : is9929 ? "#7dd3fc" : "#c7d2fe"
+          ctx.fillText(rLabel, rx + 7, ribY + 22.5)
+          rx += pw + 6
+        }
+
+        for (const u of unlocks.slice(0, 5)) {
+          const isOrg = u.status === "org"
+          const uLabel = `✓ ${unlockShortLabel(u)}${isOrg ? " 自制" : ""}`
+          ctx.font = `600 10.5px ${fontSans}`
+          const pw = ctx.measureText(uLabel).width + 14
+          if (rx + pw > W - padX - 10) break
+          roundRectPath(ctx, rx, ribY + 8.5, pw, 21, 5.5)
+          ctx.fillStyle = isOrg ? "rgba(245, 158, 11, 0.15)" : "rgba(16, 185, 129, 0.15)"
+          ctx.fill()
+          ctx.fillStyle = isOrg ? "#fcd34d" : "#6ee7b7"
+          ctx.fillText(uLabel, rx + 7, ribY + 22.5)
+          rx += pw + 6
+        }
+      }
+
+      // 6. Bottom Banner: 30-Day SLA Strip & Carrier Latency Pills
+      const slaY = hasNetRibbon ? 332 : 286
       const slaH = 68
       roundRectPath(ctx, padX, slaY, W - padX * 2, slaH, 12)
       ctx.fillStyle = "rgba(255, 255, 255, 0.03)"
@@ -486,7 +543,7 @@ export function ShareModal({
       ctx.fillStyle = "#64748b"
       ctx.fillText(`${siteName || "Aurora Monitor"} · 实时节点体检报告`, padX, H - 16)
 
-      const stamp = `Powered by Lee-Probe v3.0 · ${new Date().toLocaleString("zh-CN", { hour12: false })}`
+      const stamp = `Powered by Lee-Probe v4.0 · ${new Date().toLocaleString("zh-CN", { hour12: false })}`
       const sw = ctx.measureText(stamp).width
       ctx.fillText(stamp, W - padX - sw, H - 16)
 

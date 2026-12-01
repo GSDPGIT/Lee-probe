@@ -228,6 +228,19 @@ fn respond(
         return harden_trusted(res, false);
     }
 
+    // Public custom status pages (`/s/{slug}`) always render the built-in
+    // web-theme SPA shell even when an external community theme is selected.
+    if (path == "s" || path.starts_with("s/")) && !path.contains('.') {
+        let res = embedded::<DefaultThemeAssets>(
+            "index.html",
+            "默认主题没有构建，在 web-theme/ 下运行 npm run build",
+            known,
+            (packed::THEME, accept),
+            shell,
+        );
+        return harden_trusted(res, true);
+    }
+
     let theme = app.db.get("theme").unwrap_or_default();
     if let Some(root) = external_theme(&app.themes, &theme) {
         if let Some(response) = disk(&root, path, known, accept, shell) {

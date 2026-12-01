@@ -86,6 +86,10 @@ pub struct Agent {
     /// Asks the session to resend the node's probe list; see [`push_ping_tasks`].
     /// Closed, it ends the session.
     pub tx: mpsc::Sender<()>,
+    /// Outbound JSON-RPC frames pushed directly to this agent (`node_config`,
+    /// `ops_exec`). `None` in synthetic unit-test sessions constructed via
+    /// [`Agent::new`].
+    pub cmd_tx: Option<mpsc::Sender<String>>,
     /// The latest report, or `None` between connecting and the first one.
     pub metrics: Option<Report>,
     pub last_seen: i64,
@@ -117,6 +121,7 @@ impl Agent {
         Self {
             session,
             tx,
+            cmd_tx: None,
             metrics: None,
             last_seen: 0,
             last_minute: None,
@@ -124,6 +129,10 @@ impl Agent {
             minute: Minute::default(),
             reports: None,
         }
+    }
+
+    pub fn with_cmd(session: u64, tx: mpsc::Sender<()>, cmd_tx: mpsc::Sender<String>) -> Self {
+        Self { cmd_tx: Some(cmd_tx), ..Self::new(session, tx) }
     }
 
     /// The interval the agent reports at, in whole seconds: the mean spacing of
@@ -182,6 +191,25 @@ pub const MAX_CONTAINERS: usize = 32;
 pub const MAX_GPUS: usize = 8;
 /// Maximum S.M.A.R.T. block devices accepted per report.
 pub const MAX_SMART: usize = 16;
+/// Maximum carrier return-route entries accepted per report.
+pub const MAX_ROUTES: usize = 16;
+/// Maximum watched service health entries accepted per report.
+pub const MAX_SERVICES: usize = 32;
+/// Maximum streaming/AI unlock entries accepted per report.
+pub const MAX_UNLOCKS: usize = 16;
+
+/// Agent reply payload for `ops_result` matched against `App::ops_waiters`.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct OpsReply {
+    #[serde(default)]
+    pub req_id: String,
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub error: String,
+    #[serde(default)]
+    pub data: serde_json::Value,
+}
 
 /// One mounted filesystem reported in `Report::disks`.
 /// Fields are in alphabetical order so serialized frames match `serde_json::Value` key order.
@@ -256,6 +284,48 @@ pub struct SmartInfo {
     pub wear_pct: Option<u8>,
 }
 
+/// One carrier return-route fingerprint reported in `Report::routes`.
+/// Fields are in strict ASCII alphabetical order (`carrier`, `detail`, `line`, `rtt_ms`).
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct RouteInfo {
+    #[serde(default)]
+    pub carrier: String,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub line: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rtt_ms: Option<u32>,
+}
+
+/// One watched service/process/port status reported in `Report::services`.
+/// Fields are in strict ASCII alphabetical order (`detail`, `kind`, `name`, `ok`, `target`).
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ServiceStatus {
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub target: String,
+}
+
+/// One streaming/AI unlock badge reported in `Report::unlocks`.
+/// Fields are in strict ASCII alphabetical order (`region`, `service`, `status`).
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct UnlockInfo {
+    #[serde(default)]
+    pub region: String,
+    #[serde(default)]
+    pub service: String,
+    #[serde(default)]
+    pub status: String,
+}
+
 /// Figures a history row also carries at their highest over the minute, each
 /// as the agent measured it across one report interval, under the column it is
 /// stored in. The row's own figure is the minute's mean, which for a rate
@@ -299,6 +369,12 @@ macro_rules! report {
             gpus: Option<Vec<GpuInfo>>,
             #[serde(default, deserialize_with = "smart_list", skip_serializing_if = "Option::is_none")]
             smart: Option<Vec<SmartInfo>>,
+            #[serde(default, deserialize_with = "routes_list", skip_serializing_if = "Option::is_none")]
+            routes: Option<Vec<RouteInfo>>,
+            #[serde(default, deserialize_with = "services_list", skip_serializing_if = "Option::is_none")]
+            services: Option<Vec<ServiceStatus>>,
+            #[serde(default, deserialize_with = "unlocks_list", skip_serializing_if = "Option::is_none")]
+            unlocks: Option<Vec<UnlockInfo>>,
             $(
                 #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
                 $number: Option<Number>,
@@ -346,6 +422,7 @@ report!(
     temp,
     containers_running,
     containers_total,
+    oom_kills,
 );
 
 fn disks_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<DiskMount>>, D::Error> {
@@ -389,6 +466,40 @@ fn smart_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<Smart
         item.health = crate::db::reported_text(&item.health, 16);
     }
     Ok(Some(list))
+}
+
+fn routes_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<RouteInfo>>, D::Error> {
+    let mut list = Vec::<RouteInfo>::deserialize(d)?;
+    list.truncate(MAX_ROUTES);
+    for item in &mut list {
+        item.carrier = crate::db::reported_text(&item.carrier, 16);
+        item.detail = crate::db::reported_text(&item.detail, 128);
+        item.line = crate::db::reported_text(&item.line, 64);
+    }
+    Ok((!list.is_empty()).then_some(list))
+}
+
+fn services_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<ServiceStatus>>, D::Error> {
+    let mut list = Vec::<ServiceStatus>::deserialize(d)?;
+    list.truncate(MAX_SERVICES);
+    for item in &mut list {
+        item.detail = crate::db::reported_text(&item.detail, 128);
+        item.kind = crate::db::reported_text(&item.kind, 16);
+        item.name = crate::db::reported_text(&item.name, 64);
+        item.target = crate::db::reported_text(&item.target, 128);
+    }
+    Ok((!list.is_empty()).then_some(list))
+}
+
+fn unlocks_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<UnlockInfo>>, D::Error> {
+    let mut list = Vec::<UnlockInfo>::deserialize(d)?;
+    list.truncate(MAX_UNLOCKS);
+    for item in &mut list {
+        item.region = crate::db::reported_text(&item.region, 16);
+        item.service = crate::db::reported_text(&item.service, 32);
+        item.status = crate::db::reported_text(&item.status, 16);
+    }
+    Ok((!list.is_empty()).then_some(list))
 }
 
 /// Hands a key's value, `null` included, to the field's own type. `Option`'s
@@ -490,6 +601,26 @@ impl Report {
         self.smart.as_deref()
     }
 
+    /// Carrier return-route fingerprint badges, if the report carried them.
+    pub(crate) fn routes(&self) -> Option<&[RouteInfo]> {
+        self.routes.as_deref()
+    }
+
+    /// Watched service/process/port status entries, if the report carried them.
+    pub(crate) fn services(&self) -> Option<&[ServiceStatus]> {
+        self.services.as_deref()
+    }
+
+    /// Streaming & AI unlock check results, if the report carried them.
+    pub(crate) fn unlocks(&self) -> Option<&[UnlockInfo]> {
+        self.unlocks.as_deref()
+    }
+
+    /// Non-empty `boot_id` string if present, used to scope monotonic boot counters.
+    pub(crate) fn boot_id_str(&self) -> Option<&str> {
+        self.boot_id.as_ref().and_then(serde_json::Value::as_str).filter(|s| !s.is_empty())
+    }
+
     /// Whether the report carries `key` in a usable form, for [`check_contract`].
     /// An empty `boot_id` counts as left out.
     fn carries(&self, key: &str) -> bool {
@@ -501,6 +632,9 @@ impl Report {
             "containers" => self.containers.is_some(),
             "gpus" => self.gpus.is_some(),
             "smart" => self.smart.is_some(),
+            "routes" => self.routes.is_some(),
+            "services" => self.services.is_some(),
+            "unlocks" => self.unlocks.is_some(),
             _ => self.figure(key).is_some(),
         }
     }
@@ -788,10 +922,11 @@ pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
 async fn serve(app: Shared, node_id: i64, token: &str, ip: String, mut socket: WebSocket) -> Result<()> {
     // One slot: a resend already queued reads the list as it is when it runs.
     let (tx, mut rx) = mpsc::channel::<()>(1);
+    let (cmd_tx, mut cmd_rx) = mpsc::channel::<String>(32);
     // Online from the handshake rather than the first report: a panel reporting
     // otherwise for a whole interval would describe the hub's bookkeeping rather
     // than the machine.
-    let Some(tag) = tokio::task::block_in_place(|| enlist(&app, node_id, token, tx)) else {
+    let Some(tag) = tokio::task::block_in_place(|| enlist(&app, node_id, token, tx, cmd_tx)) else {
         return Ok(());
     };
     info!("node {node_id} connected from {ip}");
@@ -815,12 +950,18 @@ async fn serve(app: Shared, node_id: i64, token: &str, ip: String, mut socket: W
         // whatever the agent has learnt by then.
         socket.send(Message::Text(capabilities_message().into())).await?;
         send_tasks(&app, node_id, &mut socket, &mut tasks_failing).await?;
+        send_node_config(&app, node_id, &mut socket).await?;
 
         loop {
             tokio::select! {
                 resend = rx.recv() => match resend {
                     Some(()) => send_tasks(&app, node_id, &mut socket, &mut tasks_failing).await?,
                     None => break Ok(()),
+                },
+                outbound = cmd_rx.recv() => {
+                    if let Some(frame) = outbound {
+                        socket.send(Message::Text(frame.into())).await?;
+                    }
                 },
                 // A machine that leaves the network without closing its socket would
                 // leave this receive pending until the kernel abandons the TCP session
@@ -896,9 +1037,18 @@ async fn serve(app: Shared, node_id: i64, token: &str, ip: String, mut socket: W
 /// not put back on a refusal: it may have ended meanwhile, its teardown finding
 /// this entry and leaving it, and put back it would show the node online with
 /// nothing behind it.
-fn enlist(app: &App, node_id: i64, token: &str, tx: mpsc::Sender<()>) -> Option<u64> {
+fn enlist(
+    app: &App,
+    node_id: i64,
+    token: &str,
+    tx: mpsc::Sender<()>,
+    cmd_tx: mpsc::Sender<String>,
+) -> Option<u64> {
     let tag = SESSION.fetch_add(1, Ordering::Relaxed);
-    app.agents.write().unwrap_or_else(|e| e.into_inner()).insert(node_id, Agent::new(tag, tx));
+    app.agents
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(node_id, Agent::with_cmd(tag, tx, cmd_tx));
     match app.db.node_by_token(token) {
         Ok(Some(id)) if id == node_id => return Some(tag),
         Ok(_) => info!(
@@ -935,7 +1085,11 @@ fn release(app: &App, node_id: i64, tag: u64) -> Option<Agent> {
 /// panel ended, by deleting the node, reissuing its token or restoring the
 /// database, files nothing.
 fn close(app: &App, node_id: i64, ended: Option<&Agent>, session: &mut Session) {
+    if ended.is_some() {
+        crate::db::lock(&app.ops_waiters).retain(|(nid, _), _| *nid != node_id);
+    }
     if ended.is_none() && !app.agents.read().unwrap_or_else(|e| e.into_inner()).contains_key(&node_id) {
+        crate::db::lock(&app.ops_waiters).retain(|(nid, _), _| *nid != node_id);
         return;
     }
     if let Err(e) = session.file_results(app, node_id) {
@@ -1053,6 +1207,15 @@ fn dispatch(
                     }) {
                         session.complain(node_id, format_args!("updating probe metadata failed: {e:#}"));
                     }
+                }
+            }
+        }
+        "ops_result" => {
+            let reply: OpsReply = serde_json::from_str(params)?;
+            if !reply.req_id.is_empty() && reply.req_id.len() <= 128 {
+                let waiter = crate::db::lock(&app.ops_waiters).remove(&(node_id, reply.req_id.clone()));
+                if let Some(tx) = waiter {
+                    let _ = tx.send(reply);
                 }
             }
         }
@@ -1202,7 +1365,7 @@ fn report_fields() -> impl Iterator<Item = &'static str> {
 /// Sensor/platform-dependent fields in `PUBLIC_METRICS` that an agent may
 /// legitimately omit (e.g. without thermal zones, block stats, or virtualisation
 /// steal counters).
-const OPTIONAL_REPORT_FIELDS: [&str; 12] = [
+const OPTIONAL_REPORT_FIELDS: [&str; 16] = [
     "containers",
     "containers_running",
     "containers_total",
@@ -1213,8 +1376,12 @@ const OPTIONAL_REPORT_FIELDS: [&str; 12] = [
     "disks",
     "gpus",
     "mem_cached",
+    "oom_kills",
+    "routes",
+    "services",
     "smart",
     "temp",
+    "unlocks",
 ];
 
 /// Reports, once per connection, when a report omits fields the hub depends on.
@@ -1548,6 +1715,88 @@ pub fn push_ping_tasks(app: &App, only: Option<i64>) {
     }
 }
 
+pub fn node_config_message(app: &App, node_id: i64) -> Result<Option<String>> {
+    let Some(node) = app.db.node(node_id)? else {
+        return Ok(None);
+    };
+    let watch_targets: Vec<&str> = node
+        .watch_targets
+        .split(',')
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .collect();
+    let enable_route_check = (node.probe_extra & 1) != 0;
+    let enable_unlock_check = (node.probe_extra & 2) != 0;
+    Ok(Some(
+        json!({
+            "jsonrpc": "2.0",
+            "method": "node_config",
+            "params": {
+                "watch_targets": watch_targets,
+                "enable_route_check": enable_route_check,
+                "enable_unlock_check": enable_unlock_check,
+            }
+        })
+        .to_string(),
+    ))
+}
+
+async fn send_node_config(app: &App, node_id: i64, socket: &mut WebSocket) -> Result<()> {
+    match tokio::task::block_in_place(|| node_config_message(app, node_id)) {
+        Ok(Some(text)) => socket.send(Message::Text(text.into())).await?,
+        Ok(None) => {}
+        Err(e) => warn!("node {node_id}: reading node_config failed: {e:#}"),
+    }
+    Ok(())
+}
+
+/// Pushes updated `node_config` frames to the given connected nodes after an
+/// edit to `watch_targets` or `probe_extra`.
+pub fn push_node_config(app: &App, ids: &[i64]) {
+    let mut frames = Vec::with_capacity(ids.len());
+    for &id in ids {
+        if let Ok(Some(frame)) = node_config_message(app, id) {
+            frames.push((id, frame));
+        }
+    }
+    if frames.is_empty() {
+        return;
+    }
+    let agents = app.agents.read().unwrap_or_else(|e| e.into_inner());
+    for (id, frame) in frames {
+        if let Some(cmd_tx) = agents.get(&id).and_then(|a| a.cmd_tx.as_ref()) {
+            let _ = cmd_tx.try_send(frame);
+        }
+    }
+}
+
+/// Queues a signed `ops_exec` JSON-RPC frame onto the connected agent's
+/// outbound channel. Returns `false` if the node is offline or lacks a live
+/// command channel.
+pub fn send_ops_exec(
+    app: &App,
+    node_id: i64,
+    payload_b64: &str,
+    sig_b64: &str,
+    pubkey_b64: &str,
+) -> bool {
+    let frame = json!({
+        "jsonrpc": "2.0",
+        "method": "ops_exec",
+        "params": {
+            "payload_b64": payload_b64,
+            "sig_b64": sig_b64,
+            "pubkey_b64": pubkey_b64,
+        }
+    })
+    .to_string();
+    let agents = app.agents.read().unwrap_or_else(|e| e.into_inner());
+    agents
+        .get(&node_id)
+        .and_then(|a| a.cmd_tx.as_ref())
+        .is_some_and(|tx| tx.try_send(frame).is_ok())
+}
+
 #[cfg(test)]
 mod tests {
     use chrono::{Local, TimeZone};
@@ -1593,18 +1842,27 @@ mod tests {
         let token = crate::auth::random_token();
         let id = app.db.create_node(&Node { name: "n".into(), ..Default::default() }, &token).unwrap();
         let online = |app: &App| app.agents.read().unwrap().contains_key(&id);
-        assert!(enlist(&app, id, &token, mpsc::channel(1).0).is_some(), "a current token is let in");
+        assert!(
+            enlist(&app, id, &token, mpsc::channel(1).0, mpsc::channel(1).0).is_some(),
+            "a current token is let in"
+        );
         assert!(online(&app));
 
         app.db.reset_token(id, &crate::auth::random_token()).unwrap();
         app.agents.write().unwrap().remove(&id);
-        assert!(enlist(&app, id, &token, mpsc::channel(1).0).is_none(), "a reissued token is not");
+        assert!(
+            enlist(&app, id, &token, mpsc::channel(1).0, mpsc::channel(1).0).is_none(),
+            "a reissued token is not"
+        );
         assert!(!online(&app));
 
         let token = crate::auth::random_token();
         app.db.reset_token(id, &token).unwrap();
         assert!(app.db.delete_node(id).unwrap());
-        assert!(enlist(&app, id, &token, mpsc::channel(1).0).is_none(), "nor a deleted node's");
+        assert!(
+            enlist(&app, id, &token, mpsc::channel(1).0, mpsc::channel(1).0).is_none(),
+            "nor a deleted node's"
+        );
         assert!(!online(&app));
     }
 
@@ -1838,7 +2096,20 @@ mod tests {
         let mut numeric = Report::default().numbers().map(|(key, _)| key).to_vec();
         let mut expected: Vec<&str> = fields
             .into_iter()
-            .filter(|k| !matches!(*k, "boot_id" | "load" | "disks" | "containers" | "gpus" | "smart"))
+            .filter(|k| {
+                !matches!(
+                    *k,
+                    "boot_id"
+                        | "load"
+                        | "disks"
+                        | "containers"
+                        | "gpus"
+                        | "smart"
+                        | "routes"
+                        | "services"
+                        | "unlocks"
+                )
+            })
             .collect();
         numeric.sort_unstable();
         expected.sort_unstable();
@@ -2714,5 +2985,76 @@ mod tests {
         send(&app, id, &mut session, 10, &ping_msg.to_string()).unwrap();
         let saved = app.db.ping_tasks().unwrap().into_iter().find(|t| t.id == task).unwrap();
         assert_eq!(saved.last_jitter, Some(3));
+    }
+
+    #[test]
+    fn v18_routes_services_unlocks_oom_node_config_and_ops_channel_work() {
+        let app = app();
+        let id = node(&app);
+        app.db
+            .update_node(
+                id,
+                &NodePatch {
+                    watch_targets: Some("systemd:nginx, port:443".into()),
+                    probe_extra: Some(3),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        let (tx, _rx) = mpsc::channel(4);
+        let (cmd_tx, mut cmd_rx) = mpsc::channel(8);
+        app.agents.write().unwrap().insert(id, Agent::with_cmd(1, tx, cmd_tx));
+
+        push_node_config(&app, &[id]);
+        let cfg: serde_json::Value = serde_json::from_str(&cmd_rx.try_recv().unwrap()).unwrap();
+        assert_eq!(cfg["method"], "node_config");
+        assert_eq!(cfg["params"]["watch_targets"], json!(["systemd:nginx", "port:443"]));
+        assert_eq!(cfg["params"]["enable_route_check"], true);
+        assert_eq!(cfg["params"]["enable_unlock_check"], true);
+
+        let mut session = Session::default();
+        let rep = json!({
+            "jsonrpc": "2.0",
+            "method": "report",
+            "params": {
+                "boot_id": "boot-v4",
+                "cpu": 8.5,
+                "oom_kills": 2,
+                "routes": [{ "carrier": "CT", "detail": "59.43.*<x>", "line": "CN2 GIA", "rtt_ms": 34 }],
+                "services": [{ "detail": "active", "kind": "systemd", "name": "nginx", "ok": true, "target": "systemd:nginx" }],
+                "unlocks": [{ "region": "SG", "service": "Netflix", "status": "ok" }],
+                "net_rx_total": 100,
+                "net_tx_total": 100
+            }
+        });
+        send(&app, id, &mut session, 0, &rep.to_string()).unwrap();
+        let live = app.agents.read().unwrap()[&id].metrics_json();
+        assert_eq!(live["oom_kills"], 2);
+        assert_eq!(live["routes"][0]["detail"], "59.43.*x");
+        assert_eq!(live["services"][0]["ok"], true);
+        assert_eq!(live["unlocks"][0]["service"], "Netflix");
+
+        let (wait_tx, mut wait_rx) = tokio::sync::oneshot::channel();
+        app.ops_waiters.lock().unwrap().insert((id, "req-1".into()), wait_tx);
+        assert!(send_ops_exec(&app, id, "payload", "sig", "pub"));
+        let exec_frame: serde_json::Value = serde_json::from_str(&cmd_rx.try_recv().unwrap()).unwrap();
+        assert_eq!(exec_frame["method"], "ops_exec");
+        assert_eq!(exec_frame["params"]["payload_b64"], "payload");
+
+        let reply_frame = json!({
+            "jsonrpc": "2.0",
+            "method": "ops_result",
+            "params": {
+                "req_id": "req-1",
+                "ok": true,
+                "error": "",
+                "data": { "message": "restarted" }
+            }
+        });
+        send(&app, id, &mut session, 1, &reply_frame.to_string()).unwrap();
+        let got = wait_rx.try_recv().unwrap();
+        assert!(got.ok);
+        assert_eq!(got.data["message"], "restarted");
     }
 }

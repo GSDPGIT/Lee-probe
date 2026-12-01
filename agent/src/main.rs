@@ -2,8 +2,13 @@
 //! Lee-probe hub over WebSocket.
 
 mod collect;
+mod inspect;
+mod ops;
 mod probe;
+#[cfg(windows)]
+mod service_win;
 
+use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -18,13 +23,16 @@ use futures_util::{Sink, SinkExt, StreamExt};
 use rustls::pki_types::{pem::PemObject, CertificateDer};
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpStream;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_tungstenite::Connector;
 
-use collect::{Collector, ContainerInfo, DiskMount, Facts, GpuInfo, Metrics, SmartInfo};
+use collect::{
+    Collector, ContainerInfo, DiskMount, Facts, GpuInfo, Metrics, RouteInfo, ServiceStatus,
+    SmartInfo, UnlockInfo,
+};
 use probe::{PingTask, HANDSHAKE_DEADLINE, MAX_PING_TASKS};
 
 /// Standard host CA bundle locations across Unix/Linux distributions and macOS/FreeBSD.
@@ -45,15 +53,20 @@ struct Args {
     ifaces: collect::Ifaces,
     insecure: bool,
     allow_private_ping: bool,
+    admin_pubkey: Option<[u8; 32]>,
+    #[cfg(windows)]
+    service: bool,
 }
 
 fn usage() -> ! {
     eprintln!(
         "monitor-agent {}\n\n\
-         Usage: monitor-agent --server <url> --token <token> [options]\n\n\
+         Usage: monitor-agent (--server <url> --token <token> | --env-file <path>) [options]\n\n\
          Options:\n  \
            --server <url>        Hub base URL, e.g. https://hub.example.com\n  \
            --token <token>       Node token from the hub panel\n  \
+           --env-file <path>     Load MONITOR_* settings from restricted file\n  \
+           --admin-pubkey <key>  Pin 32-byte Ed25519 admin public key (hex/base64url)\n  \
            --interval <secs>     Report interval (default 1)\n  \
            --iface <list>        Count traffic on these interfaces alone, e.g.\n                        \
                                  eth1,pppoe-wan. `-name` removes an interface\n                        \
@@ -68,31 +81,102 @@ fn usage() -> ! {
     std::process::exit(2)
 }
 
+fn parse_env_file_map(content: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    for raw_line in content.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else { continue };
+        let key = k.trim();
+        if key.is_empty() {
+            continue;
+        }
+        let mut val = v.trim();
+        if val.len() >= 2
+            && ((val.starts_with('"') && val.ends_with('"'))
+                || (val.starts_with('\'') && val.ends_with('\'')))
+        {
+            val = &val[1..val.len() - 1];
+        }
+        map.insert(key.to_owned(), val.to_owned());
+    }
+    map
+}
+
+fn parse_bool_flag(val: &str) -> bool {
+    matches!(val.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+}
+
 fn parse_args() -> Result<Args> {
-    let (mut server, mut token, mut interval, mut iface, mut insecure, mut allow_private_ping) =
-        (None, None, 1u64, None, false, false);
+    let mut server: Option<String> = None;
+    let mut token: Option<String> = None;
+    let mut interval: Option<u64> = None;
+    let mut iface: Option<String> = None;
+    let mut env_file: Option<String> = None;
+    let mut admin_pubkey_raw: Option<String> = None;
+    let mut insecure = false;
+    let mut allow_private_ping = false;
+    #[cfg(windows)]
+    let mut service = false;
+
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         let mut value = || it.next().unwrap_or_else(|| usage());
         match arg.as_str() {
             "--server" => server = Some(value()),
             "--token" => token = Some(value()),
-            "--interval" => interval = value().parse().unwrap_or_else(|_| usage()),
+            "--env-file" => env_file = Some(value()),
+            "--admin-pubkey" => admin_pubkey_raw = Some(value()),
+            "--interval" => interval = Some(value().parse().unwrap_or_else(|_| usage())),
             "--iface" => iface = Some(value()),
             "--insecure" => insecure = true,
             "--allow-private-ping" => allow_private_ping = true,
+            #[cfg(windows)]
+            "--service" => service = true,
             "-h" | "--help" => usage(),
             other => bail!("unknown argument: {other}"),
         }
     }
-    if !allow_private_ping {
-        allow_private_ping = std::env::var("MONITOR_ALLOW_PRIVATE_PING")
-            .is_ok_and(|v| matches!(v.trim(), "1" | "true" | "yes"));
+
+    let file_vars = match env_file {
+        Some(path) => {
+            let text = std::fs::read_to_string(&path)
+                .with_context(|| format!("failed to read --env-file {path}"))?;
+            parse_env_file_map(&text)
+        }
+        None => HashMap::new(),
+    };
+    let lookup = |key: &str| -> Option<String> {
+        file_vars
+            .get(key)
+            .cloned()
+            .or_else(|| std::env::var(key).ok())
+            .filter(|s| !s.is_empty())
+    };
+
+    if !insecure {
+        insecure = lookup("MONITOR_INSECURE").is_some_and(|v| parse_bool_flag(&v));
     }
-    let server = server.or_else(|| std::env::var("MONITOR_SERVER").ok()).unwrap_or_else(|| usage());
-    let token = token.or_else(|| std::env::var("MONITOR_TOKEN").ok()).unwrap_or_else(|| usage());
-    let iface = iface.or_else(|| std::env::var("MONITOR_IFACE").ok()).unwrap_or_default();
+    if !allow_private_ping {
+        allow_private_ping = lookup("MONITOR_ALLOW_PRIVATE_PING").is_some_and(|v| parse_bool_flag(&v));
+    }
+    let interval = interval
+        .or_else(|| lookup("MONITOR_INTERVAL").and_then(|v| v.trim().parse::<u64>().ok()))
+        .unwrap_or(1);
+    let server = server.or_else(|| lookup("MONITOR_SERVER")).unwrap_or_else(|| usage());
+    let token = token.or_else(|| lookup("MONITOR_TOKEN")).unwrap_or_else(|| usage());
+    let iface = iface.or_else(|| lookup("MONITOR_IFACE")).unwrap_or_default();
     let ifaces = collect::Ifaces::parse(&iface).map_err(anyhow::Error::msg)?;
+
+    let admin_pubkey = match admin_pubkey_raw.or_else(|| lookup("MONITOR_ADMIN_PUBKEY")) {
+        Some(raw) if !raw.trim().is_empty() => {
+            Some(ops::parse_admin_pubkey(&raw).map_err(anyhow::Error::msg)?)
+        }
+        _ => None,
+    };
+
     Ok(Args {
         server,
         token,
@@ -100,6 +184,9 @@ fn parse_args() -> Result<Args> {
         ifaces,
         insecure,
         allow_private_ping,
+        admin_pubkey,
+        #[cfg(windows)]
+        service,
     })
 }
 
@@ -277,6 +364,10 @@ const BIT_CONTAINERS_TOTAL: u64 = 1 << 26;
 const BIT_CONTAINERS: u64 = 1 << 27;
 const BIT_GPUS: u64 = 1 << 28;
 const BIT_SMART: u64 = 1 << 29;
+const BIT_OOM_KILLS: u64 = 1 << 30;
+const BIT_ROUTES: u64 = 1 << 31;
+const BIT_SERVICES: u64 = 1 << 32;
+const BIT_UNLOCKS: u64 = 1 << 33;
 
 fn sticky_bit(key: &str) -> u64 {
     match key {
@@ -310,6 +401,10 @@ fn sticky_bit(key: &str) -> u64 {
         "containers" => BIT_CONTAINERS,
         "gpus" => BIT_GPUS,
         "smart" => BIT_SMART,
+        "oom_kills" => BIT_OOM_KILLS,
+        "routes" => BIT_ROUTES,
+        "services" => BIT_SERVICES,
+        "unlocks" => BIT_UNLOCKS,
         _ => 0,
     }
 }
@@ -346,6 +441,10 @@ struct StickySnapshot {
     containers: Vec<ContainerInfo>,
     gpus: Vec<GpuInfo>,
     smart: Vec<SmartInfo>,
+    oom_kills: u64,
+    routes: Vec<RouteInfo>,
+    services: Vec<ServiceStatus>,
+    unlocks: Vec<UnlockInfo>,
 }
 
 #[derive(Serialize)]
@@ -410,6 +509,14 @@ struct ReportView<'a> {
     gpus: Option<&'a [GpuInfo]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     smart: Option<&'a [SmartInfo]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    oom_kills: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    routes: Option<&'a [RouteInfo]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    services: Option<&'a [ServiceStatus]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unlocks: Option<&'a [UnlockInfo]>,
 }
 
 /// Tracks hub-declared sticky report fields with a bitmask and typed snapshot,
@@ -475,6 +582,10 @@ impl Sticky {
             containers: take_slice(mask, sent, BIT_CONTAINERS, &mut p.containers, &m.containers),
             gpus: take_slice(mask, sent, BIT_GPUS, &mut p.gpus, &m.gpus),
             smart: take_slice(mask, sent, BIT_SMART, &mut p.smart, &m.smart),
+            oom_kills: m.oom_kills.and_then(|v| take_copy(mask, sent, BIT_OOM_KILLS, &mut p.oom_kills, v)),
+            routes: take_slice(mask, sent, BIT_ROUTES, &mut p.routes, &m.routes),
+            services: take_slice(mask, sent, BIT_SERVICES, &mut p.services, &m.services),
+            unlocks: take_slice(mask, sent, BIT_UNLOCKS, &mut p.unlocks, &m.unlocks),
         };
 
         buf.clear();
@@ -565,6 +676,20 @@ fn main() -> Result<()> {
     let args = parse_args()?;
     let url = ws_url(&args.server, args.insecure)?;
 
+    #[cfg(windows)]
+    if args.service {
+        return service_win::run_as_windows_service(move |stop_rx| {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .max_blocking_threads(4)
+                .build()
+            {
+                let _ = rt.block_on(run(args, url, stop_rx));
+            }
+        });
+    }
+
+    let (_stop_tx, stop_rx) = watch::channel(false);
     // Cap blocking threads so slow DNS `getaddrinfo` lookups cannot spawn
     // dozens of OS threads with multi-megabyte stacks on tiny VPS nodes.
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -573,10 +698,10 @@ fn main() -> Result<()> {
         .build()
         .context("tokio runtime")?;
 
-    runtime.block_on(run(args, url))
+    runtime.block_on(run(args, url, stop_rx))
 }
 
-async fn run(args: Args, url: String) -> Result<()> {
+async fn run(args: Args, url: String, mut stop_rx: watch::Receiver<bool>) -> Result<()> {
     #[cfg(target_os = "linux")]
     {
         let mounts = std::fs::read_to_string("/proc/self/mounts").unwrap_or_default();
@@ -603,24 +728,41 @@ async fn run(args: Args, url: String) -> Result<()> {
         "counting traffic on: {}",
         if counted.is_empty() { "none".to_owned() } else { counted.join(" ") }
     );
+    let mut ops_verifier = ops::OpsVerifier::new(args.admin_pubkey);
     let mut wait = 0u64;
 
     loop {
+        if *stop_rx.borrow() {
+            break Ok(());
+        }
         let mut connected = None;
         let session_res = session(
             &url,
+            &args.server,
             &args.token,
             &mut collector,
+            &mut ops_verifier,
             args.interval,
             args.allow_private_ping,
             &mut connected,
+            &mut stop_rx,
         )
         .await;
+        if *stop_rx.borrow() {
+            break Ok(());
+        }
         if let Err(e) = session_res {
             eprintln!("session ended: {}", causes(&e));
         }
         wait = reconnect_wait(wait, connected.map_or(Duration::ZERO, |t: Instant| t.elapsed()));
-        tokio::time::sleep(Duration::from_secs(wait)).await;
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(wait)) => {}
+            _ = stop_rx.changed() => {
+                if *stop_rx.borrow() {
+                    break Ok(());
+                }
+            }
+        }
     }
 }
 
@@ -656,13 +798,17 @@ struct ProbeContext {
 }
 
 /// One connection: handshake, then report until the socket closes.
+#[allow(clippy::too_many_arguments)]
 async fn session(
     url: &str,
+    server_url: &str,
     token: &str,
     collector: &mut Collector,
+    ops_verifier: &mut ops::OpsVerifier,
     interval: u64,
     allow_private_ping: bool,
     connected: &mut Option<Instant>,
+    stop_rx: &mut watch::Receiver<bool>,
 ) -> Result<()> {
     let request = authorized(url, token)?;
     let uri = request.uri();
@@ -720,6 +866,9 @@ async fn session(
 
     let (result_tx, mut result_rx) = mpsc::channel::<Message>(64);
     let mut ping_tasks: Vec<(PingTask, &'static str, tokio::task::JoinHandle<()>)> = Vec::new();
+    let mut inspector_handles: Vec<tokio::task::JoinHandle<()>> = Vec::new();
+    let inspector_state = inspect::new_shared_inspector();
+    let mut last_node_cfg: Option<inspect::NodeConfig> = None;
     let mut sticky = Sticky::default();
     let mut report_buf = Vec::with_capacity(512);
     let shared_tls = tls_config();
@@ -733,8 +882,18 @@ async fn session(
 
     let result = loop {
         tokio::select! {
+            _ = stop_rx.changed() => {
+                if *stop_rx.borrow() {
+                    let _ = tokio::time::timeout(Duration::from_secs(2), ws.close(None)).await;
+                    break Ok(());
+                }
+            }
             _ = ticker.tick() => {
-                let metrics = collector.collect();
+                let mut metrics = collector.collect();
+                let snap = inspect::read_snapshot(&inspector_state);
+                metrics.services = snap.services;
+                metrics.routes = snap.routes;
+                metrics.unlocks = snap.unlocks;
                 let msg = sticky.encode_report(&metrics, &mut report_buf)?;
                 if let Err(e) = send(&mut ws, msg, remaining(last_frame)).await { break Err(e); }
             }
@@ -776,6 +935,27 @@ async fn session(
                                 if let Ok(caps) = serde_json::from_value::<Capabilities>(rpc.params) {
                                     sticky = Sticky::new(caps.sticky);
                                 }
+                            } else if rpc.method == "node_config" {
+                                if let Ok(cfg) = serde_json::from_value::<inspect::NodeConfig>(rpc.params) {
+                                    if last_node_cfg.as_ref() != Some(&cfg) {
+                                        last_node_cfg = Some(cfg.clone());
+                                        inspect::respawn_inspector(
+                                            &mut inspector_handles,
+                                            cfg,
+                                            &inspector_state,
+                                            &shared_tls,
+                                        );
+                                    }
+                                }
+                            } else if rpc.method == "ops_exec" {
+                                if let Ok(params) = serde_json::from_value::<ops::OpsExecParams>(rpc.params) {
+                                    let reply = ops::handle_ops_exec(ops_verifier, params, server_url).await;
+                                    if let Ok(msg) = notify("ops_result", &reply) {
+                                        if let Err(e) = send(&mut ws, msg, remaining(last_frame)).await {
+                                            break Err(e);
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -791,6 +971,9 @@ async fn session(
         handle.abort();
     }
     for (_, _, handle) in ping_tasks {
+        handle.abort();
+    }
+    for handle in inspector_handles {
         handle.abort();
     }
     result
@@ -1302,6 +1485,15 @@ mod tests {
                 wear_pct: Some(1),
                 power_hours: Some(100),
             }],
+            oom_kills: Some(0),
+            routes: vec![RouteInfo {
+                carrier: "CT".into(),
+                detail: "59.43.* Direct".into(),
+                line: "CN2 GIA".into(),
+                rtt_ms: Some(34),
+            }],
+            services: Vec::new(),
+            unlocks: Vec::new(),
         };
 
         let mut buf = Vec::with_capacity(512);
@@ -1372,5 +1564,21 @@ Fk9sS1L7C1aB+7gCp6LaXlvduDcPi+u+tdA=
         merge_webpki_roots(&mut store);
         assert_eq!(store.len(), count_after_first, "duplicate webpki roots must not accumulate");
         let _ = tls_config();
+    }
+
+    #[test]
+    fn env_file_parser_handles_comments_quotes_and_whitespace() {
+        let content = "
+            # Comment line
+            MONITOR_SERVER = https://status.example.com
+            MONITOR_TOKEN=\"tok-abc-123\"
+            MONITOR_IFACE='eth0,-docker0'
+            MONITOR_ALLOW_PRIVATE_PING=1
+        ";
+        let map = parse_env_file_map(content);
+        assert_eq!(map.get("MONITOR_SERVER").map(String::as_str), Some("https://status.example.com"));
+        assert_eq!(map.get("MONITOR_TOKEN").map(String::as_str), Some("tok-abc-123"));
+        assert_eq!(map.get("MONITOR_IFACE").map(String::as_str), Some("eth0,-docker0"));
+        assert!(parse_bool_flag(map.get("MONITOR_ALLOW_PRIVATE_PING").unwrap()));
     }
 }

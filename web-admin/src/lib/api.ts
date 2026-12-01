@@ -34,6 +34,27 @@ export type SmartInfo = {
   power_hours?: number
 }
 
+export type RouteInfo = {
+  carrier: string
+  detail: string
+  line: string
+  rtt_ms?: number | null
+}
+
+export type ServiceStatus = {
+  detail: string
+  kind: string
+  name: string
+  ok: boolean
+  target: string
+}
+
+export type UnlockInfo = {
+  region: string
+  service: string
+  status: "ok" | "org" | "no" | string
+}
+
 export type Metrics = {
   /** The agent's `--iface`, empty for the default rules; absent from an agent predating it. */
   iface?: string
@@ -57,7 +78,11 @@ export type Metrics = {
   containers_total?: number
   containers?: ContainerInfo[]
   gpus?: GpuInfo[]
+  oom_kills?: number
+  routes?: RouteInfo[]
+  services?: ServiceStatus[]
   smart?: SmartInfo[]
+  unlocks?: UnlockInfo[]
   net_rx: number
   net_tx: number
   total_rx: number
@@ -142,6 +167,10 @@ export type Node = {
   public_remark?: string
   /** Panel only. Whether going offline and returning are announced. */
   notify?: boolean
+  /** v4.0: Watched services/processes/ports, e.g. "systemd:nginx, proc:xray, port:443". */
+  watch_targets?: string | string[]
+  /** v4.0: Bitmask 1 = route check, 2 = streaming/AI unlock check, 3 = both. */
+  probe_extra?: number
 }
 
 export type PingKind = "tcp" | "http" | "icmp"
@@ -267,6 +296,89 @@ export type PasskeyItem = {
   name: string
   created_at: number
   last_used?: number | null
+}
+
+export type OpsProcess = {
+  pid: number
+  name: string
+  cpu: number
+  mem: number
+}
+
+export type OpsPort = {
+  proto: string
+  local: string
+  pid: number
+  name: string
+}
+
+export type OpsExecResponse = {
+  ok: boolean
+  error: string
+  data?: {
+    processes?: OpsProcess[]
+    ports?: OpsPort[]
+    message?: string
+  }
+}
+
+export type OpsBatchItemResult = {
+  node_id: number
+  ok: boolean
+  error?: string
+  data?: { message?: string }
+}
+
+export type StatusPageItem = {
+  id: number
+  slug: string
+  title: string
+  subtitle: string
+  logo_url: string
+  node_ids?: number[]
+  nodes?: number[]
+  show_hardware: boolean
+  show_matrix: boolean
+  created_at?: number
+}
+
+export type IncidentSeverity = "info" | "warning" | "critical"
+export type IncidentStatus = "investigating" | "identified" | "monitoring" | "resolved" | "maintenance"
+
+export type IncidentItem = {
+  id: number
+  page_slug: string
+  title: string
+  severity: IncidentSeverity
+  status: IncidentStatus
+  body: string
+  created_at: number
+  updated_at?: number
+  resolved_at?: number | null
+}
+
+export type AlertLogItem = {
+  id: number
+  created_at: number
+  event: string
+  node_name: string
+  channel_id: number | null
+  channel_name: string
+  channel_kind: string
+  title: string
+  message: string
+  status: string
+  http_code: number | null
+  error_msg: string
+}
+
+export type ApiKeyItem = {
+  id: number
+  name: string
+  prefix: string
+  scopes: string
+  created_at: number
+  last_used_at?: number | null
 }
 
 /** Every group in use, in the order of the first node carrying it: the node order decides the group order. */
@@ -712,7 +824,8 @@ export async function batchNodes(body: BatchNodesRequest): Promise<void> {
  * `Update`) never re-render on routine metric ticks unless a node's identity, status,
  * group, version or alert flag actually changed.
  */
-export function staticNodeKey(n: Pick<Node, "id" | "name" | "public" | "online" | "agent_version" | "group" | "country" | "ip" | "ipv4" | "ipv6" | "ipv4_pin" | "ipv6_pin" | "notify" | "mute_until">): string {
+export function staticNodeKey(n: Pick<Node, "id" | "name" | "public" | "online" | "agent_version" | "group" | "country" | "ip" | "ipv4" | "ipv6" | "ipv4_pin" | "ipv6_pin" | "notify" | "mute_until" | "watch_targets" | "probe_extra">): string {
+  const watch = Array.isArray(n.watch_targets) ? n.watch_targets.join(",") : (n.watch_targets ?? "")
   return [
     n.id,
     n.name,
@@ -728,6 +841,8 @@ export function staticNodeKey(n: Pick<Node, "id" | "name" | "public" | "online" 
     n.ipv6_pin ?? "",
     n.notify ? 1 : 0,
     n.mute_until ?? 0,
+    watch,
+    n.probe_extra ?? 0,
   ].join("\u001f")
 }
 

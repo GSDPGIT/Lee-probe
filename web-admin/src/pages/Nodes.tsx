@@ -16,6 +16,8 @@ import {
   Plus,
   Server,
   Share2,
+  ShieldCheck,
+  Terminal,
   Trash2,
   Wallet,
   Wrench,
@@ -41,6 +43,7 @@ import { useSettings } from "@/lib/settings"
 import { InstallDialog, RegisterDialog, useRegisterWindow } from "@/pages/Install"
 import { CreateNode, GroupDialog, NodeForm } from "@/pages/NodeDialogs"
 import { BatchBillingModal, BatchGroupModal, NodeMonitorDrawer } from "@/pages/NodeMonitor"
+import { BatchOpsUpgradeModal, OpsModal } from "@/pages/OpsModal"
 
 const SOURCES: Record<Source, string> = {
   manual: "手动填写",
@@ -173,7 +176,7 @@ function RowMuteMenu({ id, muted, onSetMute }: { id: number; muted: boolean; onS
   )
 }
 
-type RowAction = "monitor" | "install" | "edit" | "delete"
+type RowAction = "monitor" | "ops" | "install" | "edit" | "delete"
 type RowEvents = {
   handle: (id: number) => Pick<React.ComponentProps<"button">, "onPointerDown" | "onKeyDown">
   open: (action: RowAction, id: number) => void
@@ -203,6 +206,7 @@ type RowProps = {
   gpuBadge: string
   containerBadge: string
   containerWarn: boolean
+  serviceWarn: string
   smartWarn: string
   txRate: string
   rxRate: string
@@ -346,6 +350,11 @@ const NodeRow = memo(
                     🐳 {p.containerBadge}
                   </span>
                 )}
+                {p.serviceWarn && (
+                  <span className="rounded bg-over/15 px-1 text-[10px] font-medium text-over">
+                    {p.serviceWarn}
+                  </span>
+                )}
                 {p.smartWarn && (
                   <span className="rounded bg-over/15 px-1 text-[10px] font-medium text-over">
                     {p.smartWarn}
@@ -377,6 +386,16 @@ const NodeRow = memo(
             aria-label="实时监控与硬件/容器抽屉"
           >
             <Activity />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            disabled={!p.online}
+            onClick={() => p.events.open("ops", p.id)}
+            title={p.online ? "安全轻运维 (Zero-Trust Ops)" : "节点离线，无法执行实时轻运维"}
+            aria-label="安全轻运维"
+          >
+            <Terminal />
           </Button>
           <RowMuteMenu id={p.id} muted={!!p.mutedFor} onSetMute={p.events.setMute} />
           <Button
@@ -432,6 +451,7 @@ export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refres
   const [creating, setCreating] = useState(false)
   const [editing, setEditing] = useState<Node | null>(null)
   const [monitoring, setMonitoring] = useState<Node | null>(null)
+  const [opsTarget, setOpsTarget] = useState<Node | null>(null)
   const [installing, setInstalling] = useState<Node | null>(null)
   const [registering, setRegistering] = useState(false)
   const reg = useRegisterWindow()
@@ -441,7 +461,7 @@ export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refres
 
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const lastClickedId = useRef<number | null>(null)
-  const [batchModal, setBatchModal] = useState<"group" | "billing" | "delete" | null>(null)
+  const [batchModal, setBatchModal] = useState<"group" | "billing" | "delete" | "ops-upgrade" | null>(null)
   const [batchMuteOpen, setBatchMuteOpen] = useState(false)
   const [batchBusy, setBatchBusy] = useState(false)
 
@@ -606,7 +626,13 @@ export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refres
 
   const [events] = useState<RowEvents>(() => {
     const target = (id: number) => (live.current.searching ? live.current.locked : live.current.drag.handle(id))
-    const open = { monitor: setMonitoring, install: setInstalling, edit: setEditing, delete: setDeleting }
+    const open = {
+      monitor: setMonitoring,
+      ops: setOpsTarget,
+      install: setInstalling,
+      edit: setEditing,
+      delete: setDeleting,
+    }
     return {
       handle: (id) => ({
         onPointerDown: (e) => target(id).onPointerDown(e),
@@ -895,6 +921,8 @@ export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refres
               const containerBadge = cTotal > 0 ? `${cRun}/${cTotal}` : ""
               const containerWarn = cTotal > 0 && cRun < cTotal
 
+              const downServices = m?.services?.filter((sv) => !sv.ok).length ?? 0
+              const serviceWarn = downServices > 0 ? `服务异常 ${downServices}` : (m?.oom_kills ?? 0) > 0 ? `OOM ${m!.oom_kills}` : ""
               const smartBad = m?.smart?.find((s) => s.health === "crit" || s.health === "warn")
               const smartWarn = smartBad ? (smartBad.health === "crit" ? "SMART 危险" : "SMART 预警") : ""
 
@@ -937,6 +965,7 @@ export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refres
                   gpuBadge={gpuBadge}
                   containerBadge={containerBadge}
                   containerWarn={containerWarn}
+                  serviceWarn={serviceWarn}
                   smartWarn={smartWarn}
                   txRate={m ? rate(m.net_tx) : "0 B/s"}
                   rxRate={m ? rate(m.net_rx) : "0 B/s"}
@@ -1074,6 +1103,9 @@ export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refres
           <Button size="xs" variant="outline" disabled={batchBusy} onClick={() => setBatchModal("billing")}>
             <CreditCard className="size-3.5" /> 计费/币种
           </Button>
+          <Button size="xs" variant="outline" disabled={batchBusy} onClick={() => setBatchModal("ops-upgrade")}>
+            <ShieldCheck className="size-3.5" /> 签名升级 Agent
+          </Button>
           <Button size="xs" variant="destructive" disabled={batchBusy} onClick={() => setBatchModal("delete")}>
             <Trash2 className="size-3.5" /> 删除
           </Button>
@@ -1087,7 +1119,21 @@ export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refres
           initialNode={monitoring}
           nodes={nodes}
           site={site}
+          onOpenOps={(n) => {
+            setMonitoring(null)
+            setOpsTarget(n)
+          }}
           onClose={() => setMonitoring(null)}
+        />
+      )}
+
+      {opsTarget && <OpsModal node={nodes.find((n) => n.id === opsTarget.id) ?? opsTarget} onClose={() => setOpsTarget(null)} />}
+
+      {batchModal === "ops-upgrade" && (
+        <BatchOpsUpgradeModal
+          nodes={nodes.filter((n) => selectedSet.has(n.id))}
+          onClose={() => setBatchModal(null)}
+          onDone={refresh}
         />
       )}
 
