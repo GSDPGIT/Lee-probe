@@ -6358,7 +6358,13 @@ mod tests {
         assert_eq!(pub_matrix["cells"][0]["median_ms"], 15.0);
         assert_eq!(pub_matrix["cells"][0]["loss_pct"], 33.33);
         assert_eq!(pub_matrix["cells"][0]["jitter"], 10);
-        assert_eq!(pub_matrix["nodes"][0]["cells"][http_task.to_string()]["jitter"], 10);
+        let hk_row = pub_matrix["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["id"] == pub_node)
+            .unwrap();
+        assert_eq!(hk_row["cells"][http_task.to_string()]["jitter"], 10);
 
         let loss = db.recent_ping_loss(&[pub_node], now_ts).unwrap();
         assert!((loss[&pub_node].1 - 100.0 / 3.0).abs() < 0.01);

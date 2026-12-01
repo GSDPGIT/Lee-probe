@@ -354,9 +354,15 @@ fn read_loadavg() -> [f32; 3] {
 impl Drop for Collector {
     #[allow(deprecated)]
     fn drop(&mut self) {
+        extern "C" {
+            fn mach_port_deallocate(
+                task: libc::mach_port_t,
+                name: libc::mach_port_t,
+            ) -> libc::kern_return_t;
+        }
         if self.mach_host != 0 {
             unsafe {
-                let _ = libc::mach_port_deallocate(libc::mach_task_self(), self.mach_host);
+                let _ = mach_port_deallocate(libc::mach_task_self(), self.mach_host);
             }
         }
     }

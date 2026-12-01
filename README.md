@@ -64,7 +64,7 @@ curl -fsSL https://raw.githubusercontent.com/GSDPGIT/Lee-probe/main/install.sh |
 
 **Windows (管理员 PowerShell)**：
 ```powershell
-irm https://raw.githubusercontent.com/GSDPGIT/Lee-probe/main/install.ps1 | iex; Install-LeeProbeAgent -Server "https://status.example.com" -Register "<YOUR_BATCH_KEY>"
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/GSDPGIT/Lee-probe/main/install.ps1))) -Server "https://status.example.com" -Register "<YOUR_BATCH_KEY>"
 ```
 
 ---
