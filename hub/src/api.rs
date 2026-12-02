@@ -6178,14 +6178,20 @@ mod tests {
             "services": [{"detail": "active", "kind": "systemd", "name": "nginx", "ok": true, "target": "systemd:nginx"}],
             "smart": [{"device": "nvme0n1", "health": "ok", "model": "990 PRO", "power_hours": 100, "temp": 40.0, "wear_pct": 1}],
             "unlocks": [{"region": "SG", "service": "Netflix", "status": "ok"}],
+            "pve": {"lxc_running": 1, "lxc_total": 1, "qemu_running": 0, "qemu_total": 0},
+            "ups": {"status": "OL"},
+            "zfs": [{"alloc": 50, "health": "ONLINE", "name": "tank", "size": 100}],
             "net_rx_total": 1,
             "net_tx_total": 1,
             "cpu": 12.5
         });
         for key in PUBLIC_METRICS.iter().filter(|k| {
             !agent_ws::INJECTED.contains(k)
-                && !["load", "disks", "containers", "gpus", "routes", "services", "smart", "unlocks", "cpu"]
-                    .contains(k)
+                && ![
+                    "load", "disks", "containers", "gpus", "routes", "services", "smart", "unlocks",
+                    "pve", "ups", "zfs", "cpu",
+                ]
+                .contains(k)
         }) {
             report[key] = json!(1);
         }

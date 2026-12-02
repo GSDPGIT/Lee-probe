@@ -3367,8 +3367,10 @@ mod tests {
             }
         }));
         let decoded = crate::cbor_wire::decode_to_json_string(&cbor_frame).unwrap();
+        let (tx, _rx) = mpsc::channel(1);
+        app.agents.write().unwrap().insert(id, Agent::new(1, tx));
         let mut session = Session::default();
-        send(&app, id, &mut session, 0, &decoded).unwrap();
+        send(&app, id, &mut session, 1, &decoded).unwrap();
         let live = app.agents.read().unwrap()[&id].metrics_json();
         assert_eq!(live["ssh_failed"], 12);
         assert!(live.get("ssh_alert_ip").is_none(), "ssh_alert_ip must never leak into live metrics");
