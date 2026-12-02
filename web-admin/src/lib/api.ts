@@ -106,6 +106,7 @@ export type Metrics = {
   services?: ServiceStatus[]
   smart?: SmartInfo[]
   ssh_failed?: number | null
+  ssh_status?: "file" | "journal" | "unavailable"
   unlocks?: UnlockInfo[]
   ups?: UpsInfo | null
   zfs?: ZfsPool[]
@@ -362,7 +363,9 @@ export type OpsPort = {
 }
 
 export type OpsExecResponse = {
+  req_id?: string
   ok: boolean
+  status?: "not_dispatched" | "unknown" | "finished" | "rejected"
   error: string
   data?: {
     processes?: OpsProcess[]
@@ -555,6 +558,9 @@ export type RemoteBackupResult = {
   ok: boolean
   bytes?: number
   target?: string
+  filename?: string
+  sha256?: string
+  uploaded_at?: number
   message?: string
 }
 
@@ -953,9 +959,8 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
 export const CHUNK = 4 * 1024 * 1024
 
 /**
- * Uploads a file one chunk at a time. There is no upload id: the hub tracks an
- * upload by the length of what it has already written, so a chunk states only
- * where it begins. The last one carries the result.
+ * Uploads a file one chunk at a time. Each upload remains bound to the same ID
+ * until the final chunk. The last response carries the result.
  */
 export async function upload<T>(
   path: string,
@@ -965,12 +970,13 @@ export async function upload<T>(
 ): Promise<T> {
   if (file.size === 0) throw new ApiError(400, "文件是空的")
   let last: Response | null = null
+  const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("")
   for (let offset = 0; offset < file.size; offset += CHUNK) {
     // A chunk boundary is a genuine stopping point: the hub applies nothing until
     // the last piece lands, and `offset = 0` truncates whatever an abandoned
     // attempt left behind, so aborting here leaves the state unchanged.
     if (signal?.aborted) throw new DOMException("aborted", "AbortError")
-    const res = await send(`/api${path}?offset=${offset}&total=${file.size}`, {
+    const res = await send(`/api${path}?offset=${offset}&total=${file.size}&upload_id=${id}`, {
       method: "POST",
       headers: { "content-type": "application/octet-stream" },
       body: file.slice(offset, offset + CHUNK),
@@ -1160,31 +1166,20 @@ export async function testWebPush(): Promise<{ ok?: boolean; sent?: number }> {
   return api("/webpush/test", { method: "POST", body: "{}" })
 }
 
-export function scriptableEndpoint(site: string, key = ""): string {
+export function scriptableEndpoint(site: string): string {
   const origin = site.replace(/\/$/, "")
-  const cleanKey = key.trim()
-  return cleanKey
-    ? `${origin}/api/v1/scriptable.js?key=${encodeURIComponent(cleanKey)}`
-    : `${origin}/api/v1/scriptable.js`
+  return origin + "/api/v1/scriptable.js"
 }
 
-export async function fetchScriptableWidget(key = ""): Promise<string> {
-  const cleanKey = key.trim()
-  const qs = cleanKey ? `?key=${encodeURIComponent(cleanKey)}` : ""
-  const res = await send(`/api/v1/scriptable.js${qs}`)
-  if (!res.ok) throw await failure(res)
-  return res.text()
-}
-
-export function buildScriptableWidget(site: string, apiKey = "lp_YOUR_READONLY_KEY"): string {
+export function buildScriptableWidget(site: string, apiKey = "lp_YOUR_WIDGET_KEY"): string {
   const origin = site.replace(/\/$/, "")
-  const token = apiKey.trim() || "lp_YOUR_READONLY_KEY"
+  const token = apiKey.trim() || "lp_YOUR_WIDGET_KEY"
   return [
     "// Lee-probe v5.0 iOS Scriptable 桌面小组件",
     `const HUB_URL = ${JSON.stringify(origin)};`,
     `const API_KEY = ${JSON.stringify(token)};`,
     "",
-    "const req = new Request(`${HUB_URL}/api/v1/fleet`);",
+    "const req = new Request(`${HUB_URL}/api/v1/widget`);",
     "req.headers = { Authorization: `Bearer ${API_KEY}` };",
     "req.timeoutInterval = 8;",
     "const data = await req.loadJSON();",

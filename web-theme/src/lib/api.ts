@@ -2,6 +2,7 @@ import { useEffect, useState } from "preact/hooks"
 import {
   applyWsFrame,
   frameText,
+  isStreamFrame,
   WS_QUERY,
   type Incident,
   type Node,
@@ -240,6 +241,8 @@ export function useNodes(enabled = true) {
     let gap = false
     let currentNodes: Node[] | null = null
     let epoch = 0
+    let streamCurrent = false
+    let streamRevision = 0
 
     const isPreviewMock = Boolean((globalThis as { __LP_PREVIEW_HUB__?: boolean }).__LP_PREVIEW_HUB__)
 
@@ -260,7 +263,7 @@ export function useNodes(enabled = true) {
 
     const postWorker = (cmd: WorkerCmd) => {
       try {
-        worker?.postMessage(cmd)
+        worker?.postMessage({ ...cmd, epoch })
       } catch {}
     }
 
@@ -274,9 +277,14 @@ export function useNodes(enabled = true) {
         workerOwnsSocket = !isPreviewMock
         worker.onmessage = (ev: MessageEvent<WorkerMsg>) => {
           const msg = ev.data
-          if (!msg) return
+          if (!msg || msg.epoch !== epoch) return
           if (msg.type === "frame") {
-            if (poll) {
+            if (msg.source === "seed" && streamCurrent) return
+            if (msg.source === "stream") {
+              streamCurrent = true
+              streamRevision++
+            }
+            if (msg.source === "stream" && poll) {
               clearInterval(poll)
               poll = null
             }
@@ -285,6 +293,7 @@ export function useNodes(enabled = true) {
             setError("实时数据流中断，正在重新连接…")
             resume()
           } else if (msg.type === "close") {
+            streamCurrent = false
             if (!msg.everOpened && workerOwnsSocket) {
               workerOwnsSocket = false
               connectMain()
@@ -312,24 +321,26 @@ export function useNodes(enabled = true) {
 
     const fetchIncidents = () => {
       const started = epoch
+      const revision = streamRevision
       api<{ incidents: Incident[] }>("/incidents")
         .then((d) => {
-          if (started === epoch && Array.isArray(d.incidents)) setIncidents(d.incidents)
+          if (started === epoch && revision === streamRevision && !streamCurrent && Array.isArray(d.incidents)) setIncidents(d.incidents)
         })
         .catch(() => {})
     }
 
     const fetchOnce = () => {
       const started = epoch
+      const revision = streamRevision
       fetchIncidents()
       return api<{ nodes: Node[]; incidents?: Incident[] }>("/nodes")
         .then((d) => {
-          if (started !== epoch) return
+          if (started !== epoch || revision !== streamRevision || streamCurrent) return
           if (worker) postWorker({ cmd: "seed", frame: d })
           else receiveRawOnMain(d)
         })
         .catch((e: Error) => {
-          if (started !== epoch) return
+          if (started !== epoch || revision !== streamRevision || streamCurrent) return
           if (e instanceof ApiError && e.status === 0 && socket?.readyState === WebSocket.OPEN) return
           setError(e.message)
           if (e instanceof ApiError && e.status === 401) setClosed(true)
@@ -358,26 +369,31 @@ export function useNodes(enabled = true) {
 
       let decoded = Promise.resolve()
       opened.onmessage = (event) => {
-        if (opened.readyState !== WebSocket.OPEN) return
-        watch()
-        if (poll) {
-          clearInterval(poll)
-          poll = null
-        }
+        if (socket !== opened || opened.readyState !== WebSocket.OPEN) return
         if (worker) {
+          watch()
           postWorker({ cmd: "ingest", data: event.data })
           return
         }
         decoded = decoded
           .then(async () => {
             const parsed = JSON.parse(await frameText(event.data))
-            if (opened.readyState !== WebSocket.OPEN) return
+            if (socket !== opened || opened.readyState !== WebSocket.OPEN || !isStreamFrame(parsed, streamCurrent)) return
             receiveRawOnMain(parsed)
+            streamCurrent = true
+            streamRevision++
+            watch()
+            if (poll) {
+              clearInterval(poll)
+              poll = null
+            }
           })
           .catch((e) => console.warn("live frame dropped:", e))
       }
       opened.onerror = () => opened.close()
       opened.onclose = () => {
+        streamCurrent = false
+        postWorker({ cmd: "disconnect" })
         if (silent) clearTimeout(silent)
         poll ??= setInterval(fetchOnce, 5000)
         retry = setTimeout(connect, 5000)
@@ -394,7 +410,8 @@ export function useNodes(enabled = true) {
 
     const pause = () => {
       epoch++
-      if (worker && workerOwnsSocket) postWorker({ cmd: "disconnect" })
+      streamCurrent = false
+      postWorker({ cmd: "disconnect" })
       if (socket) {
         socket.onclose = null
         socket.close()

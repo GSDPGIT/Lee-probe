@@ -22,7 +22,7 @@ use tokio::sync::Semaphore;
 use tracing::{info, warn};
 
 use crate::api::{answer, fail, json_answer, BodyResult};
-pub use crate::api::{Admin, ViewerUser};
+pub use crate::api::Admin;
 use crate::db::{PanelUserInput, SessionMeta};
 use crate::{App, Shared, Shown};
 
@@ -184,32 +184,38 @@ pub fn issued_at(expires_at: i64) -> i64 {
     expires_at - SESSION_DAYS * 86_400
 }
 
-/// The request's headers decide the Secure flag when the hub has no `--site`;
-/// see `App::secure_cookies`.
-pub fn issue_session(app: &App, headers: &HeaderMap) -> Result<String> {
-    let token = random_token();
-    app.db.create_session(&sha256(&token), Utc::now().timestamp() + SESSION_DAYS * 86_400)?;
-    Ok(set_cookie(COOKIE, &token, SESSION_DAYS * 86_400, app.secure_cookies(headers)))
+fn new_session() -> (String, i64) {
+    (random_token(), Utc::now().timestamp() + SESSION_DAYS * 86_400)
 }
 
-pub fn issue_user_session(
+fn session_cookie(app: &App, headers: &HeaderMap, token: &str) -> String {
+    set_cookie(COOKIE, token, SESSION_DAYS * 86_400, app.secure_cookies(headers))
+}
+
+pub fn issue_password_session(app: &App, headers: &HeaderMap, expected_hash: &str) -> Result<String> {
+    let (token, expires) = new_session();
+    if !app.db.create_password_session(&sha256(&token), expires, expected_hash)? {
+        refuse!("登录凭据已变化，请重新登录");
+    }
+    Ok(session_cookie(app, headers, &token))
+}
+
+fn sso_epoch(app: &App, provider: &str) -> Result<String> {
+    Ok(app.db.auth_setting(&format!("{provider}_session_epoch"))?.unwrap_or_default())
+}
+
+fn issue_sso_session(
     app: &App,
     headers: &HeaderMap,
-    user_id: i64,
-    username: &str,
-    role: &str,
-    allowed_groups: &str,
+    provider: &str,
+    subject: &str,
+    epoch: &str,
 ) -> Result<String> {
-    let token = random_token();
-    app.db.create_user_session(
-        &sha256(&token),
-        Utc::now().timestamp() + SESSION_DAYS * 86_400,
-        user_id,
-        username,
-        role,
-        allowed_groups,
-    )?;
-    Ok(set_cookie(COOKIE, &token, SESSION_DAYS * 86_400, app.secure_cookies(headers)))
+    let (token, expires) = new_session();
+    if !app.db.create_sso_session(&sha256(&token), expires, provider, subject, epoch)? {
+        refuse!("身份提供方配置已变化，请重新登录");
+    }
+    Ok(session_cookie(app, headers, &token))
 }
 
 #[derive(Deserialize)]
@@ -247,10 +253,7 @@ pub async fn login(
             Err(e) => return fail(e),
         };
         let password = body.password;
-        let stored_hash = found
-            .as_ref()
-            .map(|u| u.password_hash.clone())
-            .unwrap_or_default();
+        let stored_hash = found.as_ref().map(|u| u.password_hash.clone()).unwrap_or_default();
         let verified = if stored_hash.is_empty() {
             false
         } else {
@@ -263,35 +266,30 @@ pub async fn login(
             app.throttle.record_failure(ip);
             return answer(StatusCode::UNAUTHORIZED, "用户名或密码错误");
         };
+        let (token, expires) = new_session();
+        let meta = match app.db.create_verified_user_session(
+            &sha256(&token), expires, user.id, &uname, &user.password_hash,
+        ) {
+            Ok(Some(meta)) => meta,
+            Ok(None) => return answer(StatusCode::UNAUTHORIZED, "登录凭据已变化，请重新登录"),
+            Err(e) => return fail(e),
+        };
         app.throttle.clear(ip);
         let _ = app.db.touch_panel_user_login(user.id, Utc::now().timestamp());
-        return match issue_user_session(
-            &app,
-            &headers,
-            user.id,
-            &user.username,
-            &user.role,
-            &user.allowed_groups,
-        ) {
-            Ok(cookie) => {
-                crate::notify::signed_in(&app, &format!("子账号 ({})", user.username), ip);
-                with_cookies(
-                    Json(serde_json::json!({
-                        "ok": true,
-                        "role": user.role,
-                        "username": user.username,
-                    })),
-                    [cookie],
-                )
-            }
-            Err(e) => fail(e),
-        };
+        crate::notify::signed_in(&app, &format!("子账号 ({})", meta.username), ip);
+        return with_cookies(
+            Json(serde_json::json!({"ok": true, "role": meta.role, "username": meta.username})),
+            [session_cookie(&app, &headers, &token)],
+        );
     }
 
-    let Some(stored) = app.db.get("admin_password_hash") else {
-        return answer(StatusCode::FORBIDDEN, "没有设置应急密码，无法用密码登录");
+    let stored = match app.db.auth_setting("admin_password_hash") {
+        Ok(Some(hash)) => hash,
+        Ok(None) => return answer(StatusCode::FORBIDDEN, "没有设置应急密码，无法用密码登录"),
+        Err(e) => return fail(e),
     };
     let password = body.password;
+    let expected_hash = stored.clone();
     let verified = match tokio::task::spawn_blocking(move || verify_password(&password, &stored)).await {
         Ok(ok) => ok,
         Err(e) => return fail(e),
@@ -342,7 +340,7 @@ pub async fn login(
         }
     }
     app.throttle.clear(ip);
-    match issue_session(&app, &headers) {
+    match issue_password_session(&app, &headers, &expected_hash) {
         Ok(cookie) => {
             crate::notify::signed_in(&app, "应急密码", ip);
             with_cookies(
@@ -366,13 +364,25 @@ pub async fn logout(State(app): State<crate::Shared>, headers: HeaderMap) -> Res
 
 /// Step one of the OAuth exchange: issue a state nonce and redirect the browser
 /// to GitHub. The nonce returns in step two and must match.
+pub fn github_enabled(app: &App) -> bool {
+    let list = allowed_logins(&app.db.get("github_allowed_users").unwrap_or_default());
+    let bound = app.db.get(GITHUB_IDS).unwrap_or_default();
+    app.db.get("github_client_id").is_some_and(|v| !v.trim().is_empty())
+        && app.db.get("github_client_secret").is_some_and(|v| !v.is_empty())
+        && list.iter().any(|entry| github_id(entry).is_some() || bound_id(&bound, entry).is_some())
+}
+
 pub async fn github_start(State(app): State<crate::Shared>, headers: HeaderMap) -> Response {
+    if !github_enabled(&app) {
+        return answer(StatusCode::PRECONDITION_FAILED, "GitHub 登录需要客户端凭据和已授权的 GitHub 账号 ID");
+    }
     let Some(client_id) = app.db.get("github_client_id").filter(|v| !v.is_empty()) else {
         return answer(StatusCode::PRECONDITION_FAILED, "没有配置 GitHub 登录");
     };
     let state = random_token();
     let url = format!(
-        "https://github.com/login/oauth/authorize?client_id={client_id}&scope=read:user&state={state}"
+        "https://github.com/login/oauth/authorize?client_id={}&scope=read:user&state={state}",
+        urlencode(&client_id),
     );
     with_cookies(Redirect::to(&url), [set_cookie(STATE_COOKIE, &state, 600, app.secure_cookies(&headers))])
 }
@@ -424,15 +434,19 @@ pub async fn github_callback(
         let e = anyhow!("no authorization code");
         return unverified(&app, &headers, e.context(Shown("GitHub 没有返回授权码，请重新登录".into())));
     };
+    let epoch = match sso_epoch(&app, "github") {
+        Ok(epoch) => epoch,
+        Err(e) => return sign_in_failed(&app, &headers, e),
+    };
     let access = match exchange(&app, code).await {
         Ok(access) => access,
         Err(e) => return unverified(&app, &headers, e),
     };
-    let user = match identify(&app, &access).await {
+    let (user, id) = match identify(&app, &access).await {
         Ok(user) => user,
         Err(e) => return sign_in_failed(&app, &headers, e),
     };
-    let session = match issue_session(&app, &headers) {
+    let session = match issue_sso_session(&app, &headers, "github", &id, &epoch) {
         Ok(cookie) => cookie,
         Err(e) => return sign_in_failed(&app, &headers, e),
     };
@@ -532,10 +546,8 @@ async fn exchange(app: &App, code: &str) -> Result<String> {
     else {
         refuse!("没有配置 GitHub 登录");
     };
-    let allowed = allowed_logins(&app.db.get("github_allowed_users").unwrap_or_default());
-    if allowed.is_empty() {
-        // Without an allow list, any GitHub account could sign in.
-        refuse!("没有设置允许登录的 GitHub 用户");
+    if !github_enabled(app) {
+        refuse!("没有配置允许登录的 GitHub 账号 ID");
     }
 
     #[derive(Deserialize)]
@@ -565,7 +577,7 @@ async fn exchange(app: &App, code: &str) -> Result<String> {
 
 /// Checks the account `access` belongs to against the allow list, returning the
 /// accepted login.
-async fn identify(app: &App, access: &str) -> Result<String> {
+async fn identify(app: &App, access: &str) -> Result<(String, String)> {
     #[derive(Deserialize)]
     struct GithubUser {
         login: String,
@@ -587,16 +599,18 @@ async fn identify(app: &App, access: &str) -> Result<String> {
         .with_context(|| format!("user response ({status}): {}", body.chars().take(200).collect::<String>()))
         .context(Shown(format!("GitHub 没有返回用户信息（HTTP {}），重新登录再试", status.as_u16())))?;
 
+    if !status.is_success() || user.id <= 0 {
+        refuse!("GitHub 未返回有效的账号身份");
+    }
     admit(app, &user.login, &user.id.to_string())?;
     info!("GitHub sign-in accepted for {}", user.login);
-    Ok(user.login)
+    Ok((user.login, user.id.to_string()))
 }
 
-/// Admits a GitHub account whose login the allow list names, provided it is the
-/// account that login first signed in as. `Db::bind_github` decides both under
-/// the writer lock; this turns its answer into the reason the sign-in page shows.
+/// Accepts an immutable ID expressly listed by an administrator, or a legacy
+/// username still bound to the same account. No first-sign-in binding.
 fn admit(app: &App, login: &str, account: &str) -> Result<()> {
-    match app.db.bind_github(&login.to_lowercase(), account)? {
+    match app.db.allowed_github_account(&login.to_ascii_lowercase(), account)? {
         None => {
             // The list stays in the log and out of the reason, which the sign-in
             // page shows: any GitHub account can reach that page, and a reason
@@ -610,7 +624,7 @@ fn admit(app: &App, login: &str, account: &str) -> Result<()> {
                 "GitHub user {login} is account {account}, but the name first signed in as account {bound}"
             );
             refuse!(
-                "GitHub 用户 {login} 已经不是第一次登录时的那个账号。如果账号确实重建过，先把它从允许名单里删掉并保存，再加回来"
+                "GitHub 用户 {login} 已经不是第一次登录时的那个账号，请在允许名单中填写核验后的账号 ID"
             );
         }
         Some(_) => Ok(()),
@@ -627,12 +641,15 @@ pub fn allowed_logins(list: &str) -> Vec<String> {
     list.split(',').map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()).collect()
 }
 
+pub(crate) fn github_id(entry: &str) -> Option<u64> {
+    entry.strip_prefix("id:")?.parse::<u64>().ok().filter(|id| *id > 0)
+}
+
 pub fn bound_id<'a>(ids: &'a str, login: &str) -> Option<&'a str> {
     ids.split(',').filter_map(|pair| pair.split_once(':')).find(|(l, _)| *l == login).map(|(_, id)| id)
 }
 
-/// `ids` without the logins `list` no longer allows, so a login removed and
-/// added back binds afresh on its next sign-in.
+/// Keep legacy bindings only while their names are explicitly allowed.
 pub fn keep_listed(ids: &str, list: &str) -> String {
     let allowed = allowed_logins(list);
     ids.split(',')
@@ -982,6 +999,7 @@ pub async fn totp_disable(_: Admin, State(app): State<crate::Shared>) -> Respons
 
 const CHALLENGE_TTL: Duration = Duration::from_secs(300);
 const MAX_CHALLENGES: usize = 1024;
+const MAX_REGISTER_CHALLENGES: usize = 64;
 const WEBAUTHN_USER_ID: &[u8; 16] = b"lee-probe-admin!";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -990,30 +1008,48 @@ pub(crate) enum ChallengeKind {
     Login,
 }
 
-#[derive(Default)]
-pub struct Challenges {
-    pool: Mutex<HashMap<String, (ChallengeKind, String, Instant)>>,
+#[derive(PartialEq, Eq)]
+struct PasskeyOrigin {
+    rp_id: String,
+    origin: String,
 }
 
+#[derive(Default)]
+pub struct Challenges {
+    register: ChallengePool,
+    login: ChallengePool,
+}
+
+type ChallengePool = Mutex<HashMap<String, (PasskeyOrigin, Instant)>>;
+
 impl Challenges {
-    pub(crate) fn issue(&self, kind: ChallengeKind, rp_id: String) -> String {
+    fn pool(&self, kind: ChallengeKind) -> (&ChallengePool, usize) {
+        match kind {
+            ChallengeKind::Register => (&self.register, MAX_REGISTER_CHALLENGES),
+            ChallengeKind::Login => (&self.login, MAX_CHALLENGES),
+        }
+    }
+
+    fn issue(&self, kind: ChallengeKind, origin: PasskeyOrigin) -> String {
         let token = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>());
-        let mut map = self.pool.lock().unwrap_or_else(|e| e.into_inner());
-        map.retain(|_, (_, _, since)| since.elapsed() < CHALLENGE_TTL);
-        if map.len() >= MAX_CHALLENGES {
-            if let Some(oldest) = map.iter().min_by_key(|(_, (_, _, since))| *since).map(|(k, _)| k.clone()) {
-                map.remove(&oldest);
+        let (pool, capacity) = self.pool(kind);
+        let mut map = crate::db::lock(pool);
+        if map.len() >= capacity {
+            map.retain(|_, (_, since)| since.elapsed() < CHALLENGE_TTL);
+            if map.len() >= capacity {
+                if let Some(oldest) = map.iter().min_by_key(|(_, (_, since))| *since).map(|(k, _)| k.clone()) {
+                    map.remove(&oldest);
+                }
             }
         }
-        map.insert(token.clone(), (kind, rp_id, Instant::now()));
+        map.insert(token.clone(), (origin, Instant::now()));
         token
     }
 
-    pub(crate) fn take(&self, challenge: &str, expected: ChallengeKind) -> Option<String> {
-        let mut map = self.pool.lock().unwrap_or_else(|e| e.into_inner());
-        map.retain(|_, (_, _, since)| since.elapsed() < CHALLENGE_TTL);
-        let (kind, rp_id, _) = map.remove(challenge)?;
-        (kind == expected).then_some(rp_id)
+    fn take(&self, challenge: &str, expected: ChallengeKind) -> Option<PasskeyOrigin> {
+        let (pool, _) = self.pool(expected);
+        let (origin, since) = crate::db::lock(pool).remove(challenge)?;
+        (since.elapsed() < CHALLENGE_TTL).then_some(origin)
     }
 }
 
@@ -1048,31 +1084,30 @@ fn is_loopback_host(host: &str) -> bool {
     host.eq_ignore_ascii_case("localhost") || matches!(host, "127.0.0.1" | "::1")
 }
 
-fn resolve_rp_id(app: &App, headers: &HeaderMap) -> Result<String> {
-    if let Some(site) = configured_site(app) {
-        let after_scheme = site.split_once("://").map_or(site.as_str(), |(_, rest)| rest);
-        let authority = after_scheme.split('/').next().unwrap_or(after_scheme);
-        if let Some(host) = host_without_port(authority) {
-            return Ok(host.to_ascii_lowercase());
-        }
-        refuse!("站点地址（site_url / --site）格式无效");
+fn resolve_passkey_origin(app: &App, headers: &HeaderMap) -> Result<PasskeyOrigin> {
+    let configured = configured_site(app);
+    let trusted = configured.is_some();
+    let origin = configured.unwrap_or_else(|| {
+        let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("localhost");
+        let scheme = if app.secure_cookies(headers) { "https" } else { "http" };
+        format!("{scheme}://{host}")
+    });
+    let url = reqwest::Url::parse(&origin).context(Shown("通行密钥站点地址无效".into()))?;
+    if !url.username().is_empty() || url.password().is_some() || url.path() != "/"
+        || url.query().is_some() || url.fragment().is_some()
+    {
+        refuse!("通行密钥站点地址只能包含协议、主机和端口");
     }
-    let Some(raw_host) = headers
-        .get(header::HOST)
-        .and_then(|h| h.to_str().ok())
-        .map(str::trim)
-        .filter(|h| !h.is_empty())
-    else {
-        return Ok("localhost".to_owned());
-    };
-    let Some(host) = host_without_port(raw_host) else {
-        refuse!("请求 Host 头格式无效");
-    };
-    if is_loopback_host(host) {
-        Ok(host.to_ascii_lowercase())
-    } else {
-        refuse!("生产环境启用通行密钥前，请先在系统设置中配置站点地址（site_url）或通过 --site 指定域名")
+    let Some(host) = url.host_str() else { refuse!("通行密钥站点地址缺少主机") };
+    let rp_id = host.trim_start_matches('[').trim_end_matches(']').to_owned();
+    let local = is_loopback_host(&rp_id);
+    if !trusted && !local {
+        refuse!("生产环境启用通行密钥前，请配置 HTTPS 站点地址（site_url / --site）");
     }
+    if url.scheme() != "https" && !(url.scheme() == "http" && local) {
+        refuse!("WebAuthn 通行密钥要求通过 HTTPS 访问");
+    }
+    Ok(PasskeyOrigin { rp_id, origin: url.origin().ascii_serialization() })
 }
 
 fn b64url_decode(raw: &str) -> Result<Vec<u8>> {
@@ -1100,6 +1135,10 @@ fn verify_client_data(
         kind: String,
         challenge: String,
         origin: String,
+        #[serde(default, rename = "crossOrigin")]
+        cross_origin: bool,
+        #[serde(rename = "topOrigin")]
+        top_origin: Option<String>,
     }
     let want_type = match expected_kind {
         ChallengeKind::Register => "webauthn.create",
@@ -1114,25 +1153,14 @@ fn verify_client_data(
     let challenge_bytes = b64url_decode(&parsed.challenge)
         .context(Shown("通行密钥挑战码格式无效".into()))?;
     let canonical_challenge = URL_SAFE_NO_PAD.encode(&challenge_bytes);
-    let Some(rp_id) = challenges.take(&canonical_challenge, expected_kind) else {
+    let Some(expected) = challenges.take(&canonical_challenge, expected_kind) else {
         refuse!("验证挑战已过期或已被使用，请重试");
     };
-    let Some((scheme, rest)) = parsed.origin.split_once("://") else {
-        refuse!("通行密钥来源 Origin 无效");
-    };
-    let authority = rest.split('/').next().unwrap_or(rest);
-    let Some(origin_host) = host_without_port(authority) else {
-        refuse!("通行密钥来源域名无效");
-    };
-    if !origin_host.eq_ignore_ascii_case(&rp_id) {
-        refuse!("通行密钥来源域名与当前站点不匹配");
-    }
-    let localhost = matches!(origin_host, "localhost" | "127.0.0.1" | "::1");
-    if scheme != "https" && !(scheme == "http" && localhost) {
-        refuse!("WebAuthn 通行密钥要求通过 HTTPS 访问");
+    if parsed.cross_origin || parsed.top_origin.is_some() || parsed.origin != expected.origin {
+        refuse!("通行密钥来源必须与当前站点的协议、主机及端口一致");
     }
     let hash: [u8; 32] = Sha256::digest(client_data_bytes).into();
-    Ok((rp_id, hash))
+    Ok((expected.rp_id, hash))
 }
 
 fn verify_auth_data_header(auth_data: &[u8], rp_id: &str) -> Result<(u8, i64)> {
@@ -1146,6 +1174,9 @@ fn verify_auth_data_header(auth_data: &[u8], rp_id: &str) -> Result<(u8, i64)> {
     let flags = auth_data[32];
     if flags & 0x01 == 0 {
         refuse!("认证器未确认用户在场（UP 标志缺失）");
+    }
+    if flags & 0x04 == 0 {
+        refuse!("认证器未完成用户验证（UV 标志缺失）。请使用 PIN、指纹或其他支持验证的设备。");
     }
     let sign_count = i64::from(u32::from_be_bytes([
         auth_data[33],
@@ -1357,8 +1388,8 @@ pub async fn passkey_register_start(
     State(app): State<crate::Shared>,
     headers: HeaderMap,
 ) -> Response {
-    let rp_id = match resolve_rp_id(&app, &headers) {
-        Ok(rp) => rp,
+    let origin = match resolve_passkey_origin(&app, &headers) {
+        Ok(origin) => origin,
         Err(e) => return fail(e),
     };
     let rp_name = app
@@ -1370,7 +1401,8 @@ pub async fn passkey_register_start(
         Ok(list) => list,
         Err(e) => return fail(e),
     };
-    let challenge = app.challenges.issue(ChallengeKind::Register, rp_id.clone());
+    let rp_id = origin.rp_id.clone();
+    let challenge = app.challenges.issue(ChallengeKind::Register, origin);
     Json(serde_json::json!({
         "challenge": challenge,
         "rp_id": rp_id,
@@ -1490,15 +1522,19 @@ pub async fn passkey_login_start(
     State(app): State<crate::Shared>,
     headers: HeaderMap,
 ) -> Response {
-    let rp_id = match resolve_rp_id(&app, &headers) {
-        Ok(rp) => rp,
+    if !app.db.has_passkeys() {
+        return answer(StatusCode::PRECONDITION_FAILED, "没有注册通行密钥");
+    }
+    let origin = match resolve_passkey_origin(&app, &headers) {
+        Ok(origin) => origin,
         Err(e) => return fail(e),
     };
     let allow_credentials = match app.db.passkey_cred_ids() {
         Ok(list) => list,
         Err(e) => return fail(e),
     };
-    let challenge = app.challenges.issue(ChallengeKind::Login, rp_id.clone());
+    let rp_id = origin.rp_id.clone();
+    let challenge = app.challenges.issue(ChallengeKind::Login, origin);
     Json(serde_json::json!({
         "challenge": challenge,
         "rp_id": rp_id,
@@ -1515,7 +1551,7 @@ pub struct PasskeyLoginFinishBody {
     pub signature: String,
 }
 
-fn verify_passkey_login(app: &App, body: &PasskeyLoginFinishBody) -> Result<String> {
+fn verify_passkey_login(app: &App, body: &PasskeyLoginFinishBody) -> Result<(crate::db::PasskeyRecord, i64)> {
     let cred_bytes = b64url_decode(&body.credential_id).context(Shown("凭据 ID 格式无效".into()))?;
     let canonical_cred_id = URL_SAFE_NO_PAD.encode(&cred_bytes);
     let client_bytes =
@@ -1545,8 +1581,7 @@ fn verify_passkey_login(app: &App, body: &PasskeyLoginFinishBody) -> Result<Stri
         );
         refuse!("安全密钥签名计数器异常，疑似克隆凭据，已拒绝登录");
     }
-    app.db.touch_passkey(record.id, new_sign_count.max(record.sign_count), Utc::now().timestamp())?;
-    Ok(record.name)
+    Ok((record, new_sign_count))
 }
 
 pub async fn passkey_login_finish(
@@ -1560,8 +1595,8 @@ pub async fn passkey_login_finish(
         return answer(StatusCode::TOO_MANY_REQUESTS, "尝试次数过多，稍后再试");
     }
 
-    let key_name = match verify_passkey_login(&app, &body) {
-        Ok(name) => name,
+    let (key, sign_count) = match verify_passkey_login(&app, &body) {
+        Ok(key) => key,
         Err(e) => {
             app.throttle.record_failure(ip);
             let msg = e.downcast_ref::<Shown>().map_or("Passkey 验证失败", |s| s.0.as_str());
@@ -1569,92 +1604,262 @@ pub async fn passkey_login_finish(
         }
     };
 
-    app.throttle.clear(ip);
-    match issue_session(&app, &headers) {
-        Ok(cookie) => {
-            crate::notify::signed_in(&app, &format!("Passkey ({key_name})"), ip);
-            with_cookies(Json(serde_json::json!({ "ok": true })), [cookie])
+    let (token, expires) = new_session();
+    match app.db.create_passkey_session(&sha256(&token), expires, key.id, &key.public_key, sign_count) {
+        Ok(true) => {
+            app.throttle.clear(ip);
+            crate::notify::signed_in(&app, &format!("Passkey ({})", key.name), ip);
+            with_cookies(Json(serde_json::json!({ "ok": true })), [session_cookie(&app, &headers, &token)])
         }
+        Ok(false) => answer(StatusCode::UNAUTHORIZED, "Passkey 已变化，请重新登录"),
         Err(e) => fail(e),
     }
 }
 
 // ---- Generic OIDC / OAuth2 Single Sign-On ----
 
+const OIDC_LIMIT: usize = 64 * 1024;
+
 pub fn oidc_enabled(app: &App) -> bool {
-    ["oidc_auth_url", "oidc_token_url", "oidc_userinfo_url", "oidc_client_id", "oidc_client_secret"]
+    ["oidc_issuer", "oidc_client_id", "oidc_client_secret"]
         .into_iter()
         .all(|k| app.db.get(k).is_some_and(|v| !v.trim().is_empty()))
+        && app.db.get("oidc_admin_subjects").is_some_and(|list| {
+            list.split(',').map(str::trim).any(|subject| !subject.is_empty())
+        })
 }
 
 pub fn oidc_name(app: &App) -> String {
-    app.db
-        .get("oidc_name")
-        .filter(|s| !s.trim().is_empty())
+    app.db.get("oidc_name").filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "SSO 单点登录".to_owned())
+}
+
+pub(crate) fn oidc_issuer_url(raw: &str) -> Option<reqwest::Url> {
+    let url = crate::egress::public_https_url(raw)?;
+    (url.query().is_none() && url.fragment().is_none()).then_some(url)
 }
 
 fn oidc_redirect_uri(app: &App, headers: &HeaderMap) -> Result<String> {
     if let Some(site) = configured_site(app) {
+        let url = reqwest::Url::parse(&site)?;
+        if url.scheme() != "https" && !url.host_str().is_some_and(is_loopback_host) {
+            refuse!("生产环境下的 OIDC 回调要求 HTTPS");
+        }
         return Ok(format!("{site}/api/auth/oidc/callback"));
     }
-    let raw_host = headers
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|h| !h.is_empty())
-        .unwrap_or("localhost");
-    let Some(host_only) = host_without_port(raw_host) else {
+    let raw_host = headers.get(header::HOST).and_then(|v| v.to_str().ok())
+        .map(str::trim).filter(|h| !h.is_empty()).unwrap_or("localhost");
+    let Some(host) = host_without_port(raw_host) else {
         refuse!("请求 Host 头格式无效");
     };
-    if !is_loopback_host(host_only) {
-        refuse!("生产环境启用 OIDC 单点登录前，请先在系统设置中配置站点地址（site_url）或通过 --site 指定域名");
+    if !is_loopback_host(host) {
+        refuse!("生产环境启用 OIDC 前，请先配置 HTTPS 站点地址");
     }
     let scheme = if app.secure_cookies(headers) { "https" } else { "http" };
     Ok(format!("{scheme}://{raw_host}/api/auth/oidc/callback"))
 }
 
+#[derive(Deserialize)]
+struct OidcProvider {
+    issuer: String,
+    authorization_endpoint: String,
+    token_endpoint: String,
+    jwks_uri: String,
+    token_endpoint_auth_methods_supported: Option<Vec<String>>,
+}
+
+struct OidcAttempt {
+    started: Instant,
+    epoch: String,
+    nonce: String,
+    verifier: String,
+    redirect_uri: String,
+    provider: OidcProvider,
+}
+
+fn oidc_attempts() -> &'static Mutex<HashMap<String, OidcAttempt>> {
+    static ATTEMPTS: std::sync::OnceLock<Mutex<HashMap<String, OidcAttempt>>> = std::sync::OnceLock::new();
+    ATTEMPTS.get_or_init(Mutex::default)
+}
+
+async fn oidc_json<T: serde::de::DeserializeOwned>(req: reqwest::RequestBuilder) -> Result<T> {
+    let mut response = req.send().await?.error_for_status()?;
+    let mut buf = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if chunk.len() > OIDC_LIMIT - buf.len() {
+            refuse!("OIDC 响应超过大小限制");
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(serde_json::from_slice(&buf)?)
+}
+
+fn oidc_endpoint(raw: &str) -> Result<reqwest::Url> {
+    crate::egress::public_https_url(raw)
+        .filter(|url| url.fragment().is_none())
+        .context("invalid public HTTPS OIDC endpoint")
+}
+
+async fn oidc_provider(app: &App) -> Result<OidcProvider> {
+    let issuer = app.db.auth_setting("oidc_issuer")?.unwrap_or_default();
+    let issuer = issuer.trim();
+    let configured = oidc_issuer_url(issuer).context("bad OIDC issuer")?;
+    let discovery = oidc_endpoint(&format!("{}/.well-known/openid-configuration", configured.as_str().trim_end_matches('/')))?;
+    let metadata: OidcProvider = oidc_json(crate::egress::public_client()?.get(discovery)).await?;
+    if metadata.issuer != issuer {
+        refuse!("OIDC 元数据中的发行者与配置不一致");
+    }
+    for endpoint in [&metadata.authorization_endpoint, &metadata.token_endpoint, &metadata.jwks_uri] {
+        oidc_endpoint(endpoint)?;
+    }
+    Ok(metadata)
+}
+
 pub async fn oidc_start(State(app): State<crate::Shared>, headers: HeaderMap) -> Response {
     if !oidc_enabled(&app) {
-        return answer(StatusCode::PRECONDITION_FAILED, "没有完整配置 OIDC 单点登录");
+        return answer(StatusCode::PRECONDITION_FAILED, "OIDC 需要 HTTPS 发行者、客户端凭据及非空的管理员 sub 名单");
     }
-    let Some(auth_url) = app.db.get("oidc_auth_url").filter(|v| !v.trim().is_empty()) else {
-        return answer(StatusCode::PRECONDITION_FAILED, "没有配置 OIDC 授权地址");
+    static OIDC_START_GATE: Semaphore = Semaphore::const_new(4);
+    let Ok(_permit) = OIDC_START_GATE.try_acquire() else {
+        return answer(StatusCode::TOO_MANY_REQUESTS, "正在进行的 OIDC 登录过多，请稍后再试");
     };
-    let Some(client_id) = app.db.get("oidc_client_id").filter(|v| !v.trim().is_empty()) else {
-        return answer(StatusCode::PRECONDITION_FAILED, "没有配置 OIDC Client ID");
+    let setup: Result<(String, OidcAttempt, reqwest::Url)> = async {
+        let epoch = sso_epoch(&app, "oidc")?;
+        let redirect_uri = oidc_redirect_uri(&app, &headers)?;
+        let client_id = app.db.auth_setting("oidc_client_id")?.unwrap_or_default();
+        let provider = oidc_provider(&app).await?;
+        if sso_epoch(&app, "oidc")? != epoch {
+            refuse!("OIDC 配置已变化，请重新登录");
+        }
+        let nonce = random_token();
+        let verifier = random_token();
+        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+        let state = random_token();
+        let mut url = oidc_endpoint(&provider.authorization_endpoint)?;
+        url.query_pairs_mut()
+            .append_pair("response_type", "code")
+            .append_pair("client_id", client_id.trim())
+            .append_pair("redirect_uri", &redirect_uri)
+            .append_pair("scope", "openid")
+            .append_pair("state", &state)
+            .append_pair("nonce", &nonce)
+            .append_pair("code_challenge", &challenge)
+            .append_pair("code_challenge_method", "S256");
+        Ok((state, OidcAttempt { started: Instant::now(), epoch, nonce, verifier, redirect_uri, provider }, url))
+    }.await;
+    let (state, attempt, url) = match setup {
+        Ok(setup) => setup,
+        Err(e) => return oidc_back_to_sign_in(&app, &headers, &e),
     };
-    let redirect_uri = match oidc_redirect_uri(&app, &headers) {
-        Ok(uri) => uri,
-        Err(e) => return fail(e),
-    };
-    let state = random_token();
-    let sep = if auth_url.contains('?') { '&' } else { '?' };
-    let url = format!(
-        "{auth_url}{sep}response_type=code&client_id={}&redirect_uri={}&scope=openid%20profile%20email&state={state}",
-        urlencode(client_id.trim()),
-        urlencode(&redirect_uri),
-    );
-    with_cookies(
-        Redirect::to(&url),
-        [set_cookie(OIDC_STATE_COOKIE, &state, 600, app.secure_cookies(&headers))],
-    )
+    let mut attempts = crate::db::lock(oidc_attempts());
+    attempts.retain(|_, attempt| attempt.started.elapsed() < CHALLENGE_TTL);
+    if attempts.len() >= MAX_CHALLENGES {
+        return answer(StatusCode::TOO_MANY_REQUESTS, "正在进行的 OIDC 登录过多，请稍后再试");
+    }
+    attempts.insert(state.clone(), attempt);
+    with_cookies(Redirect::to(url.as_str()), [set_cookie(OIDC_STATE_COOKIE, &state, 300, app.secure_cookies(&headers))])
 }
 
 fn oidc_back_to_sign_in(app: &App, headers: &HeaderMap, e: &anyhow::Error) -> Response {
-    let reason = e.downcast_ref::<Shown>().map_or(crate::api::INTERNAL, |shown| shown.0.as_str());
+    let reason = e.downcast_ref::<Shown>()
+        .map_or("OIDC 登录失败，请检查身份提供方配置后重试", |shown| shown.0.as_str());
     let fail_cookie = failure_cookie(reason, app.secure_cookies(headers));
     let clear = set_cookie(OIDC_STATE_COOKIE, "", 0, app.secure_cookies(headers));
     with_cookies(Redirect::to("/admin/nodes"), [clear, fail_cookie])
 }
 
-fn oidc_http_failed(e: reqwest::Error) -> anyhow::Error {
-    let shown = if e.is_decode() {
-        "OIDC 提供商返回的响应无法解析，稍后重试"
-    } else {
-        "hub 连不上 OIDC 提供商，请检查网络与端点配置"
+#[derive(Deserialize)]
+struct OidcJwks {
+    keys: Vec<OidcRsaKey>,
+}
+
+#[derive(Deserialize)]
+struct OidcRsaKey {
+    kty: String,
+    kid: Option<String>,
+    alg: Option<String>,
+    #[serde(rename = "use")]
+    usage: Option<String>,
+    key_ops: Option<Vec<String>>,
+    n: Option<String>,
+    e: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum OidcAudience {
+    Single(String),
+    Many(Vec<String>),
+}
+
+fn verify_oidc_token(
+    token: &str,
+    keys: OidcJwks,
+    expected_issuer: &str,
+    client_id: &str,
+    expected_nonce: &str,
+) -> Result<String> {
+    #[derive(Deserialize)]
+    struct JoseHeader {
+        alg: String,
+        kid: Option<String>,
+        crit: Option<Vec<String>>,
+    }
+    #[derive(Deserialize)]
+    struct Claims {
+        iss: String,
+        sub: String,
+        aud: OidcAudience,
+        azp: Option<String>,
+        exp: i64,
+        iat: i64,
+        nbf: Option<i64>,
+        nonce: String,
+    }
+    let (signed, sig) = token.rsplit_once('.').context("malformed ID token")?;
+    let (encoded_header, encoded_claims) = signed.split_once('.').context("malformed ID token")?;
+    let header: JoseHeader = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(encoded_header)?)?;
+    if header.alg != "RS256" || header.crit.is_some() {
+        refuse!("OIDC ID Token 要求 RS256 签名");
+    }
+    let sig = URL_SAFE_NO_PAD.decode(sig)?;
+    let valid = keys.keys.into_iter().any(|key| {
+        if key.kty != "RSA"
+            || header.kid.as_ref().is_some_and(|kid| key.kid.as_ref() != Some(kid))
+            || key.alg.as_deref().is_some_and(|alg| alg != "RS256")
+            || key.usage.as_deref().is_some_and(|usage| usage != "sig")
+            || key.key_ops.is_some_and(|ops| !ops.iter().any(|op| op == "verify"))
+        {
+            return false;
+        }
+        let n = key.n.as_deref().and_then(|n| URL_SAFE_NO_PAD.decode(n).ok());
+        let e = key.e.as_deref().and_then(|e| URL_SAFE_NO_PAD.decode(e).ok());
+        match (n, e) {
+            (Some(n), Some(e)) => ring::signature::RsaPublicKeyComponents { n, e }
+                .verify(&ring::signature::RSA_PKCS1_2048_8192_SHA256, signed.as_bytes(), &sig)
+                .is_ok(),
+            _ => false,
+        }
+    });
+    if !valid {
+        refuse!("OIDC ID Token 签名校验失败");
+    }
+    let claims: Claims = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(encoded_claims)?)?;
+    let audience = match &claims.aud {
+        OidcAudience::Single(aud) => std::slice::from_ref(aud),
+        OidcAudience::Many(aud) => aud.as_slice(),
     };
-    anyhow::Error::from(e).context(Shown(shown.into()))
+    let now = Utc::now().timestamp();
+    if claims.iss != expected_issuer || claims.sub.is_empty() || claims.sub.len() > 255
+        || !audience.iter().any(|aud| aud == client_id)
+        || (audience.len() > 1 || claims.azp.is_some()) && claims.azp.as_deref() != Some(client_id)
+        || claims.exp <= now || claims.iat > now + 60
+        || claims.nbf.is_some_and(|nbf| nbf > now + 60)
+        || !constant_eq(claims.nonce.as_bytes(), expected_nonce.as_bytes())
+    {
+        refuse!("OIDC ID Token 的发行者、受众、有效期或随机数校验失败");
+    }
+    Ok(claims.sub)
 }
 
 pub async fn oidc_callback(
@@ -1663,135 +1868,74 @@ pub async fn oidc_callback(
     headers: HeaderMap,
     Query(query): Query<Callback>,
 ) -> Response {
-    if let Some(error) = &query.error {
-        let reason = query.error_description.as_deref().unwrap_or(error);
-        let shown = if error == "access_denied" {
-            "在身份提供商处取消了授权"
-        } else {
-            "OIDC 提供商拒绝了这次登录，原因见 hub 日志"
+    let outcome: Result<(String, String)> = async {
+        let state = query.state.as_deref().unwrap_or_default();
+        if state.is_empty() || cookie_value(&headers, OIDC_STATE_COOKIE).as_deref() != Some(state) {
+            refuse!("登录已过期，请从登录页重新开始");
+        }
+        let attempt = crate::db::lock(oidc_attempts()).remove(state)
+            .filter(|attempt| attempt.started.elapsed() < CHALLENGE_TTL)
+            .context(Shown("登录已过期，请从登录页重新开始".into()))?;
+        if query.error.is_some() {
+            refuse!("身份提供方拒绝了登录");
+        }
+        if !oidc_enabled(&app)
+            || sso_epoch(&app, "oidc")? != attempt.epoch
+            || oidc_redirect_uri(&app, &headers)? != attempt.redirect_uri
+        {
+            refuse!("OIDC 配置已变化，请重新登录");
+        }
+        let Some(code) = query.code.as_deref().filter(|c| !c.is_empty()) else {
+            refuse!("身份提供方未返回授权码");
         };
-        let e = anyhow!("OIDC returned {error:?}: {reason:?}").context(Shown(shown.into()));
-        warn!("OIDC callback refused: {e:#}");
-        return oidc_back_to_sign_in(&app, &headers, &e);
-    }
-
-    let state = query.state.as_deref().unwrap_or_default();
-    if state.is_empty() || cookie_value(&headers, OIDC_STATE_COOKIE).as_deref() != Some(state) {
-        let e = anyhow!("OIDC state mismatch").context(Shown("登录已过期，请从登录页重新开始".into()));
-        return oidc_back_to_sign_in(&app, &headers, &e);
-    }
-
-    let Some(code) = query.code.as_deref().filter(|c| !c.is_empty()) else {
-        let e = anyhow!("OIDC callback missing code").context(Shown("OIDC 没有返回授权码，请重新登录".into()));
-        return oidc_back_to_sign_in(&app, &headers, &e);
-    };
-
-    let outcome: Result<String> = async {
-        if !oidc_enabled(&app) {
-            refuse!("没有完整配置 OIDC 单点登录");
+        let client_id = app.db.auth_setting("oidc_client_id")?.unwrap_or_default();
+        let client_secret = app.db.auth_setting("oidc_client_secret")?.unwrap_or_default();
+        if sso_epoch(&app, "oidc")? != attempt.epoch {
+            refuse!("OIDC 配置已变化，请重新登录");
         }
-        let token_url = app.db.get("oidc_token_url").unwrap_or_default();
-        let userinfo_url = app.db.get("oidc_userinfo_url").unwrap_or_default();
-        let client_id = app.db.get("oidc_client_id").unwrap_or_default();
-        let client_secret = app.db.get("oidc_client_secret").unwrap_or_default();
-        let redirect_uri = oidc_redirect_uri(&app, &headers)?;
-
         #[derive(Deserialize)]
-        struct OidcToken {
-            access_token: Option<String>,
-            error_description: Option<String>,
-        }
-        let form_body = format!(
-            "grant_type=authorization_code&code={}&redirect_uri={}&client_id={}&client_secret={}",
-            urlencode(code),
-            urlencode(&redirect_uri),
-            urlencode(client_id.trim()),
-            urlencode(&client_secret),
+        struct TokenResponse { id_token: String }
+        let client = crate::egress::public_client()?;
+        let mut form = format!(
+            "grant_type=authorization_code&code={}&redirect_uri={}&code_verifier={}",
+            urlencode(code), urlencode(&attempt.redirect_uri), urlencode(&attempt.verifier),
         );
-        let token_res: OidcToken = app
-            .http
-            .post(token_url.trim())
-            .header(header::ACCEPT, "application/json")
-            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .body(form_body)
-            .send()
-            .await
-            .map_err(oidc_http_failed)?
-            .json()
-            .await
-            .map_err(oidc_http_failed)?;
-        let Some(access) = token_res.access_token.filter(|t| !t.is_empty()) else {
-            let detail = token_res.error_description.unwrap_or_else(|| "missing access_token".into());
-            return Err(anyhow!(detail).context(Shown("OIDC 未返回访问令牌，请检查密钥与回调地址".into())));
-        };
-
-        #[derive(Deserialize)]
-        struct OidcUserInfo {
-            #[serde(default)]
-            sub: String,
-            #[serde(default)]
-            preferred_username: String,
-            #[serde(default)]
-            email: String,
-            #[serde(default)]
-            name: String,
+        let mut request = client.post(oidc_endpoint(&attempt.provider.token_endpoint)?);
+        let methods = attempt.provider.token_endpoint_auth_methods_supported.as_deref();
+        let supports = |method: &str| methods.is_some_and(|methods| methods.iter().any(|m| m == method));
+        if methods.is_none() || supports("client_secret_basic") {
+            request = request.basic_auth(urlencode(client_id.trim()), Some(urlencode(&client_secret)));
+        } else if supports("client_secret_post") {
+            form.push_str(&format!("&client_id={}&client_secret={}", urlencode(client_id.trim()), urlencode(&client_secret)));
+        } else {
+            refuse!("OIDC 提供方不支持此面板的 Client Secret 认证方式");
         }
-        let resp = app
-            .http
-            .get(userinfo_url.trim())
-            .header(header::AUTHORIZATION, format!("Bearer {access}"))
-            .header(header::ACCEPT, "application/json")
-            .send()
-            .await
-            .map_err(oidc_http_failed)?;
-        let status = resp.status();
-        let body = resp.text().await.map_err(oidc_http_failed)?;
-        let info: OidcUserInfo = serde_json::from_str(&body)
-            .with_context(|| format!("oidc userinfo ({status}): {}", body.chars().take(200).collect::<String>()))
-            .context(Shown(format!("OIDC 未返回有效用户信息（HTTP {}）", status.as_u16())))?;
-
-        let candidates: Vec<String> = [&info.sub, &info.preferred_username, &info.email]
-            .into_iter()
-            .map(|s| s.trim().to_lowercase())
-            .filter(|s| !s.is_empty())
-            .collect();
-        if candidates.is_empty() {
-            refuse!("OIDC 用户信息缺少 sub / email / preferred_username 标识");
-        }
-        let allowed = allowed_logins(&app.db.get("oidc_allowed_users").unwrap_or_default());
-        if !allowed.is_empty() && !candidates.iter().any(|c| allowed.iter().any(|a| a == c)) {
-            warn!("OIDC user {:?} is not in oidc_allowed_users", candidates);
+        let token: TokenResponse = oidc_json(
+            request.header(header::CONTENT_TYPE, "application/x-www-form-urlencoded").body(form),
+        ).await?;
+        let jwks = oidc_json(client.get(oidc_endpoint(&attempt.provider.jwks_uri)?)).await?;
+        let subject = verify_oidc_token(&token.id_token, jwks, &attempt.provider.issuer, client_id.trim(), &attempt.nonce)?;
+        let allowed = app.db.auth_setting("oidc_admin_subjects")?.unwrap_or_default();
+        if !allowed.split(',').map(str::trim).any(|sub| sub == subject) {
             refuse!("当前 SSO 账号不在允许登录的名单里");
         }
+        let session = issue_sso_session(&app, &headers, "oidc", &subject, &attempt.epoch)?;
+        Ok((session, subject))
+    }.await;
 
-        let label = [&info.preferred_username, &info.email, &info.name, &info.sub]
-            .into_iter()
-            .map(|s| s.trim())
-            .find(|s| !s.is_empty())
-            .unwrap_or("user");
-        Ok(crate::db::reported_text(label, 64))
-    }
-    .await;
-
-    let user_label = match outcome {
-        Ok(u) => u,
-        Err(e) => {
-            warn!("OIDC sign-in rejected: {e:#}");
-            return oidc_back_to_sign_in(&app, &headers, &e);
+    match outcome {
+        Ok((session, subject)) => {
+            let subject = crate::db::reported_text(&subject, 64);
+            crate::notify::signed_in(&app, &format!("{} ({subject})", oidc_name(&app)), client_ip(&app, &headers, peer.ip()));
+            let clear = set_cookie(OIDC_STATE_COOKIE, "", 0, app.secure_cookies(&headers));
+            with_cookies(Redirect::to("/admin/nodes"), [clear, session])
         }
-    };
-
-    let session = match issue_session(&app, &headers) {
-        Ok(cookie) => cookie,
-        Err(e) => return oidc_back_to_sign_in(&app, &headers, &e),
-    };
-    let provider = oidc_name(&app);
-    crate::notify::signed_in(&app, &format!("{provider} ({user_label})"), client_ip(&app, &headers, peer.ip()));
-    let clear = set_cookie(OIDC_STATE_COOKIE, "", 0, app.secure_cookies(&headers));
-    with_cookies(Redirect::to("/admin/nodes"), [clear, session])
+        Err(e) => {
+            warn!("OIDC sign-in refused: {e:#}");
+            oidc_back_to_sign_in(&app, &headers, &e)
+        }
+    }
 }
-
-// ---- v5.0 Multi-User RBAC Sub-Account Management (`Admin` only) ----
 
 fn default_viewer_role() -> String {
     "viewer".into()
@@ -2007,13 +2151,13 @@ mod tests {
         assert_eq!(held(), 0);
     }
 
-    /// The binding rules are `Db::bind_github`'s and tested there. What `admit`
-    /// adds is the case GitHub ignores, and refusals whose reason, which any
-    /// GitHub account can be shown, names neither the list nor the bound account.
     #[test]
-    fn github_admits_only_a_listed_name_and_only_the_account_it_first_bound() {
+    fn github_admits_explicit_stable_ids_and_previously_bound_names() {
         let app = shared();
-        app.db.set_github_allowed("Alice,bob").unwrap();
+        app.db.set_github_allowed("Alice,bob,id:2121").unwrap();
+        app.db.set(GITHUB_IDS, "alice:1001").unwrap();
+        assert!(admit(&app, "renamed", "2121").is_ok());
+        assert!(admit(&app, "bob", "3434").is_err(), "unbound names cannot issue admin sessions");
         let refused = |login: &str, account| {
             let e = admit(&app, login, account).expect_err(login);
             e.downcast_ref::<Shown>().expect("a reason for the sign-in page").0.to_lowercase()
@@ -2680,5 +2824,45 @@ mod tests {
         assert_eq!(meta.username, "ops_alice");
         assert_eq!(meta.allowed_groups, "APAC,Homelab");
         assert!(!authed(&app, &h), "operator session must not pass admin authed()");
+    }
+    #[test]
+    fn passkeys_require_the_configured_browser_origin_and_user_verification() {
+        let app = shared();
+        app.db.set("site_url", "https://probe.example.com:8443").unwrap();
+        let origin = || resolve_passkey_origin(&app, &HeaderMap::new()).unwrap();
+        assert_eq!(origin().rp_id, "probe.example.com");
+        assert_eq!(origin().origin, "https://probe.example.com:8443");
+
+        let allowed = origin().origin;
+        for (site, cross_origin, accepted) in [
+            (allowed.as_str(), false, true),
+            ("https://probe.example.com", false, false),
+            (allowed.as_str(), true, false),
+        ] {
+            let challenge = app.challenges.issue(ChallengeKind::Login, origin());
+            let data = serde_json::to_vec(&serde_json::json!({
+                "type": "webauthn.get", "challenge": challenge, "origin": site, "crossOrigin": cross_origin,
+            })).unwrap();
+            assert_eq!(verify_client_data(&data, &app.challenges, ChallengeKind::Login).is_ok(), accepted);
+        }
+
+        let mut data = Sha256::digest(origin().rp_id.as_bytes()).to_vec();
+        data.extend_from_slice(&[0x01, 0, 0, 0, 0]);
+        assert!(verify_auth_data_header(&data, &origin().rp_id).is_err());
+        data[32] = 0x05;
+        assert!(verify_auth_data_header(&data, &origin().rp_id).is_ok());
+    }
+
+    #[test]
+    fn login_challenges_do_not_consume_registration_capacity() {
+        let pool = Challenges::default();
+        let site = || PasskeyOrigin { rp_id: "localhost".into(), origin: "http://localhost".into() };
+        let registration = pool.issue(ChallengeKind::Register, site());
+        for _ in 0..=MAX_CHALLENGES {
+            pool.issue(ChallengeKind::Login, site());
+        }
+        assert_eq!(crate::db::lock(&pool.login).len(), MAX_CHALLENGES);
+        assert!(pool.take(&registration, ChallengeKind::Register).is_some());
+        assert!(pool.take(&registration, ChallengeKind::Register).is_none());
     }
 }

@@ -5,6 +5,10 @@ on:
     tags: ["v*"]
   workflow_dispatch:
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 permissions:
   contents: read
 
@@ -15,11 +19,13 @@ jobs:
       matrix:
         target: [x86_64-unknown-linux-musl, aarch64-unknown-linux-musl]
     steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          node-version: 22
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22.23.2
 
       - run: npm ci && npm run build
         working-directory: web-theme
@@ -27,15 +33,16 @@ jobs:
       - run: npm ci && npm run build
         working-directory: web-admin
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
+          toolchain: 1.100.1
           targets: ${{ matrix.target }}
 
       - run: cargo install --locked cross --version 0.2.5
       - run: cross build --release --locked -p monitor-hub --target ${{ matrix.target }}
       - run: cp "target/${{ matrix.target }}/release/monitor-hub" "monitor-hub-${{ matrix.target }}"
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: hub-${{ matrix.target }}
           path: monitor-hub-${{ matrix.target }}
@@ -49,31 +56,40 @@ jobs:
           - aarch64-unknown-linux-musl
           - armv7-unknown-linux-musleabihf
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.100.1
           targets: ${{ matrix.target }}
       - run: cargo install --locked cross --version 0.2.5
       - run: cross build --release --locked -p monitor-agent --target ${{ matrix.target }}
       - run: cp "target/${{ matrix.target }}/release/monitor-agent" "monitor-agent-${{ matrix.target }}"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: agent-${{ matrix.target }}
           path: monitor-agent-${{ matrix.target }}
 
   build-agent-windows:
     runs-on: windows-latest
+    strategy:
+      matrix:
+        target: [x86_64-pc-windows-msvc, aarch64-pc-windows-msvc]
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          targets: x86_64-pc-windows-msvc
-      - run: cargo build --release -p monitor-agent --target x86_64-pc-windows-msvc
-      - run: Copy-Item "target/x86_64-pc-windows-msvc/release/monitor-agent.exe" "monitor-agent-x86_64-pc-windows-msvc.exe"
-      - uses: actions/upload-artifact@v7
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
-          name: agent-x86_64-pc-windows-msvc
-          path: monitor-agent-x86_64-pc-windows-msvc.exe
+          toolchain: 1.100.1
+          targets: ${{ matrix.target }}
+      - run: cargo build --locked --release -p monitor-agent --target ${{ matrix.target }}
+      - run: Copy-Item "target/${{ matrix.target }}/release/monitor-agent.exe" "monitor-agent-${{ matrix.target }}.exe"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: agent-${{ matrix.target }}
+          path: monitor-agent-${{ matrix.target }}.exe
 
   build-agent-macos:
     runs-on: macos-latest
@@ -81,41 +97,84 @@ jobs:
       matrix:
         target: [aarch64-apple-darwin, x86_64-apple-darwin]
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.100.1
           targets: ${{ matrix.target }}
-      - run: cargo build --release -p monitor-agent --target ${{ matrix.target }}
+      - run: cargo build --locked --release -p monitor-agent --target ${{ matrix.target }}
       - run: cp "target/${{ matrix.target }}/release/monitor-agent" "monitor-agent-${{ matrix.target }}"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: agent-${{ matrix.target }}
           path: monitor-agent-${{ matrix.target }}
 
   release:
+    if: startsWith(github.ref, 'refs/tags/')
+    environment: release-signing
     needs: [build-hub, build-agent-linux, build-agent-windows, build-agent-macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
       packages: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: bin
           merge-multiple: true
 
-      - if: startsWith(github.ref, 'refs/tags/')
-        run: |
-          cp install.sh install.ps1 install-hub.sh bin/
-          (cd bin && sha256sum monitor-hub-* monitor-agent-* install.sh install.ps1 install-hub.sh > sha256sums.txt)
-          gh release create "$GITHUB_REF_NAME" \
-            bin/monitor-hub-* bin/monitor-agent-* bin/install.sh bin/install.ps1 bin/install-hub.sh bin/sha256sums.txt \
-            --generate-notes --repo "$GITHUB_REPOSITORY"
+      - name: Sign release artifacts
         env:
-          GH_TOKEN: ${{ github.token }}
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_ED25519_PRIVATE_KEY_PEM }}
+        run: |
+          set -euo pipefail
+          umask 077
+          key="$(mktemp)"
+          pub="$(mktemp)"
+          trap 'rm -f "$key" "$pub"' EXIT
+          [[ -n "$RELEASE_SIGNING_KEY" ]] || { echo 'Release signing key is missing' >&2; exit 1; }
+          printf '%s\n' "$RELEASE_SIGNING_KEY" > "$key"
+          unset RELEASE_SIGNING_KEY
+          openssl pkey -in "$key" -pubout -out "$pub"
+          expected='MCowBQYDK2VwAyEAXAlwfRSPPOCakPe7Bf0ty/Usd4RwVf4veSz+FFfrG6U='
+          actual="$(openssl pkey -pubin -in "$pub" -outform DER | openssl base64 -A)"
+          [[ "$actual" == "$expected" ]] || { echo 'Release signer does not match the embedded public key' >&2; exit 1; }
+          for pin_file in README.md install.sh install.ps1 install-hub.sh web-admin/src/lib/commands.ts; do
+            grep -Fq -- "$expected" "$pin_file" || { echo "Release public key mismatch in $pin_file" >&2; exit 1; }
+          done
+          rust_pin="$(sed -n '/^const AGENT_SIGNING_KEY:/,/^];/p' hub/src/main.rs | sed -n 's/0x\([0-9a-f][0-9a-f]\)/\1/gp' | tr -d ' ,\n')"
+          read_pin="$(openssl pkey -pubin -in "$pub" -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n')"
+          [[ "$rust_pin" == "$read_pin" ]] || { echo 'Hub binary relay key mismatch' >&2; exit 1; }
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Tag must be a stable release version' >&2; exit 1; }
+          for manifest in hub/Cargo.toml agent/Cargo.toml; do
+            grep -Fx "version = \"${GITHUB_REF_NAME#v}\"" "$manifest" >/dev/null ||
+              { echo "The tag does not match $manifest" >&2; exit 1; }
+          done
+          cp install.sh install.ps1 install-hub.sh bin/
+          cd bin
+          printf '%s\n' "$GITHUB_REF_NAME" > release-version.txt
+          sha256sum monitor-hub-* monitor-agent-* install.sh install.ps1 install-hub.sh release-version.txt > sha256sums.txt
+          sha256sum -c sha256sums.txt
+          for file in monitor-hub-* monitor-agent-* install.sh install.ps1 install-hub.sh sha256sums.txt; do
+            openssl pkeyutl -sign -rawin -inkey "$key" -in "$file" -out "$file.sig"
+            openssl pkeyutl -verify -rawin -pubin -inkey "$pub" -in "$file" -sigfile "$file.sig" >/dev/null
+          done
+          for file in monitor-agent-*; do
+            [[ "$file" != *.sig ]] || continue
+            { printf '%s\n' "$GITHUB_REF_NAME"; sha256sum "$file"; } > "$file.release"
+            openssl pkeyutl -sign -rawin -inkey "$key" -in "$file.release" -out "$file.release.sig"
+            openssl pkeyutl -verify -rawin -pubin -inkey "$pub" \
+              -in "$file.release" -sigfile "$file.release.sig" >/dev/null
+          done
+      - name: Test signed Hub and Agent systemd lifecycle
+        run: sudo sh scripts/installer-smoke.sh bin
 
-      - if: startsWith(github.ref, 'refs/tags/')
+      - name: Push and test versioned container image
         run: |
           cp bin/monitor-hub-x86_64-unknown-linux-musl monitor-hub-amd64
           cp bin/monitor-hub-aarch64-unknown-linux-musl monitor-hub-arm64
@@ -124,6 +183,23 @@ jobs:
           IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
           docker buildx create --use --driver docker-container
           docker buildx build --platform linux/amd64,linux/arm64 --push \
-            -t "$IMAGE:$VERSION" -t "$IMAGE:latest" .
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=$VERSION" \
+            -t "$IMAGE:$VERSION" .
+          docker run --rm --entrypoint /monitor-hub "$IMAGE:$VERSION" --version | grep -Fx "$VERSION"
+          export LEE_PROBE_IMAGE="$IMAGE:$VERSION"
+          trap 'docker compose down --volumes' EXIT
+          docker compose up -d --wait --wait-timeout 75
+          curl -fsS -o /dev/null http://127.0.0.1:28080/healthz
         env:
           GH_TOKEN: ${{ github.token }}
+      - name: Publish signed release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" bin/* --verify-tag --generate-notes --repo "$GITHUB_REPOSITORY"
+      - name: Promote verified container image
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker buildx imagetools create -t "$IMAGE:latest" "$IMAGE:$VERSION"

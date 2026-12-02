@@ -988,7 +988,18 @@ function WebPushFold() {
     navigator.serviceWorker
       .getRegistration()
       .then((reg) => reg?.pushManager.getSubscription())
-      .then((sub) => setSubscribed(!!sub))
+      .then(async (sub) => {
+        const auth = sub?.toJSON().keys?.auth
+        if (!sub || !auth) {
+          setSubscribed(false)
+          return
+        }
+        const result = await api<{ active: boolean }>("/webpush/subscription", {
+          method: "POST",
+          body: JSON.stringify({ scope: "admin", endpoint: sub.endpoint, auth }),
+        })
+        setSubscribed(result.active)
+      })
       .catch(() => {})
   }, [supported])
 
@@ -1015,10 +1026,10 @@ function WebPushFold() {
         toast.error("Hub 未返回有效的 VAPID 公钥")
         return
       }
-      const sub = await reg.pushManager.subscribe({
+      const sub = (await reg.pushManager.getSubscription()) ?? (await reg.pushManager.subscribe({
         userVisibleOnly: true,
         applicationServerKey: fromBase64Url(public_key),
-      })
+      }))
       const raw = sub.toJSON()
       const p256dh = raw.keys?.p256dh ?? ""
       const auth = raw.keys?.auth ?? ""
@@ -1035,6 +1046,26 @@ function WebPushFold() {
       toast.success("已开启此设备的浏览器原生 Web Push 锁屏推送")
     } catch (err) {
       toast.error((err as Error).message || "订阅 Web Push 失败")
+    } finally {
+      setSubscribing(false)
+    }
+  }
+
+  async function handleCancelPush() {
+    setSubscribing(true)
+    try {
+      const reg = await navigator.serviceWorker.getRegistration()
+      const sub = await reg?.pushManager.getSubscription()
+      const auth = sub?.toJSON().keys?.auth
+      if (sub && auth) {
+        await api("/webpush/subscription", {
+          method: "POST",
+          body: JSON.stringify({ scope: "admin", endpoint: sub.endpoint, auth, cancel: true }),
+        })
+      }
+      setSubscribed(false)
+    } catch (err) {
+      toast.error((err as Error).message)
     } finally {
       setSubscribing(false)
     }
@@ -1080,6 +1111,11 @@ function WebPushFold() {
               <BellRing className="size-3.5" />
               {subscribing ? "正在请求浏览器授权…" : subscribed ? "重新同步本机订阅" : "一键开启此设备锁屏推送"}
             </Button>
+            {subscribed && (
+              <Button size="sm" variant="ghost" disabled={subscribing} onClick={handleCancelPush}>
+                取消管理告警订阅
+              </Button>
+            )}
             <Button size="sm" variant="secondary" disabled={testing} onClick={handleTestPush}>
               <Send className="size-3.5" />
               {testing ? "推送中…" : "发送测试锁屏通知"}

@@ -437,7 +437,7 @@ const ROLE_OPTIONS: { key: UserRole; label: string; desc: string; badgeClass: st
   {
     key: "operator",
     label: "Operator",
-    desc: "运维协同：可查看授权分组节点与拨测、设置维护静默窗口并执行签名轻运维",
+    desc: "运维协同：可查看授权分组节点与拨测，设置维护静默窗口",
     badgeClass: "border-sky-500/35 bg-sky-500/10 text-sky-700 dark:text-sky-300",
   },
   {
@@ -653,7 +653,7 @@ function RbacUsersFold() {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
           <Users className="size-3.5 shrink-0" />
-          <span>Operator 可执行计划维护静默与签名轻运维；Viewer 仅拥有授权分组节点的只读巡检视野。</span>
+          <span>Operator 可执行计划维护静默，Admin 可执行签名轻运维，Viewer 可查看授权分组节点。</span>
         </p>
         <Button size="sm" onClick={() => setEditing({ role: "viewer", allowed_groups: "" })}>
           <Plus className="size-4" /> 添加子账号
@@ -764,9 +764,11 @@ export function Security({
   const githubCallback = `${site}/api/auth/github/callback`
   const oidcCallback = `${site}/api/auth/oidc/callback`
   const oidcConfigured =
-    String(s.oidc_auth_url ?? "").trim() !== ""
-    && String(s.oidc_token_url ?? "").trim() !== ""
+    String(s.oidc_issuer ?? "").trim() !== ""
     && String(s.oidc_client_id ?? "").trim() !== ""
+    && (String(s.oidc_client_secret ?? "") !== "" || !!s.oidc_client_secret_set)
+    && String(s.oidc_admin_subjects ?? "").split(",").some((sub) => sub.trim() !== "")
+
 
   return (
     <div className="space-y-4">
@@ -783,11 +785,11 @@ export function Security({
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
             <div className="flex items-center gap-2">
-              <h3 className="text-sm font-medium">通用 OIDC / OAuth2 单点登录</h3>
+              <h3 className="text-sm font-medium">OIDC 单点登录</h3>
               <Badge variant={oidcConfigured ? "secondary" : "outline"}>{oidcConfigured ? "已配置" : "未配置"}</Badge>
             </div>
             <p className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-              <span>支持 Pocket ID、Authentik、Authelia、Keycloak 等标准提供商。回调地址：</span>
+              <span>配置支持 RS256 ID Token 的 OIDC 提供方。回调地址：</span>
               <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-foreground wrap-anywhere">{oidcCallback}</code>
               <button
                 type="button"
@@ -815,25 +817,14 @@ export function Security({
               placeholder="lee-probe-admin"
             />
           </Field>
-          <Field label="授权端点 (Authorization URL)">
+          <Field
+            label="OIDC 发行者 (Issuer)"
+            hint="填入发现文档里的 issuer，Hub 会发现 HTTPS 端点并校验 RS256 ID Token"
+          >
             <Input
-              value={String(s.oidc_auth_url ?? "")}
-              onChange={(e) => set("oidc_auth_url", e.target.value)}
-              placeholder="https://idp.example.com/authorize"
-            />
-          </Field>
-          <Field label="令牌端点 (Token URL)">
-            <Input
-              value={String(s.oidc_token_url ?? "")}
-              onChange={(e) => set("oidc_token_url", e.target.value)}
-              placeholder="https://idp.example.com/api/oidc/token"
-            />
-          </Field>
-          <Field label="用户信息端点 (UserInfo URL)">
-            <Input
-              value={String(s.oidc_userinfo_url ?? "")}
-              onChange={(e) => set("oidc_userinfo_url", e.target.value)}
-              placeholder="https://idp.example.com/api/oidc/userinfo"
+              value={String(s.oidc_issuer ?? "")}
+              onChange={(e) => set("oidc_issuer", e.target.value)}
+              placeholder="https://idp.example.com/realms/example"
             />
           </Field>
           <Field label="Client Secret" hint={s.oidc_client_secret_set ? "已设置，留空不变" : "未设置"}>
@@ -848,13 +839,13 @@ export function Security({
         </div>
 
         <Field
-          label="允许登录的用户列表（可选）"
-          hint="逗号分隔 sub、preferred_username 或 email；留空表示该私有 IdP 下通过认证的用户均可登录"
+          label="允许登录的管理员 sub（必填）"
+          hint="填写该发行者签发的稳定 sub，区分大小写，以逗号分隔。留空会关闭登录。名单中的身份拥有管理员权限。"
         >
           <Input
-            value={String(s.oidc_allowed_users ?? "")}
-            onChange={(e) => set("oidc_allowed_users", e.target.value)}
-            placeholder="admin, ops@example.com（留空允许该 IdP 全部认证用户）"
+            value={String(s.oidc_admin_subjects ?? "")}
+            onChange={(e) => set("oidc_admin_subjects", e.target.value)}
+            placeholder="8f1c1f54-3d6d-48ac-ba1e-e6d2282285b5"
           />
         </Field>
 
@@ -864,11 +855,9 @@ export function Security({
             onClick={() => {
               const patch: Record<string, string> = {
                 oidc_name: String(s.oidc_name ?? "").trim(),
-                oidc_auth_url: String(s.oidc_auth_url ?? "").trim(),
-                oidc_token_url: String(s.oidc_token_url ?? "").trim(),
-                oidc_userinfo_url: String(s.oidc_userinfo_url ?? "").trim(),
+                oidc_issuer: String(s.oidc_issuer ?? "").trim(),
                 oidc_client_id: String(s.oidc_client_id ?? "").trim(),
-                oidc_allowed_users: String(s.oidc_allowed_users ?? "").trim(),
+                oidc_admin_subjects: String(s.oidc_admin_subjects ?? "").trim(),
               }
               if (typeof s.oidc_client_secret === "string" && s.oidc_client_secret !== "") {
                 patch.oidc_client_secret = s.oidc_client_secret
@@ -886,12 +875,10 @@ export function Security({
                 save(
                   {
                     oidc_name: "",
-                    oidc_auth_url: "",
-                    oidc_token_url: "",
-                    oidc_userinfo_url: "",
+                    oidc_issuer: "",
                     oidc_client_id: "",
                     oidc_client_secret: "",
-                    oidc_allowed_users: "",
+                    oidc_admin_subjects: "",
                   },
                   "已清除 OIDC 配置",
                 ).then((ok) => ok && reloadMe())
@@ -936,14 +923,14 @@ export function Security({
         {String(s.github_client_id ?? "") !== "" && String(s.github_allowed_users ?? "").trim() === "" && (
           <p className="flex items-center gap-2 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
             <ShieldAlert className="size-4 shrink-0" />
-            白名单为空，GitHub 登录拒绝所有人。填入用户名并保存后生效。
+            白名单为空，GitHub 登录已关闭。填入已核验的数字账号 ID 并保存。
           </p>
         )}
-        <Field label="允许登录的 GitHub 用户名" hint="逗号分隔。留空 = 拒绝所有人，不是放行所有人">
+        <Field label="允许登录的 GitHub 账号 ID" hint="填入 id:数字账号 ID，多个用逗号分隔。已绑定的旧用户名仍可使用。留空关闭登录。">
           <Input
             value={String(s.github_allowed_users ?? "")}
             onChange={(e) => set("github_allowed_users", e.target.value)}
-            placeholder="GitHub 用户名"
+            placeholder="id:12345678"
           />
         </Field>
         <div>

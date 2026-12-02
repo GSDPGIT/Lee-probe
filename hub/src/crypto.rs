@@ -27,8 +27,8 @@ pub struct Keyring {
 
 impl Keyring {
     pub fn from_bytes(raw: [u8; 32]) -> Result<Self> {
-        let unbound =
-            UnboundKey::new(&CHACHA20_POLY1305, &raw).map_err(|_| anyhow!("invalid ChaCha20-Poly1305 key"))?;
+        let unbound = UnboundKey::new(&CHACHA20_POLY1305, &raw)
+            .map_err(|_| anyhow!("invalid ChaCha20-Poly1305 key"))?;
         Ok(Self { key: LessSafeKey::new(unbound), raw })
     }
 
@@ -36,7 +36,7 @@ impl Keyring {
         &self.raw
     }
 
-    pub fn load_or_create(db_path: &str) -> Result<Self> {
+    pub fn load_or_create(db_path: &str, ensure_new_key_safe: impl FnOnce() -> Result<()>) -> Result<Self> {
         if let Ok(env_secret) = std::env::var("MONITOR_SECRET_KEY") {
             let trimmed = env_secret.trim();
             if !trimmed.is_empty() {
@@ -48,7 +48,7 @@ impl Keyring {
             return Self::from_bytes(rand::random::<[u8; 32]>());
         }
         let key_path = format!("{db_path}.key");
-        let raw = load_or_write_key_file(&key_path)?;
+        let raw = load_or_write_key_file(&key_path, ensure_new_key_safe)?;
         Self::from_bytes(raw)
     }
 
@@ -64,50 +64,36 @@ impl Keyring {
         self.key
             .seal_in_place_append_tag(nonce, Aad::empty(), &mut buf)
             .map_err(|_| anyhow!("ChaCha20-Poly1305 seal failed"))?;
-        Ok(format!(
-            "{ENC_PREFIX}{}:{}",
-            URL_SAFE_NO_PAD.encode(nonce_bytes),
-            URL_SAFE_NO_PAD.encode(&buf)
-        ))
+        Ok(format!("{ENC_PREFIX}{}:{}", URL_SAFE_NO_PAD.encode(nonce_bytes), URL_SAFE_NO_PAD.encode(&buf)))
     }
 
     /// Decrypts a `"enc:v1:..."` value, returning `""` if authentication fails
     /// (e.g. key rotated or mismatched backup) so startup never panics. Values
     /// without the prefix are returned unchanged for seamless migration.
     pub fn open(&self, stored: &str) -> String {
-        if stored.is_empty() {
-            return String::new();
-        }
+        self.open_checked(stored).unwrap_or_else(|error| {
+            warn!("{error}; check MONITOR_SECRET_KEY or the .key file");
+            String::new()
+        })
+    }
+
+    pub fn open_checked(&self, stored: &str) -> Result<String> {
         let Some(rest) = stored.strip_prefix(ENC_PREFIX) else {
-            return stored.to_owned();
+            return Ok(stored.to_owned());
         };
-        let Some((nonce_b64, ct_b64)) = rest.split_once(':') else {
-            warn!("malformed enc:v1 ciphertext (missing separator)");
-            return String::new();
-        };
-        let Ok(nonce_vec) = URL_SAFE_NO_PAD.decode(nonce_b64.as_bytes()) else {
-            warn!("malformed enc:v1 nonce encoding");
-            return String::new();
-        };
-        let Ok(nonce_arr): Result<[u8; 12], _> = nonce_vec.try_into() else {
-            warn!("invalid enc:v1 nonce length");
-            return String::new();
-        };
-        let Ok(mut buf) = URL_SAFE_NO_PAD.decode(ct_b64.as_bytes()) else {
-            warn!("malformed enc:v1 payload encoding");
-            return String::new();
-        };
-        match self.key.open_in_place(Nonce::assume_unique_for_key(nonce_arr), Aad::empty(), &mut buf) {
-            Ok(plain) => String::from_utf8(plain.to_vec()).unwrap_or_default(),
-            Err(_) => {
-                warn!("decrypting secret at rest failed; check MONITOR_SECRET_KEY or the .key file");
-                String::new()
-            }
-        }
+        let invalid = || anyhow!("invalid encrypted database credential");
+        let (nonce_b64, ct_b64) = rest.split_once(':').ok_or_else(invalid)?;
+        let nonce: [u8; 12] = URL_SAFE_NO_PAD.decode(nonce_b64)?.try_into().map_err(|_| invalid())?;
+        let mut buf = URL_SAFE_NO_PAD.decode(ct_b64)?;
+        let plain = self
+            .key
+            .open_in_place(Nonce::assume_unique_for_key(nonce), Aad::empty(), &mut buf)
+            .map_err(|_| anyhow!("decrypting secret at rest failed"))?;
+        Ok(std::str::from_utf8(plain)?.to_owned())
     }
 }
 
-fn decode_key_text(text: &str) -> [u8; 32] {
+pub(crate) fn decode_key_text(text: &str) -> [u8; 32] {
     let trimmed = text.trim();
     if let Ok(decoded) = hex::decode(trimmed) {
         if let Ok(arr) = <[u8; 32]>::try_from(decoded.as_slice()) {
@@ -127,7 +113,7 @@ fn restrict_key_file(path: &str) {
     let _ = path;
 }
 
-fn load_or_write_key_file(path: &str) -> Result<[u8; 32]> {
+fn load_or_write_key_file(path: &str, ensure_new_key_safe: impl FnOnce() -> Result<()>) -> Result<[u8; 32]> {
     match fs::read_to_string(path) {
         Ok(existing) if !existing.trim().is_empty() => {
             restrict_key_file(path);
@@ -138,6 +124,7 @@ fn load_or_write_key_file(path: &str) -> Result<[u8; 32]> {
         Err(e) => return Err(e.into()),
     }
 
+    ensure_new_key_safe()?;
     let generated = rand::random::<[u8; 32]>();
     let hex_text = hex::encode(generated);
     let mut opts = OpenOptions::new();
@@ -194,11 +181,11 @@ mod tests {
     fn key_file_is_persisted_beside_database_and_reused_across_reopens() {
         let dir = crate::TempDir::new("keyring");
         let db_path = dir.0.join("monitor.db").to_string_lossy().into_owned();
-        let k1 = Keyring::load_or_create(&db_path).unwrap();
+        let k1 = Keyring::load_or_create(&db_path, || Ok(())).unwrap();
         let ct = k1.seal("persisted-secret").unwrap();
         assert!(std::path::Path::new(&format!("{db_path}.key")).is_file());
 
-        let k2 = Keyring::load_or_create(&db_path).unwrap();
+        let k2 = Keyring::load_or_create(&db_path, || Ok(())).unwrap();
         assert_eq!(k2.open(&ct), "persisted-secret");
     }
 }

@@ -1,16 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import {
   ArrowDownUp,
-  ArrowUpCircle,
-  KeyRound,
-  Lock,
-  Play,
   RefreshCw,
   RotateCcw,
-  ShieldAlert,
-  ShieldCheck,
   Terminal,
-  Upload,
 } from "lucide-react"
 import { toast } from "sonner"
 
@@ -22,150 +15,9 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { api, type Node, type OpsBatchItemResult, type OpsExecResponse, type OpsPort, type OpsProcess } from "@/lib/api"
-import {
-  clearSessionPrivateKey,
-  importEd25519PrivateKey,
-  type LoadedAdminKey,
-  normalizePubkeyHex,
-  readSessionPrivateKey,
-  saveSessionPrivateKey,
-  signOpsAction,
-} from "@/lib/ed25519"
+import { api, type Node, type OpsExecResponse, type OpsPort, type OpsProcess } from "@/lib/api"
+import { type OpsAction, type OpsIdentity, type SignedOpsEnvelope, verifyOpsEnvelope } from "@/lib/ed25519"
 import { bytes } from "@/lib/format"
-import { useSettings } from "@/lib/settings"
-
-function useAdminSigningKey() {
-  const [key, setKey] = useState<LoadedAdminKey | null>(null)
-  const [rawInput, setRawInput] = useState("")
-  const [unlocking, setUnlocking] = useState(false)
-  const fileRef = useRef<HTMLInputElement>(null)
-
-  useEffect(() => {
-    const cached = readSessionPrivateKey()
-    if (!cached) return
-    let alive = true
-    importEd25519PrivateKey(cached)
-      .then((loaded) => alive && setKey(loaded))
-      .catch(() => clearSessionPrivateKey())
-    return () => {
-      alive = false
-    }
-  }, [])
-
-  async function unlock(text: string) {
-    setUnlocking(true)
-    try {
-      const loaded = await importEd25519PrivateKey(text)
-      saveSessionPrivateKey(loaded.pem)
-      setKey(loaded)
-      setRawInput("")
-      toast.success("Ed25519 私钥已在浏览器本地解锁（仅存当前标签页会话）")
-    } catch (e) {
-      toast.error((e as Error).message)
-    } finally {
-      setUnlocking(false)
-    }
-  }
-
-  function lock() {
-    clearSessionPrivateKey()
-    setKey(null)
-    toast("已从当前标签页内存清除私钥")
-  }
-
-  return { key, rawInput, setRawInput, unlocking, unlock, lock, fileRef }
-}
-
-function KeyStatusBanner({
-  signer,
-  sitePubkey,
-}: {
-  signer: ReturnType<typeof useAdminSigningKey>
-  sitePubkey: string
-}) {
-  const expectedHex = useMemo(() => {
-    try {
-      return sitePubkey ? normalizePubkeyHex(sitePubkey) : ""
-    } catch {
-      return ""
-    }
-  }, [sitePubkey])
-
-  const mismatch = !!(signer.key && expectedHex && signer.key.pubkeyHex !== expectedHex)
-
-  if (signer.key) {
-    const fp = `${signer.key.pubkeyHex.slice(0, 8)}…${signer.key.pubkeyHex.slice(-8)}`
-    return (
-      <div className="space-y-2 rounded-xl border bg-muted/25 p-3.5 text-xs">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <ShieldCheck className="size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-            <span className="font-medium">零信任私钥已就绪（纯浏览器本地签名，永不上传 Hub）</span>
-            <code className="tnum rounded border bg-background px-1.5 py-0.5 font-mono text-[11px]">{fp}</code>
-          </div>
-          <Button type="button" size="xs" variant="ghost" onClick={signer.lock}>
-            <Lock className="size-3" /> 清除会话私钥
-          </Button>
-        </div>
-        {mismatch && (
-          <p className="flex items-center gap-1.5 rounded-md bg-near/15 px-2.5 py-1.5 text-near">
-            <ShieldAlert className="size-3.5 shrink-0" />
-            当前解锁私钥对应的公钥与「设置」页保存的 ops_pubkey 不一致，若目标节点绑定的是站点公钥，验签将被拒绝。
-          </p>
-        )}
-      </div>
-    )
-  }
-
-  return (
-    <div className="space-y-3 rounded-xl border bg-muted/25 p-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-xs font-medium">
-          <KeyRound className="size-4 text-muted-foreground" />
-          <span>请先在浏览器本地加载管理员 Ed25519 私钥</span>
-        </div>
-        <Button type="button" size="xs" variant="outline" onClick={() => signer.fileRef.current?.click()}>
-          <Upload className="size-3" /> 选择 .pem 私钥文件
-        </Button>
-        <input
-          ref={signer.fileRef}
-          type="file"
-          accept=".pem,.key,.txt"
-          className="hidden"
-          onChange={(e) => {
-            const file = e.target.files?.[0]
-            e.target.value = ""
-            if (!file) return
-            const reader = new FileReader()
-            reader.onload = () => signer.unlock(String(reader.result ?? ""))
-            reader.readAsText(file)
-          }}
-        />
-      </div>
-      <textarea
-        rows={3}
-        className={`${TEXTAREA} bg-background`}
-        placeholder="粘贴 -----BEGIN PRIVATE KEY----- PEM 文本（或 64 位十六进制私钥种子），仅缓存在当前浏览器 sessionStorage 中，绝不发送至服务器…"
-        value={signer.rawInput}
-        onChange={(e) => signer.setRawInput(e.target.value)}
-      />
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] text-muted-foreground">
-          还没有密钥？前往「设置 → 零信任运维公钥」可一键在本地生成密钥对。
-        </span>
-        <Button
-          type="button"
-          size="sm"
-          disabled={signer.unlocking || !signer.rawInput.trim()}
-          onClick={() => signer.unlock(signer.rawInput)}
-        >
-          {signer.unlocking ? "解析中…" : "本地解锁私钥"}
-        </Button>
-      </div>
-    </div>
-  )
-}
 
 type OpsTab = "inspect" | "restart" | "upgrade"
 type ProcSort = "cpu" | "mem" | "pid" | "name"
@@ -173,9 +25,18 @@ type ProcSort = "cpu" | "mem" | "pid" | "name"
 const UNIT_NAME_RE = /^[A-Za-z0-9._@-]+$/
 
 export function OpsModal({ node, onClose }: { node: Node; onClose: () => void }) {
-  const { s } = useSettings(true)
-  const sitePubkey = String(s?.ops_pubkey ?? "")
-  const signer = useAdminSigningKey()
+  const [identity, setIdentity] = useState<OpsIdentity | null>(null)
+  const [signedInput, setSignedInput] = useState("")
+  const [identityError, setIdentityError] = useState("")
+  useEffect(() => {
+    let current = true
+    if (node.online) {
+      void api<OpsIdentity>("/nodes/" + node.id + "/ops")
+        .then((identity) => { if (current) setIdentity(identity) })
+        .catch((e: Error) => { if (current) setIdentityError(e.message) })
+    }
+    return () => { current = false }
+  }, [node.id, node.online])
 
   const [tab, setTab] = useState<OpsTab>("inspect")
   const [busy, setBusy] = useState(false)
@@ -225,19 +86,26 @@ export function OpsModal({ node, onClose }: { node: Node; onClose: () => void })
     return ports.filter((p) => `${p.proto} ${p.local} ${p.pid} ${p.name}`.toLowerCase().includes(q))
   }, [ports, portFilter])
 
-  async function execSigned(action: "inspect_top" | "restart_unit" | "upgrade_agent", target = "") {
-    if (!signer.key) return toast.error("请先解锁本地 Ed25519 私钥")
+  async function execSigned(action: OpsAction, target = "") {
+    if (!identity || !signedInput.trim()) return toast.error("请粘贴已在本机签名的运维请求")
     setBusy(true)
     setOpsError("")
     setResultMsg("")
     try {
-      const { envelope } = await signOpsAction(signer.key, action, target)
+      const envelope = JSON.parse(signedInput) as SignedOpsEnvelope
+      const payload = await verifyOpsEnvelope(envelope)
+      if (payload.v !== 2 || payload.action !== action || payload.target !== target
+          || payload.node !== identity.node || payload.deployment !== identity.deployment) {
+        throw new Error("签名请求与当前节点、部署或运维动作不匹配")
+      }
       const res = await api<OpsExecResponse>(`/nodes/${node.id}/ops`, {
         method: "POST",
         body: JSON.stringify(envelope),
       })
       if (!res.ok) {
-        setOpsError(res.error || "节点拒绝执行该运维指令")
+        setOpsError(res.status === "unknown"
+          ? "执行结果未知。保留原签名，使用相同请求再次查询。"
+          : res.error || "节点拒绝执行该运维指令")
         return
       }
       if (action === "inspect_top") {
@@ -246,10 +114,6 @@ export function OpsModal({ node, onClose }: { node: Node; onClose: () => void })
         toast.success("已获取实时 Top 15 进程与监听端口快照")
       } else if (action === "restart_unit") {
         const msg = res.data?.message || `已成功重启 ${target}`
-        setResultMsg(msg)
-        toast.success(msg)
-      } else {
-        const msg = res.data?.message || "Agent 已验证签名并在后台启动自升级流程"
         setResultMsg(msg)
         toast.success(msg)
       }
@@ -272,12 +136,33 @@ export function OpsModal({ node, onClose }: { node: Node; onClose: () => void })
             <span>零信任安全轻运维 · {nameText(node.name)}</span>
           </DialogTitle>
           <DialogDescription>
-            所有指令由浏览器使用管理员 Ed25519 私钥附加 120s 时效与防重放签名，由目标 Agent 直接验签执行受控白名单动作（无任意 Shell）。
+            在管理员电脑本地签名，再提交签名请求。Agent 会校验节点、部署和运维动作。
           </DialogDescription>
         </DialogHeader>
 
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1 [scrollbar-gutter:stable]">
-          <KeyStatusBanner signer={signer} sitePubkey={sitePubkey} />
+          {identity && tab !== "upgrade" && (
+            <div className="space-y-2 rounded-xl border p-3 text-xs">
+              <p>通过可信渠道从节点导出 <code>monitor-agent ops-identity</code> 生成的 JSON。核对节点值后，在管理员电脑签名。</p>
+              <p className="break-all">节点标识 <code>{identity.node}</code></p>
+              <p className="break-all">部署标识 <code>{identity.deployment}</code></p>
+              <code className="block break-all select-all">
+                monitor-agent ops-sign ops-key.pem trusted-node-identity.json{" "}
+                {tab === "inspect" ? "inspect_top" : "restart_unit " + unitKind + ":" +
+                  (UNIT_NAME_RE.test(unitName.trim()) ? unitName.trim() : "服务名称")}
+              </code>
+              <label className="block" htmlFor="signed-ops-envelope">本地签名产生的 JSON</label>
+              <textarea
+                id="signed-ops-envelope"
+                rows={3}
+                className={TEXTAREA}
+                placeholder="粘贴包含 payload_b64、sig_b64 和 pubkey_b64 的 JSON"
+                value={signedInput}
+                onChange={(e) => setSignedInput(e.target.value)}
+              />
+            </div>
+          )}
+          {identityError && tab !== "upgrade" && <p role="alert" className="text-xs text-destructive">{identityError}</p>}
 
           <div className="flex flex-wrap items-center justify-between gap-2">
             <Segments
@@ -291,13 +176,13 @@ export function OpsModal({ node, onClose }: { node: Node; onClose: () => void })
               options={[
                 { key: "inspect", label: "Top 15 进程 & 端口" },
                 { key: "restart", label: "重启容器 / 服务" },
-                { key: "upgrade", label: "签名升级 Agent" },
+                { key: "upgrade", label: "升级 Agent" },
               ]}
             />
             {tab === "inspect" && (
               <Button
                 size="sm"
-                disabled={busy || !signer.key || !node.online}
+                disabled={busy || !identity || !signedInput.trim() || !node.online}
                 onClick={() => execSigned("inspect_top")}
               >
                 <RefreshCw className={`size-3.5 ${busy ? "animate-spin" : ""}`} />
@@ -492,7 +377,7 @@ export function OpsModal({ node, onClose }: { node: Node; onClose: () => void })
               <div>
                 <Button
                   size="sm"
-                  disabled={busy || !signer.key || !node.online || !unitName.trim()}
+                  disabled={busy || !identity || !signedInput.trim() || !node.online || !unitName.trim()}
                   onClick={() => {
                     const clean = unitName.trim()
                     if (!UNIT_NAME_RE.test(clean)) {
@@ -514,18 +399,8 @@ export function OpsModal({ node, onClose }: { node: Node; onClose: () => void })
                 <p>
                   当前运行版本：<strong className="tnum text-foreground">{node.agent_version ? `v${node.agent_version}` : "未知"}</strong>
                 </p>
-                <p>
-                  验证 Ed25519 签名通过后，Agent 将在后台独立拉起官方升级脚本（Linux/macOS/BSD <code>install.sh --upgrade</code> 或 Windows <code>install.ps1 -Upgrade</code>），自动校验版本并无缝重启。
-                </p>
+                <p>请在节点上安装已验证发布签名的 Agent 制品。远程自动升级需要独立授权的本地更新服务。</p>
               </div>
-              <Button
-                size="sm"
-                disabled={busy || !signer.key || !node.online}
-                onClick={() => execSigned("upgrade_agent", "")}
-              >
-                <ArrowUpCircle className="size-4" />
-                {busy ? "正在下发签名指令…" : "Ed25519 签名触发自升级"}
-              </Button>
             </div>
           )}
         </div>
@@ -543,88 +418,22 @@ export function OpsModal({ node, onClose }: { node: Node; onClose: () => void })
 export function BatchOpsUpgradeModal({
   nodes,
   onClose,
-  onDone,
 }: {
   nodes: Node[]
   onClose: () => void
   onDone: () => void
 }) {
-  const { s } = useSettings(true)
-  const sitePubkey = String(s?.ops_pubkey ?? "")
-  const signer = useAdminSigningKey()
-  const [busy, setBusy] = useState(false)
-  const [results, setResults] = useState<OpsBatchItemResult[] | null>(null)
-
-  const onlineNodes = nodes.filter((n) => n.online)
-
-  async function runBatchUpgrade() {
-    if (!signer.key) return toast.error("请先解锁本地 Ed25519 私钥")
-    if (!onlineNodes.length) return toast.error("选中的节点均不在线，无法下发实时升级指令")
-    setBusy(true)
-    try {
-      const items = await Promise.all(
-        onlineNodes.map(async (n) => {
-          const { envelope } = await signOpsAction(signer.key!, "upgrade_agent", "")
-          return { node_id: n.id, ...envelope }
-        }),
-      )
-      const res = await api<{ results: OpsBatchItemResult[] }>("/nodes/ops-batch", {
-        method: "POST",
-        body: JSON.stringify({ items }),
-      })
-      const list = Array.isArray(res.results) ? res.results : []
-      setResults(list)
-      const okCount = list.filter((r) => r.ok).length
-      toast.success(`批量签名升级已回执：成功 ${okCount} / ${onlineNodes.length} 台`)
-      onDone()
-    } catch (e) {
-      toast.error((e as Error).message)
-    } finally {
-      setBusy(false)
-    }
-  }
-
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent onOpenAutoFocus={(e) => e.preventDefault()} className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl">
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent>
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <ShieldCheck className="size-4 text-primary" />
-            <span>零信任签名批量升级 Agent</span>
-          </DialogTitle>
-          <DialogDescription className="tnum">
-            已选中 {nodes.length} 台节点（其中 {onlineNodes.length} 台在线）。将为每台在线机器单独签发唯一防重放的 Ed25519 升级指令。
+          <DialogTitle>升级 Agent</DialogTitle>
+          <DialogDescription>
+            已选中 {nodes.length} 台节点。请在节点上安装已验证发布签名的 Agent 制品。
           </DialogDescription>
         </DialogHeader>
-
-        <div className="space-y-4">
-          <KeyStatusBanner signer={signer} sitePubkey={sitePubkey} />
-
-          {results && (
-            <div className="max-h-52 divide-y overflow-y-auto rounded-xl border bg-muted/20 px-3 text-xs">
-              {results.map((r) => {
-                const name = nodes.find((n) => n.id === r.node_id)?.name ?? `#${r.node_id}`
-                return (
-                  <div key={r.node_id} className="flex items-center justify-between gap-2 py-2">
-                    <span className="truncate font-medium">{name}</span>
-                    <span className={r.ok ? "text-emerald-600 dark:text-emerald-400" : "text-over"}>
-                      {r.ok ? r.data?.message || "已触发自升级" : r.error || "执行失败"}
-                    </span>
-                  </div>
-                )
-              })}
-            </div>
-          )}
-        </div>
-
-        <DialogFooter className="border-t pt-4">
-          <Button type="button" variant="ghost" onClick={onClose}>
-            关闭
-          </Button>
-          <Button type="button" disabled={busy || !signer.key || !onlineNodes.length} onClick={runBatchUpgrade}>
-            <Play className="size-3.5" />
-            {busy ? "正在逐台签名并下发…" : `签名升级 (${onlineNodes.length} 台在线)`}
-          </Button>
+        <DialogFooter>
+          <Button type="button" variant="ghost" onClick={onClose}>关闭</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

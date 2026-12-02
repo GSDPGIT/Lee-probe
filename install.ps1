@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Installs, upgrades, or uninstalls Lee-probe monitor-agent v5.0.0 on Windows.
+    Installs, upgrades, or uninstalls Lee-probe monitor-agent v5.1.0 on Windows.
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\install.ps1 -Server https://hub.example.com -Token <TOKEN>
@@ -30,12 +30,20 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
 $Repo = if ($env:LEE_PROBE_REPO) { $env:LEE_PROBE_REPO } else { "GSDPGIT/Lee-probe" }
-$Root = Join-Path $env:ProgramData "Monitor"
+$Root = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)) "Monitor"
 $BinPath = Join-Path $Root "monitor-agent.exe"
 $OldBinPath = Join-Path $Root "monitor-agent.exe.old"
 $EnvFile = Join-Path $Root "agent.env"
+$ReleaseFile = Join-Path $Root "agent.release-version"
+$StateDir = Join-Path $Root "state"
+$ReadyPid = Join-Path $StateDir "ready.pid"
+$RecoveryDir = Join-Path $Root ".agent-recovery"
 $ServiceName = "LeeProbeAgent"
 $LegacyTaskName = "LeeProbeAgent"
+$ServiceAccount = "NT SERVICE\$ServiceName"
+$ServiceKey = "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName"
+$SystemSid = [System.Security.Principal.SecurityIdentifier]::new("S-1-5-18")
+$AdministratorsSid = [System.Security.Principal.SecurityIdentifier]::new("S-1-5-32-544")
 
 function Test-Administrator {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -46,6 +54,86 @@ function Test-Administrator {
 function Fail([string]$Message) {
     [Console]::Error.WriteLine("error: $Message")
     exit 1
+}
+
+function Invoke-SC {
+    $info = [System.Diagnostics.ProcessStartInfo]::new()
+    $info.FileName = Join-Path ([Environment]::SystemDirectory) "sc.exe"
+    $info.Arguments = ($args | ForEach-Object {
+        '"' + [regex]::Replace([string]$_, '(\\*)("|$)', {
+            param($m)
+            $m.Groups[1].Value + $m.Groups[1].Value + $(if ($m.Groups[2].Value) { '\"' })
+        }) + '"'
+    }) -join ' '
+    $info.UseShellExecute = $false
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $process = [System.Diagnostics.Process]::Start($info)
+    try {
+        $output = $process.StandardOutput.ReadToEnd()
+        $errors = $process.StandardError.ReadToEnd()
+        $process.WaitForExit()
+        if ($process.ExitCode -ne 0) { throw "sc.exe $($args[0]) failed ($($process.ExitCode)): $output $errors" }
+        return $output
+    } finally {
+        $process.Dispose()
+    }
+}
+
+function Assert-TrustedPath([string]$Path) {
+    $entry = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if (-not $entry) { return }
+    if (($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "reparse points are not permitted in the service installation: $Path"
+    }
+    $owner = (Get-Acl -LiteralPath $Path).GetOwner([System.Security.Principal.SecurityIdentifier])
+    if ($owner -ne $AdministratorsSid -and $owner -ne $SystemSid) {
+        $current = [Security.Principal.WindowsIdentity]::GetCurrent().User
+        if ($owner -ne $current) { throw "untrusted owner for $Path ($owner)" }
+    }
+}
+
+function Protect-ServiceDirectory([string]$Path, [string]$ServiceRights) {
+    Assert-TrustedPath $Path
+    $serviceSidOutput = (Invoke-SC showsid $ServiceName) -join [Environment]::NewLine
+    $sidText = [regex]::Match($serviceSidOutput, 'S-1-5-80(?:-\d+){5}').Value
+    if (-not $sidText) { throw "could not determine service SID" }
+    $serviceSid = [System.Security.Principal.SecurityIdentifier]::new($sidText)
+    $inherits = [System.Security.AccessControl.InheritanceFlags]"ContainerInherit, ObjectInherit"
+    $acl = [System.Security.AccessControl.DirectorySecurity]::new()
+    $acl.SetOwner($AdministratorsSid)
+    $acl.SetAccessRuleProtection($true, $false)
+    $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($SystemSid, "FullControl", $inherits, "None", "Allow"))
+    $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($AdministratorsSid, "FullControl", $inherits, "None", "Allow"))
+    if ($ServiceRights) {
+        $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($serviceSid, $ServiceRights, $inherits, "None", "Allow"))
+    }
+    if (Test-Path -LiteralPath $Path -PathType Container) {
+        Set-Acl -LiteralPath $Path -AclObject $acl
+    } elseif (Test-Path -LiteralPath $Path) {
+        throw "$Path is not a directory"
+    } elseif ($PSVersionTable.PSVersion.Major -le 5) {
+        [void][IO.Directory]::CreateDirectory($Path, $acl)
+    } else {
+        [void][System.IO.FileSystemAclExtensions]::CreateDirectory($acl, $Path)
+    }
+    Assert-TrustedPath $Path
+    $actual = Get-Acl -LiteralPath $Path
+    if (-not $actual.AreAccessRulesProtected -or
+        $actual.GetOwner([System.Security.Principal.SecurityIdentifier]) -ne $AdministratorsSid) {
+        throw "unable to establish a protected service ACL on $Path"
+    }
+    $trusted = @($SystemSid.Value, $AdministratorsSid.Value)
+    if ($ServiceRights) { $trusted += $serviceSid.Value }
+    foreach ($rule in $actual.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
+        if ($rule.IdentityReference.Value -notin $trusted) { throw "unexpected service directory ACL on $Path" }
+    }
+}
+
+function Protect-AgentFile([string]$Path) {
+    $result = & (Join-Path ([Environment]::SystemDirectory) "icacls.exe") $Path /reset 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "could not apply the protected directory ACL: $($result -join ' ')" }
+    Assert-TrustedPath $Path
 }
 
 function Assert-ValidToken([string]$Value) {
@@ -88,172 +176,375 @@ function Read-EnvMap([string]$Path) {
     return $map
 }
 
+function Get-AgentServiceState {
+    $service = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+    if (-not $service) { return }
+    try { return [string]$service.Status } finally { $service.Dispose() }
+}
+
+function Get-LegacyAgentTask {
+    Get-ScheduledTask -TaskName $LegacyTaskName -TaskPath "\" -ErrorAction SilentlyContinue
+}
+
+function Wait-AgentServiceState([string]$State) {
+    $limit = [DateTime]::UtcNow.AddSeconds(30)
+    do {
+        if ((Get-AgentServiceState) -eq $State) { return }
+        Start-Sleep -Milliseconds 250
+    } while ([DateTime]::UtcNow -lt $limit)
+    throw "service $ServiceName did not reach the $State state"
+}
+
+function Stop-AgentService {
+    $state = Get-AgentServiceState
+    if (-not $state -or $state -eq "Stopped") { return }
+    if ($state -ne "StopPending") { Stop-Service -Name $ServiceName -NoWait }
+    Wait-AgentServiceState "Stopped"
+}
+
+function Get-AgentSnapshot {
+    $state = Get-AgentServiceState
+    if ($state -and $state -notin @("Running", "Stopped")) { throw "service must settle before installation: $state" }
+    $config = if ($state) { Get-ItemProperty -LiteralPath $ServiceKey }
+    if ($config -and $config.ObjectName -notin @("LocalSystem", $ServiceAccount)) {
+        throw "migrate the service from its custom account before replacing it"
+    }
+    $start = if ($config) {
+        switch ([int]$config.Start) {
+            2 {
+                if ($config.PSObject.Properties["DelayedAutoStart"] -and $config.DelayedAutoStart) { "delayed-auto" }
+                else { "auto" }
+            }
+            3 { "demand" }
+            4 { "disabled" }
+            default { throw "unsupported service startup type: $($config.Start)" }
+        }
+    }
+    $legacy = Get-LegacyAgentTask
+    return [PSCustomObject]@{
+        ServicePresent = [bool]$config
+        Running = $state -eq "Running"
+        ImagePath = $(if ($config) { [string]$config.ImagePath })
+        Account = $(if ($config) { [string]$config.ObjectName })
+        Start = $start
+        LegacyRunning = [bool]($legacy -and $legacy.State -eq "Running")
+        LegacyEnabled = [bool]($legacy -and $legacy.Settings.Enabled)
+    }
+}
+
+function Set-AgentFile([string]$Source, [string]$Destination) {
+    if ([IO.File]::Exists($Destination)) {
+        [IO.File]::Replace($Source, $Destination, [NullString]::Value)
+    } else {
+        [IO.File]::Move($Source, $Destination)
+    }
+    Protect-AgentFile $Destination
+}
+
+function Save-AgentTransaction($Snapshot, [string]$Stage) {
+    $prepared = Join-Path $Stage "previous"
+    Protect-ServiceDirectory $prepared ""
+    foreach ($file in @($BinPath, $EnvFile, $ReleaseFile)) {
+        if (Test-Path -LiteralPath $file) { Copy-Item -LiteralPath $file -Destination $prepared }
+    }
+    $Snapshot | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $prepared "service.json") -Encoding UTF8
+    # Publish only a complete recovery directory. Everything before this rename can be discarded.
+    [IO.Directory]::Move($prepared, $RecoveryDir)
+}
+
+function Start-AgentReplacement {
+    # Before this point recovery only needs to resume the original processes.
+    $marker = [IO.File]::Open((Join-Path $RecoveryDir "replacing"), "CreateNew", "Write", "None")
+    $marker.Dispose()
+}
+
+function Restore-AgentTransaction([string]$Stage) {
+    Assert-TrustedPath $RecoveryDir
+    $snapshot = Get-Content -LiteralPath (Join-Path $RecoveryDir "service.json") -Raw | ConvertFrom-Json
+    if ([IO.File]::Exists((Join-Path $RecoveryDir "replacing"))) {
+        Stop-AgentService
+        foreach ($file in @($BinPath, $EnvFile, $ReleaseFile)) {
+            $name = Split-Path -Leaf $file
+            $backup = Join-Path $RecoveryDir $name
+            if (Test-Path -LiteralPath $backup) {
+                $replacement = Join-Path $Stage "$name.restore"
+                Copy-Item -LiteralPath $backup -Destination $replacement -Force
+                Set-AgentFile $replacement $file
+            } elseif (Test-Path -LiteralPath $file) {
+                Remove-Item -LiteralPath $file -Force
+            }
+        }
+        if ($snapshot.ServicePresent) {
+            Invoke-SC config $ServiceName binPath= $snapshot.ImagePath obj= $snapshot.Account start= $snapshot.Start | Out-Null
+        } elseif (Get-AgentServiceState) {
+            Invoke-SC delete $ServiceName | Out-Null
+        }
+    }
+    if ($snapshot.ServicePresent -and $snapshot.Running -and (Get-AgentServiceState) -ne "Running") {
+        if ($snapshot.Start -eq "disabled") { Invoke-SC config $ServiceName start= demand | Out-Null }
+        try {
+            if ((Get-AgentServiceState) -eq "StopPending") { Wait-AgentServiceState "Stopped" }
+            Start-Service -Name $ServiceName
+            Wait-AgentServiceState "Running"
+        } finally {
+            if ($snapshot.Start -eq "disabled") { Invoke-SC config $ServiceName start= disabled | Out-Null }
+        }
+    }
+    if ($snapshot.LegacyEnabled) { Enable-ScheduledTask -TaskName $LegacyTaskName -TaskPath "\" | Out-Null }
+    if ($snapshot.LegacyRunning -and (Get-LegacyAgentTask).State -ne "Running") {
+        Start-ScheduledTask -TaskName $LegacyTaskName -TaskPath "\"
+    }
+    [IO.Directory]::Move($RecoveryDir, (Join-Path $Stage "restored"))
+}
+
+function Wait-AgentReady {
+    $limit = [DateTime]::UtcNow.AddSeconds(45)
+    do {
+        $entry = Get-Item -LiteralPath $ReadyPid -Force -ErrorAction SilentlyContinue
+        if ($entry -and -not $entry.PSIsContainer -and
+            ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0 -and $entry.Length -le 24) {
+            try { $marker = Get-Content -LiteralPath $ReadyPid -Raw -ErrorAction Stop }
+            catch [System.IO.IOException] { $marker = $null }
+            if ($marker -and $marker.Trim() -match '^[1-9][0-9]*$') {
+                $service = Get-CimInstance -ClassName Win32_Service -Filter "Name='$ServiceName'" -OperationTimeoutSec 5
+                if ($service -and $service.State -eq "Running" -and $marker.Trim() -eq [string]$service.ProcessId) { return }
+            }
+        }
+        Start-Sleep -Seconds 1
+    } while ([DateTime]::UtcNow -lt $limit)
+    throw "new agent did not reach authenticated Hub readiness within 45 seconds"
+}
+
 if (-not (Test-Administrator)) {
     Fail "run PowerShell as Administrator"
 }
 
-try {
-    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-} catch {
-    # Ignore on runtimes where system TLS defaults are enforced by the OS.
-}
-
-if ($Uninstall) {
-    if (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue) {
-        Stop-Service -Name $ServiceName -Force -ErrorAction SilentlyContinue
-        & sc.exe delete $ServiceName | Out-Null
-    }
-    if (Get-ScheduledTask -TaskName $LegacyTaskName -ErrorAction SilentlyContinue) {
-        Stop-ScheduledTask -TaskName $LegacyTaskName -ErrorAction SilentlyContinue
-        Unregister-ScheduledTask -TaskName $LegacyTaskName -Confirm:$false -ErrorAction SilentlyContinue
-    }
-    Get-Process -Name "monitor-agent" -ErrorAction SilentlyContinue |
-        Where-Object { $_.Path -eq $BinPath } |
-        Stop-Process -Force -ErrorAction SilentlyContinue
-    Start-Sleep -Milliseconds 500
-    foreach ($f in @($BinPath, $OldBinPath, $EnvFile)) {
-        if (Test-Path -LiteralPath $f) {
-            Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
-        }
-    }
-    if ((Test-Path -LiteralPath $Root) -and @(Get-ChildItem -LiteralPath $Root -Force).Count -eq 0) {
-        Remove-Item -LiteralPath $Root -Force -ErrorAction SilentlyContinue
-    }
-    Write-Host "monitor-agent uninstalled"
-    exit 0
-}
-
-$prevEnv = Read-EnvMap -Path $EnvFile
-
-if ($Upgrade) {
-    if ($Token -or $Register) {
-        Fail "-Upgrade takes neither -Token nor -Register; it reuses $EnvFile"
-    }
-    if (-not $Server -and $prevEnv.ContainsKey("MONITOR_SERVER")) {
-        $Server = $prevEnv["MONITOR_SERVER"]
-    }
-    if ($prevEnv.ContainsKey("MONITOR_TOKEN")) {
-        $Token = $prevEnv["MONITOR_TOKEN"]
-    }
-    if (-not $Server -or -not $Token) {
-        Fail "no existing installation found in $EnvFile; run a full install first"
-    }
-    Assert-ValidToken $Token
-}
-
-if (-not $Server -or (-not $Token -and -not $Register)) {
-    Fail "usage: install.ps1 -Server URL (-Token TOKEN | -Register KEY) [-Name NAME] [-Interval SECONDS] [-Iface LIST] [-Binary FILE] [-Insecure] [-AllowPrivatePing]"
-}
-
-if ($Name -and $Token) {
-    Fail "-Name applies only with -Register; rename an existing node in the hub panel"
-}
-if ($Binary -and -not (Test-Path -LiteralPath $Binary -PathType Leaf)) {
-    Fail "-Binary file does not exist: $Binary"
-}
-
-if ($Interval -eq 0) {
-    if ($prevEnv.ContainsKey("MONITOR_INTERVAL") -and $prevEnv["MONITOR_INTERVAL"] -match '^\d+$') {
-        $Interval = [int]$prevEnv["MONITOR_INTERVAL"]
-        Write-Host "keeping -Interval $Interval from previous install"
-    } else {
-        $Interval = 1
-    }
-}
-if ($Interval -lt 1 -or $Interval -gt 3600) {
-    Fail "-Interval must be between 1 and 3600"
-}
-
-if (-not $PSBoundParameters.ContainsKey("Iface") -and $prevEnv.ContainsKey("MONITOR_IFACE")) {
-    $Iface = $prevEnv["MONITOR_IFACE"]
-    if ($Iface) { Write-Host "keeping -Iface '$Iface' from previous install" }
-}
-Assert-ValidIface $Iface
-
-if (-not $AllowPrivatePing -and $prevEnv["MONITOR_ALLOW_PRIVATE_PING"] -eq "1") {
-    $AllowPrivatePing = [switch]::Present
-    Write-Host "keeping -AllowPrivatePing from previous install"
-}
-if (-not $NoCbor -and $prevEnv.ContainsKey("MONITOR_CBOR") -and $prevEnv["MONITOR_CBOR"] -match '^(0|false|no|off)$') {
-    $NoCbor = [switch]::Present
-    Write-Host "keeping -NoCbor from previous install"
-}
-if (-not $Insecure -and $prevEnv["MONITOR_INSECURE"] -eq "1") {
-    $Insecure = [switch]::Present
-    Write-Host "keeping -Insecure from previous install"
-}
-if (-not $PSBoundParameters.ContainsKey("AdminPubkey") -and $prevEnv.ContainsKey("MONITOR_ADMIN_PUBKEY")) {
-    $AdminPubkey = $prevEnv["MONITOR_ADMIN_PUBKEY"]
-    if ($AdminPubkey) { Write-Host "keeping -AdminPubkey from previous install" }
-}
-Assert-ValidPubkey $AdminPubkey
-
-Assert-ValidServer $Server
-if ($Server -notmatch '^[A-Za-z][A-Za-z0-9+.-]*://') {
-    $scheme = if ($Insecure) { "http" } else { "https" }
-    $Server = "${scheme}://$Server"
-}
-$Server = $Server.TrimEnd('/')
-$uri = $null
-if (-not [Uri]::TryCreate($Server, [UriKind]::Absolute, [ref]$uri)) {
-    Fail "invalid server URL: $Server"
-}
-if (-not [string]::IsNullOrEmpty($uri.UserInfo)) {
-    Fail "server URL must not contain userinfo ('@')"
-}
-$isLoopback = $uri.IsLoopback
-if ($uri.Scheme -eq "http" -and -not $isLoopback -and -not $Insecure) {
-    Fail "refusing plaintext http:// to a remote hub; use https://, or pass -Insecure if it has no TLS"
-}
-if ($uri.Scheme -ne "https" -and $uri.Scheme -ne "http") {
-    Fail "server URL scheme must be https:// or http://"
-}
-if ($Token) {
-    Assert-ValidToken $Token
-}
-
-$archRaw = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
-$Arch = switch ($archRaw.ToUpperInvariant()) {
-    "AMD64" { "x86_64" }
-    "ARM64" { "aarch64" }
-    default { Fail "unsupported Windows architecture: $archRaw" }
-}
-
-$AssetName = "monitor-agent-$Arch-pc-windows-msvc.exe"
-$HubDownloadUrl = "$Server/agent/windows-$Arch"
-$GhDownloadUrl = "https://github.com/$Repo/releases/latest/download/$AssetName"
-
-New-Item -ItemType Directory -Path $Root -Force | Out-Null
-$StageExe = Join-Path $Root ("monitor-agent.stage-{0}.exe" -f $PID)
+Protect-ServiceDirectory $Root "ReadAndExecute"
+$installLockPath = Join-Path $Root ".agent-install.lock"
+Assert-TrustedPath $installLockPath
+try { $installLock = [IO.File]::Open($installLockPath, "OpenOrCreate", "ReadWrite", "None") }
+catch [System.IO.IOException] { throw "could not lock the agent installation: $($_.Exception.Message)" }
+$Stage = $null
 
 try {
-    if ($Binary) {
-        Write-Host "installing local binary $Binary"
-        Copy-Item -LiteralPath $Binary -Destination $StageExe -Force
-    } else {
-        Write-Host "downloading monitor-agent (windows/$Arch)"
-        $downloaded = $false
-        try {
-            Invoke-WebRequest -Uri $HubDownloadUrl -OutFile $StageExe -UseBasicParsing -TimeoutSec 300
-            $downloaded = $true
-        } catch {
-            Write-Host "hub binary endpoint unavailable; fetching $AssetName from GitHub releases"
-        }
-        if (-not $downloaded) {
-            Invoke-WebRequest -Uri $GhDownloadUrl -OutFile $StageExe -UseBasicParsing -TimeoutSec 300
-        }
+    foreach ($file in @($BinPath, $OldBinPath, $EnvFile, $ReleaseFile)) {
+        Assert-TrustedPath $file
+        if (Test-Path -LiteralPath $file -PathType Container) { throw "expected an installation file at $file" }
+        if ([IO.File]::Exists($file)) { Protect-AgentFile $file }
+    }
+    Assert-TrustedPath $StateDir
+    Assert-TrustedPath $RecoveryDir
+    $Stage = Join-Path $Root (".agent-stage-" + [Guid]::NewGuid().ToString("N"))
+    Protect-ServiceDirectory $Stage ""
+    if (Test-Path -LiteralPath $RecoveryDir) {
+        Write-Host "restoring the previous installation after an interrupted update"
+        Restore-AgentTransaction $Stage
     }
 
-    # Verify Windows MZ/PE header before replacing any active binary.
-    $hdr = New-Object byte[] 2
-    $fs = [System.IO.File]::OpenRead($StageExe)
     try {
-        $readCount = $fs.Read($hdr, 0, 2)
-    } finally {
-        $fs.Dispose()
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    } catch {
+        # Ignore on runtimes where system TLS defaults are enforced by the OS.
     }
-    if ($readCount -lt 2 -or $hdr[0] -ne 0x4D -or $hdr[1] -ne 0x5A) {
-        Fail "downloaded file is not a valid Windows PE executable"
+
+    if ($Uninstall) {
+        if (Get-AgentServiceState) {
+            Stop-AgentService
+            Invoke-SC delete $ServiceName | Out-Null
+        }
+        $legacy = Get-LegacyAgentTask
+        if ($legacy) {
+            if ($legacy.Settings.Enabled) { Disable-ScheduledTask -TaskName $LegacyTaskName -TaskPath "\" | Out-Null }
+            if ($legacy.State -eq "Running") { Stop-ScheduledTask -TaskName $LegacyTaskName -TaskPath "\" }
+            Unregister-ScheduledTask -TaskName $LegacyTaskName -TaskPath "\" -Confirm:$false
+        }
+        Get-Process -Name "monitor-agent" -ErrorAction SilentlyContinue |
+            Where-Object { $_.Path -eq $BinPath } |
+            Stop-Process -Force -PassThru |
+            Wait-Process -Timeout 15
+        foreach ($f in @($BinPath, $OldBinPath, $EnvFile, $ReleaseFile)) {
+            if (Test-Path -LiteralPath $f) {
+                Remove-Item -LiteralPath $f -Force
+            }
+        }
+        Write-Host "monitor-agent uninstalled"
+        exit 0
+    }
+
+    $prevEnv = Read-EnvMap -Path $EnvFile
+
+    if ($Upgrade) {
+        if ($Token -or $Register) {
+            Fail "-Upgrade takes neither -Token nor -Register; it reuses $EnvFile"
+        }
+        if (-not $Server -and $prevEnv.ContainsKey("MONITOR_SERVER")) {
+            $Server = $prevEnv["MONITOR_SERVER"]
+        }
+        if ($prevEnv.ContainsKey("MONITOR_TOKEN")) {
+            $Token = $prevEnv["MONITOR_TOKEN"]
+        }
+        if (-not $Server -or -not $Token) {
+            Fail "no existing installation found in $EnvFile; run a full install first"
+        }
+        Assert-ValidToken $Token
+    }
+
+    if (-not $Server -or (-not $Token -and -not $Register) -or ($Token -and $Register)) {
+        Fail "usage: install.ps1 -Server URL (-Token TOKEN | -Register KEY) [-Name NAME] [-Interval SECONDS] [-Iface LIST] [-Binary FILE] [-Insecure] [-AllowPrivatePing]"
+    }
+
+    if ($Name -and $Token) {
+        Fail "-Name applies only with -Register; rename an existing node in the hub panel"
+    }
+    if ($Binary -and -not (Test-Path -LiteralPath $Binary -PathType Leaf)) {
+        Fail "-Binary file does not exist: $Binary"
+    }
+
+    if ($Interval -eq 0) {
+        if ($prevEnv.ContainsKey("MONITOR_INTERVAL") -and $prevEnv["MONITOR_INTERVAL"] -match '^\d+$') {
+            $Interval = [int]$prevEnv["MONITOR_INTERVAL"]
+            Write-Host "keeping -Interval $Interval from previous install"
+        } else {
+            $Interval = 1
+        }
+    }
+    if ($Interval -lt 1 -or $Interval -gt 3600) {
+        Fail "-Interval must be between 1 and 3600"
+    }
+
+    if (-not $PSBoundParameters.ContainsKey("Iface") -and $prevEnv.ContainsKey("MONITOR_IFACE")) {
+        $Iface = $prevEnv["MONITOR_IFACE"]
+        if ($Iface) { Write-Host "keeping -Iface '$Iface' from previous install" }
+    }
+    Assert-ValidIface $Iface
+
+    if (-not $AllowPrivatePing -and $prevEnv["MONITOR_ALLOW_PRIVATE_PING"] -eq "1") {
+        $AllowPrivatePing = [switch]::Present
+        Write-Host "keeping -AllowPrivatePing from previous install"
+    }
+    if (-not $NoCbor -and $prevEnv.ContainsKey("MONITOR_CBOR") -and $prevEnv["MONITOR_CBOR"] -match '^(0|false|no|off)$') {
+        $NoCbor = [switch]::Present
+        Write-Host "keeping -NoCbor from previous install"
+    }
+    if ($Upgrade -and -not $PSBoundParameters.ContainsKey("Insecure") -and $prevEnv["MONITOR_INSECURE"] -eq "1") {
+        $Insecure = [switch]::Present
+        Write-Host "keeping -Insecure from previous install"
+    }
+    if (-not $PSBoundParameters.ContainsKey("AdminPubkey") -and $prevEnv.ContainsKey("MONITOR_ADMIN_PUBKEY")) {
+        $AdminPubkey = $prevEnv["MONITOR_ADMIN_PUBKEY"]
+        if ($AdminPubkey) { Write-Host "keeping -AdminPubkey from previous install" }
+    }
+    Assert-ValidPubkey $AdminPubkey
+
+    Assert-ValidServer $Server
+    if ($Server -notmatch '^[A-Za-z][A-Za-z0-9+.-]*://') {
+        $scheme = if ($Insecure) { "http" } else { "https" }
+        $Server = "${scheme}://$Server"
+    }
+    $Server = $Server.TrimEnd('/')
+    $uri = $null
+    if (-not [Uri]::TryCreate($Server, [UriKind]::Absolute, [ref]$uri)) {
+        Fail "invalid server URL: $Server"
+    }
+    if (-not [string]::IsNullOrEmpty($uri.UserInfo)) {
+        Fail "server URL must not contain userinfo ('@')"
+    }
+    $isLoopback = $uri.IsLoopback
+    if ($uri.Scheme -eq "http" -and -not $isLoopback -and -not $Insecure) {
+        Fail "refusing plaintext http:// to a remote hub; use https://, or pass -Insecure if it has no TLS"
+    }
+    if ($uri.Scheme -ne "https" -and $uri.Scheme -ne "http") {
+        Fail "server URL scheme must be https:// or http://"
+    }
+    if ($Token) {
+        Assert-ValidToken $Token
+    } else {
+        Assert-ValidToken $Register
+    }
+
+    $archRaw = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+    $Arch = switch ($archRaw.ToUpperInvariant()) {
+        "AMD64" { "x86_64" }
+        "ARM64" { "aarch64" }
+        default { Fail "unsupported Windows architecture: $archRaw" }
+    }
+
+    $AssetName = "monitor-agent-$Arch-pc-windows-msvc.exe"
+    $HubDownloadUrl = "$Server/agent/windows-$Arch"
+    $GhDownloadUrl = "https://github.com/$Repo/releases/latest/download/$AssetName"
+
+    $StageExe = Join-Path $Stage "monitor-agent.exe"
+    $SigFile = Join-Path $Stage "agent.sig"
+    $ManifestFile = Join-Path $Stage "agent.release"
+    $ManifestSig = Join-Path $Stage "agent.release.sig"
+    $releasePem = Join-Path $Stage "release.pem"
+    $version = $null
+
+    if ($Binary) {
+        Write-Host "installing operator-supplied binary $Binary"
+        Copy-Item -LiteralPath $Binary -Destination $StageExe
+    } else {
+        $openssl = Get-Command openssl.exe -CommandType Application -ErrorAction SilentlyContinue
+        if (-not $openssl) { throw "OpenSSL 3 from a trusted installation is required to verify the release" }
+        @(
+            '-----BEGIN PUBLIC KEY-----',
+            'MCowBQYDK2VwAyEAXAlwfRSPPOCakPe7Bf0ty/Usd4RwVf4veSz+FFfrG6U=',
+            '-----END PUBLIC KEY-----'
+        ) | Set-Content -LiteralPath $releasePem -Encoding Ascii
+
+        Write-Host "downloading monitor-agent (windows/$Arch)"
+        $download = $null
+        try {
+            $download = Invoke-WebRequest -Uri $HubDownloadUrl -OutFile $StageExe -PassThru -UseBasicParsing -TimeoutSec 300 -MaximumRedirection 0
+        } catch {
+            Write-Host "hub binary endpoint unavailable; fetching the signed GitHub release"
+        }
+        if ($download) {
+            foreach ($proof in @(
+                @("x-lee-probe-signature", $SigFile),
+                @("x-lee-probe-release", $ManifestFile),
+                @("x-lee-probe-release-signature", $ManifestSig)
+            )) {
+                $encoded = [string]($download.Headers[$proof[0]] | Select-Object -First 1)
+                if (-not $encoded) { throw "hub omitted $($proof[0]); upgrade the hub first" }
+                [IO.File]::WriteAllBytes($proof[1], [Convert]::FromBase64String($encoded))
+            }
+        } else {
+            Invoke-WebRequest -Uri $GhDownloadUrl -OutFile $StageExe -UseBasicParsing -TimeoutSec 300
+            Invoke-WebRequest -Uri "$GhDownloadUrl.sig" -OutFile $SigFile -UseBasicParsing -TimeoutSec 30
+            Invoke-WebRequest -Uri "$GhDownloadUrl.release" -OutFile $ManifestFile -UseBasicParsing -TimeoutSec 30
+            Invoke-WebRequest -Uri "$GhDownloadUrl.release.sig" -OutFile $ManifestSig -UseBasicParsing -TimeoutSec 30
+        }
+        foreach ($proof in @(@($StageExe, $SigFile), @($ManifestFile, $ManifestSig))) {
+            if ((Get-Item -LiteralPath $proof[1]).Length -ne 64) { throw "invalid Ed25519 release signature length" }
+            & $openssl.Source pkeyutl -verify -rawin -pubin -inkey $releasePem -in $proof[0] -sigfile $proof[1] | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "agent release signature is invalid or OpenSSL 3 is unavailable" }
+        }
+        $manifest = @(Get-Content -LiteralPath $ManifestFile -Encoding Ascii)
+        $sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $StageExe).Hash.ToLowerInvariant()
+        if ($manifest.Count -ne 2 -or $manifest[0] -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+$' -or
+            $manifest[1] -cne "$sha256  $AssetName") { throw "signed release does not match this agent binary or platform" }
+        $version = $manifest[0].Substring(1)
+        if (Test-Path -LiteralPath $ReleaseFile) {
+            $installed = (Get-Content -LiteralPath $ReleaseFile -Raw).Trim()
+            if ([System.Version]$installed -gt [System.Version]$version) { throw "refusing to replace $installed with older release $version" }
+        }
+    }
+
+    $fs = [System.IO.File]::OpenRead($StageExe)
+    $reader = [System.IO.BinaryReader]::new($fs)
+    try {
+        if ($fs.Length -lt 64 -or $reader.ReadUInt16() -ne 0x5a4d) { throw "missing MZ executable header" }
+        $fs.Position = 0x3c
+        $pe = $reader.ReadUInt32()
+        if ($pe -lt 64 -or [long]$pe + 6 -gt $fs.Length) { throw "invalid Windows executable header" }
+        $fs.Position = $pe
+        $expectedMachine = if ($Arch -eq "aarch64") { 0xaa64 } else { 0x8664 }
+        if ($reader.ReadUInt32() -ne 0x00004550 -or $reader.ReadUInt16() -ne $expectedMachine) {
+            throw "agent executable is not a Windows PE file for $Arch"
+        }
+    } finally {
+        $reader.Dispose()
     }
 
     if (-not $Token) {
@@ -270,71 +561,93 @@ try {
             "X-Node-Token"  = $held
         }
         $bodyBytes = [System.Text.Encoding]::UTF8.GetBytes($Name)
-        $resp = Invoke-WebRequest -Uri "$Server/api/agent/register" -Method Post -Headers $headers -Body $bodyBytes -UseBasicParsing -TimeoutSec 30
+        $resp = Invoke-WebRequest -Uri "$Server/api/agent/register" -Method Post -Headers $headers -Body $bodyBytes -UseBasicParsing -TimeoutSec 30 -MaximumRedirection 0
         $Token = $resp.Content.Trim()
         Assert-ValidToken $Token
     }
 
-    # Stop existing Windows Service, legacy Scheduled Task, & agent process cleanly before atomic swap.
-    if (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue) {
-        Stop-Service -Name $ServiceName -Force -ErrorAction SilentlyContinue
-    }
-    if (Get-ScheduledTask -TaskName $LegacyTaskName -ErrorAction SilentlyContinue) {
-        Stop-ScheduledTask -TaskName $LegacyTaskName -ErrorAction SilentlyContinue
-        Unregister-ScheduledTask -TaskName $LegacyTaskName -Confirm:$false -ErrorAction SilentlyContinue
-    }
-    Get-Process -Name "monitor-agent" -ErrorAction SilentlyContinue |
-        Where-Object { $_.Path -eq $BinPath } |
-        Stop-Process -Force -ErrorAction SilentlyContinue
-    Start-Sleep -Milliseconds 500
+    Protect-ServiceDirectory $StateDir "Modify"
+    $snapshot = Get-AgentSnapshot
+    $stagedEnv = Join-Path $Stage "agent.env"
+    $stagedVersion = Join-Path $Stage "agent.release-version"
 
-    if (Test-Path -LiteralPath $BinPath) {
-        Copy-Item -LiteralPath $BinPath -Destination $OldBinPath -Force
-    }
-    Move-Item -LiteralPath $StageExe -Destination $BinPath -Force
-
-    # Persist restricted state file (SYSTEM + Administrators only via well-known SIDs).
     $envLines = @(
         "MONITOR_SERVER=$Server"
         "MONITOR_TOKEN=$Token"
         "MONITOR_INTERVAL=$Interval"
+        "MONITOR_OPS_STATE_DIR=$StateDir"
     )
     if ($Iface) { $envLines += "MONITOR_IFACE=$Iface" }
     if ($Insecure) { $envLines += "MONITOR_INSECURE=1" }
     if ($AllowPrivatePing) { $envLines += "MONITOR_ALLOW_PRIVATE_PING=1" }
     if ($NoCbor) { $envLines += "MONITOR_CBOR=0" }
     if ($AdminPubkey) { $envLines += "MONITOR_ADMIN_PUBKEY=$AdminPubkey" }
-    [System.IO.File]::WriteAllLines($EnvFile, $envLines, (New-Object System.Text.UTF8Encoding($false)))
-    & icacls.exe $EnvFile /inheritance:r /grant:r "*S-1-5-18:(F)" "*S-1-5-32-544:(F)" | Out-Null
-
-    # Register native Windows SCM Service (`--service --env-file`, zero `--token` in process CLI!).
-    $svcBinCmd = "`"$BinPath`" --service --env-file `"$EnvFile`""
-    if (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue) {
-        & sc.exe config $ServiceName binPath= $svcBinCmd start= auto DisplayName= "Lee-probe Monitor Agent" | Out-Null
-    } else {
-        & sc.exe create $ServiceName binPath= $svcBinCmd start= auto DisplayName= "Lee-probe Monitor Agent" | Out-Null
+    if ($prevEnv["MONITOR_OPS_RESTART_ALLOWLIST"]) {
+        $envLines += "MONITOR_OPS_RESTART_ALLOWLIST=$($prevEnv["MONITOR_OPS_RESTART_ALLOWLIST"])"
     }
-    & sc.exe description $ServiceName "Lee-probe lightweight cross-platform monitoring agent" | Out-Null
-    & sc.exe failure $ServiceName reset= 86400 actions= restart/5000/restart/5000/restart/5000 | Out-Null
+    [System.IO.File]::WriteAllLines($stagedEnv, $envLines, [System.Text.UTF8Encoding]::new($false))
+    if ($version) { [IO.File]::WriteAllText($stagedVersion, $version) }
 
-    Start-Service -Name $ServiceName
-    Start-Sleep -Seconds 3
-
-    $svc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
-    if (-not $svc -or $svc.Status -ne "Running") {
-        if (Test-Path -LiteralPath $OldBinPath) {
-            Move-Item -LiteralPath $OldBinPath -Destination $BinPath -Force
-            Start-Service -Name $ServiceName -ErrorAction SilentlyContinue
+    Save-AgentTransaction $snapshot $Stage
+    try {
+        if ($snapshot.LegacyEnabled) { Disable-ScheduledTask -TaskName $LegacyTaskName -TaskPath "\" | Out-Null }
+        if ($snapshot.LegacyRunning) { Stop-ScheduledTask -TaskName $LegacyTaskName -TaskPath "\" }
+        Stop-AgentService
+        Start-AgentReplacement
+        Set-AgentFile $StageExe $BinPath
+        Set-AgentFile $stagedEnv $EnvFile
+        if (Test-Path -LiteralPath $ReadyPid) {
+            $entry = Get-Item -LiteralPath $ReadyPid -Force
+            if ($entry.PSIsContainer -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                throw "unexpected readiness marker in the agent state directory"
+            }
+            Remove-Item -LiteralPath $ReadyPid -Force
         }
-        Fail "monitor-agent service '$ServiceName' did not stay running; inspect Windows Event Viewer"
+
+        $svcBinCmd = '"{0}" --service --env-file "{1}"' -f $BinPath, $EnvFile
+        if ($snapshot.ServicePresent) {
+            $start = if ($snapshot.Start -eq "disabled") { "demand" } else { $snapshot.Start }
+            Invoke-SC config $ServiceName binPath= $svcBinCmd obj= $ServiceAccount start= $start | Out-Null
+        } else {
+            Invoke-SC create $ServiceName binPath= $svcBinCmd obj= $ServiceAccount start= auto DisplayName= "Lee-probe Monitor Agent" | Out-Null
+            Invoke-SC description $ServiceName "Lee-probe lightweight cross-platform monitoring agent" | Out-Null
+            Invoke-SC failure $ServiceName reset= 86400 actions= restart/5000/restart/5000/restart/5000 | Out-Null
+        }
+        Start-Service -Name $ServiceName
+        Wait-AgentReady
+        if ($snapshot.Start -eq "disabled") { Invoke-SC config $ServiceName start= disabled | Out-Null }
+        if ($snapshot.Start -eq "disabled" -or ($Upgrade -and $snapshot.ServicePresent -and -not $snapshot.Running)) {
+            Stop-AgentService
+        }
+        if ($version) { Set-AgentFile $stagedVersion $ReleaseFile }
+        [IO.Directory]::Move($RecoveryDir, (Join-Path $Stage "committed"))
+    } catch {
+        $failure = $_
+        try {
+            Restore-AgentTransaction $Stage
+        } catch {
+            throw "service update and rollback failed; run the installer again to retry recovery from $RecoveryDir. Update error: $failure. Recovery error: $_"
+        }
+        throw $failure
     }
 
-    if (Test-Path -LiteralPath $OldBinPath) {
-        Remove-Item -LiteralPath $OldBinPath -Force -ErrorAction SilentlyContinue
+    if (Get-LegacyAgentTask) {
+        try { Unregister-ScheduledTask -TaskName $LegacyTaskName -TaskPath "\" -Confirm:$false }
+        catch { Write-Warning "the old scheduled task could not be removed: $_" }
     }
-    Write-Host "monitor-agent installed and running as native Windows Service '$ServiceName'"
+    if (Test-Path -LiteralPath $OldBinPath) { Remove-Item -LiteralPath $OldBinPath -Force -ErrorAction Continue }
+    if ((Get-AgentServiceState) -eq "Running") {
+        Write-Host "monitor-agent installed, running, and connected to the Hub"
+    } else {
+        Write-Host "monitor-agent connected to the Hub during verification; existing stopped service state preserved"
+    }
 } finally {
-    if (Test-Path -LiteralPath $StageExe) {
-        Remove-Item -LiteralPath $StageExe -Force -ErrorAction SilentlyContinue
+    try {
+        if ($Stage -and (Test-Path -LiteralPath $Stage)) {
+            Assert-TrustedPath $Stage
+            Remove-Item -LiteralPath $Stage -Force -Recurse -ErrorAction Continue
+        }
+    } finally {
+        $installLock.Dispose()
     }
 }

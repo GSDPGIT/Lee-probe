@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react"
-import { Copy, Download, KeyRound, Plus, RefreshCw, ShieldCheck, Smartphone, Sparkles, Trash2, Upload } from "lucide-react"
+import { Copy, Download, KeyRound, Plus, ShieldCheck, Smartphone, Trash2, Upload } from "lucide-react"
 import { toast } from "sonner"
 
 import { AdvancedFold, Command, ConfirmDialog, copy, Field, SwitchRow } from "@/components/common"
@@ -7,15 +7,9 @@ import { ZoneInput } from "@/components/suggest"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
-import { api, type ApiKeyItem, buildScriptableWidget, fetchScriptableWidget, scriptableEndpoint } from "@/lib/api"
-import {
-  generateEd25519KeyPair,
-  type GeneratedOpsKeyPair,
-  normalizePubkeyHex,
-  saveSessionPrivateKey,
-} from "@/lib/ed25519"
+import { api, type ApiKeyItem, buildScriptableWidget, scriptableEndpoint } from "@/lib/api"
+import { normalizePubkeyHex } from "@/lib/ed25519"
 import { browserOffset, browserZone, hubZoneName, utcOffset } from "@/lib/format"
 import { unresolvedOf, useSettings, zonesOf } from "@/lib/settings"
 
@@ -86,24 +80,7 @@ function OpsKeyManagerCard({
   onChangePubkey: (v: string) => void
   onSavePubkey: (hex: string) => Promise<boolean>
 }) {
-  const [generated, setGenerated] = useState<GeneratedOpsKeyPair | null>(null)
-  const [generating, setGenerating] = useState(false)
   const [saving, setSaving] = useState(false)
-
-  async function handleGenerate() {
-    setGenerating(true)
-    try {
-      const kp = await generateEd25519KeyPair()
-      saveSessionPrivateKey(kp.privateKeyPem)
-      onChangePubkey(kp.pubkeyHex)
-      await onSavePubkey(kp.pubkeyHex)
-      setGenerated(kp)
-    } catch (e) {
-      toast.error((e as Error).message || "当前浏览器不支持 WebCrypto Ed25519 密钥生成")
-    } finally {
-      setGenerating(false)
-    }
-  }
 
   async function handleManualSave() {
     let hex = ""
@@ -134,13 +111,9 @@ function OpsKeyManagerCard({
             </Badge>
           </div>
           <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-            基于 Ed25519 非对称签名的零信任架构：Hub 与安装向导仅持有<strong>公钥</strong>，<strong>私钥</strong>永远留在管理员浏览器本地，即便 Hub 数据库泄露也无法向 Agent 伪造任何远程指令。
+            在管理员电脑的受保护目录运行 <code>monitor-agent ops-keygen ops-key.pem</code>，将输出的公钥填在下方。私钥文件由本机签名器使用。
           </p>
         </div>
-        <Button size="sm" variant="secondary" disabled={generating} onClick={handleGenerate}>
-          <Sparkles className="size-3.5" />
-          {generating ? "生成中…" : "在浏览器本地生成 Ed25519 密钥对"}
-        </Button>
       </div>
 
       <Field
@@ -175,68 +148,6 @@ function OpsKeyManagerCard({
         )}
       </div>
 
-      {generated && (
-        <Dialog open onOpenChange={(o) => !o && setGenerated(null)}>
-          <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl">
-            <DialogHeader>
-              <DialogTitle className="flex items-center gap-2">
-                <KeyRound className="size-4 text-primary" />
-                <span>请立即下载保存管理员 Ed25519 私钥</span>
-              </DialogTitle>
-              <DialogDescription className="leading-relaxed">
-                公钥已自动保存至 Hub，私钥已解锁至当前标签页内存。<strong>Hub 服务器绝不保存私钥</strong>，关闭此弹窗后无法再次导出，请务必妥善保管！
-              </DialogDescription>
-            </DialogHeader>
-
-            <div className="space-y-4 text-xs">
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between font-medium">
-                  <span>管理员私钥 (PEM)</span>
-                  <div className="flex items-center gap-1.5">
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="outline"
-                      onClick={() => copy(generated.privateKeyPem, "已复制管理员私钥 PEM")}
-                    >
-                      <Copy className="size-3" /> 复制私钥
-                    </Button>
-                    <Button
-                      type="button"
-                      size="xs"
-                      onClick={() => downloadTextFile("lee-probe-ops-ed25519.pem", generated.privateKeyPem)}
-                    >
-                      <Download className="size-3" /> 下载 .pem 文件
-                    </Button>
-                  </div>
-                </div>
-                <Command>{generated.privateKeyPem.trim()}</Command>
-              </div>
-
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between font-medium">
-                  <span>Agent 启动参数 / 环境变量绑定方式</span>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="ghost"
-                    onClick={() => copy(`--admin-pubkey ${generated.pubkeyHex}`, "已复制 --admin-pubkey 参数")}
-                  >
-                    <Copy className="size-3" /> 复制参数
-                  </Button>
-                </div>
-                <Command>{`# 新装或重装节点：安装对话框已自动勾选注入此公钥\n--admin-pubkey ${generated.pubkeyHex}\n\n# 或写入已有节点的 Agent 环境配置文件：\nMONITOR_ADMIN_PUBKEY=${generated.pubkeyHex}`}</Command>
-              </div>
-            </div>
-
-            <DialogFooter className="border-t pt-4">
-              <Button type="button" onClick={() => setGenerated(null)}>
-                我已下载并妥善保存私钥
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
-      )}
     </Card>
   )
 }
@@ -246,6 +157,7 @@ function ApiKeysCard({ site, onKeyIssued }: { site: string; onKeyIssued?: (key: 
   const [name, setName] = useState("")
   const [scopeMetrics, setScopeMetrics] = useState(true)
   const [scopeRead, setScopeRead] = useState(true)
+  const [scopeWidget, setScopeWidget] = useState(false)
   const [creating, setCreating] = useState(false)
   const [newlyCreated, setNewlyCreated] = useState<{ name: string; key: string; scopes: string } | null>(null)
   const [deleting, setDeleting] = useState<ApiKeyItem | null>(null)
@@ -266,7 +178,7 @@ function ApiKeysCard({ site, onKeyIssued }: { site: string; onKeyIssued?: (key: 
   async function createKey(e: React.FormEvent) {
     e.preventDefault()
     if (!name.trim()) return toast.error("请填写密钥用途名称，例如 Grafana")
-    const scopes = [scopeMetrics && "metrics", scopeRead && "read"].filter(Boolean).join(",")
+    const scopes = [scopeMetrics && "metrics", scopeRead && "read", scopeWidget && "widget"].filter(Boolean).join(",")
     if (!scopes) return toast.error("请至少勾选一项访问权限")
     setCreating(true)
     try {
@@ -275,7 +187,7 @@ function ApiKeysCard({ site, onKeyIssued }: { site: string; onKeyIssued?: (key: 
         body: JSON.stringify({ name: name.trim(), scopes }),
       })
       setNewlyCreated({ name: res.name, key: res.key, scopes: res.scopes })
-      if (res.scopes.includes("read")) onKeyIssued?.(res.key)
+      if (res.scopes.split(",").every((scope) => scope === "widget")) onKeyIssued?.(res.key)
       setName("")
       toast.success("只读 API 密钥已签发，请复制保存")
       load()
@@ -372,6 +284,15 @@ function ApiKeysCard({ site, onKeyIssued }: { site: string; onKeyIssued?: (key: 
               className="accent-primary"
             />
             <span>舰队 OpenAPI (<code>read</code>)</span>
+          </label>
+          <label className="inline-flex cursor-pointer items-center gap-1.5">
+            <input
+              type="checkbox"
+              checked={scopeWidget}
+              onChange={(e) => setScopeWidget(e.target.checked)}
+              className="accent-primary"
+            />
+            <span>小组件 (<code>widget</code>)</span>
           </label>
         </div>
         <Button type="submit" size="sm" className="h-9" disabled={creating}>
@@ -476,27 +397,8 @@ function ApiKeysCard({ site, onKeyIssued }: { site: string; onKeyIssued?: (key: 
 function ScriptableWidgetFold({ site, initialKey }: { site: string; initialKey: string }) {
   const origin = site.replace(/\/$/, "")
   const [apiKey, setApiKey] = useState(initialKey)
-  const [serverCode, setServerCode] = useState("")
-  const [fetching, setFetching] = useState(false)
-
-  const code = serverCode || buildScriptableWidget(origin, apiKey)
-  const endpointUrl = scriptableEndpoint(origin, apiKey)
-
-  async function pullFromHub() {
-    setFetching(true)
-    try {
-      const text = await fetchScriptableWidget(apiKey)
-      if (text.trim()) {
-        setServerCode(text)
-        toast.success("已从 Hub 拉取最新 Scriptable 小组件脚本")
-      }
-    } catch {
-      setServerCode("")
-      toast.info("已使用本地生成的标准 Scriptable 脚本模板")
-    } finally {
-      setFetching(false)
-    }
-  }
+  const code = buildScriptableWidget(origin, apiKey)
+  const endpointUrl = scriptableEndpoint(origin)
 
   return (
     <AdvancedFold
@@ -507,25 +409,18 @@ function ScriptableWidgetFold({ site, initialKey }: { site: string; initialKey: 
       <div className="space-y-3">
         <div className="flex flex-wrap items-end gap-2">
           <Field
-            label="填入只读 OpenAPI 密钥 (lp_...)"
-            hint="请在上方「只读 OpenAPI 密钥」签发勾选了 read 权限的 lp_... 令牌粘贴到此处，脚本将自动嵌入你的专属地址与凭证"
+            label="填入小组件密钥 (lp_...)"
+            hint="在上方签发仅勾选 widget 的令牌。脚本会在本机嵌入站点地址和密钥。"
             className="min-w-56 flex-1"
           >
             <Input
               spellCheck={false}
               className="font-mono text-xs"
               value={apiKey}
-              onChange={(e) => {
-                setApiKey(e.target.value)
-                setServerCode("")
-              }}
+              onChange={(e) => setApiKey(e.target.value)}
               placeholder="lp_..."
             />
           </Field>
-          <Button type="button" size="sm" variant="outline" className="h-9" disabled={fetching} onClick={pullFromHub}>
-            <RefreshCw className={`size-3.5 ${fetching ? "animate-spin" : ""}`} />
-            {fetching ? "获取中…" : "从 Hub 同步模板"}
-          </Button>
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -549,7 +444,7 @@ function ScriptableWidgetFold({ site, initialKey }: { site: string; initialKey: 
               variant="ghost"
               onClick={() => copy(endpointUrl, "已复制 /api/v1/scriptable.js 直链")}
             >
-              复制直链
+              复制无密钥模板链接
             </Button>
           </div>
         </div>
@@ -562,7 +457,7 @@ function ScriptableWidgetFold({ site, initialKey }: { site: string; initialKey: 
 
 export function SettingsTab({ site, onSaved }: { site: string; onSaved: () => void }) {
   const { s, set, save } = useSettings()
-  const [issuedReadKey, setIssuedReadKey] = useState("")
+  const [issuedWidgetKey, setIssuedWidgetKey] = useState("")
   const iconPicker = useRef<HTMLInputElement>(null)
   if (!s) return null
   const cdnOnly = s.origin_cdn_only === "on"
@@ -760,7 +655,7 @@ export function SettingsTab({ site, onSaved }: { site: string; onSaved: () => vo
 
       <ApiKeysCard
         site={String(s.site_url || site || location.origin)}
-        onKeyIssued={setIssuedReadKey}
+        onKeyIssued={setIssuedWidgetKey}
       />
 
       <AdvancedFold
@@ -785,9 +680,9 @@ export function SettingsTab({ site, onSaved }: { site: string; onSaved: () => vo
       </AdvancedFold>
 
       <ScriptableWidgetFold
-        key={issuedReadKey || "default"}
+        key={issuedWidgetKey || "default"}
         site={String(s.site_url || site || location.origin)}
-        initialKey={issuedReadKey}
+        initialKey={issuedWidgetKey}
       />
     </div>
   )

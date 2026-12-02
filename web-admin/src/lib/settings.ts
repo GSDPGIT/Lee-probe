@@ -129,7 +129,7 @@ export function useSettings(quiet = false, enabled = true) {
         const fresh = await api<Settings>("/settings")
         setS((old) => {
           const next = { ...old }
-          for (const key of [...Object.keys(patch), "your_address", "timezone_offset", "backup_last_at", "backup_last_status"]) {
+          for (const key of [...Object.keys(patch), "your_address", "timezone_offset", "backup_last_at", "backup_last_success_at", "backup_last_status", "backup_last_filename", "backup_last_sha256", "backup_last_target"]) {
             next[key] = fresh[key]
           }
           for (const [key, value] of Object.entries(fresh)) if (key.endsWith("_set")) next[key] = value

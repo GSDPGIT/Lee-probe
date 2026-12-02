@@ -221,7 +221,7 @@ impl Collector {
             unlocks: Vec::new(),
             pve: None,
             ssh_failed: None,
-            ssh_alert_ip: None,
+            ssh_status: None,
             ups: None,
             zfs: Vec::new(),
         }

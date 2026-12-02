@@ -17,7 +17,7 @@ use tracing::{debug, info, warn};
 
 use crate::agent_ws::{self, Agent};
 use crate::auth::{
-    authed, client_ip, current_session, hash_password, issue_session, issued_at, random_token,
+    authed, client_ip, current_session, hash_password, issue_password_session, issued_at, random_token,
     session_user, with_cookies,
 };
 use crate::db::{self, Db, Node, NodePatch, PingTask, Traffic, TrafficPatch};
@@ -548,6 +548,13 @@ impl Serialize for MetricsView<'_> {
                 if let Some(smart) = self.report.smart() {
                     map.serialize_entry(key, smart)?;
                 }
+            } else if key == "ssh_failed" {
+                if let Some(failed) = self.report.figure(key) {
+                    map.serialize_entry(key, failed)?;
+                }
+                if let Some(status) = self.full.then(|| self.report.ssh_status()).flatten() {
+                    map.serialize_entry("ssh_status", status)?;
+                }
             } else if key == "unlocks" {
                 if let Some(unlocks) = self.report.unlocks() {
                     map.serialize_entry(key, unlocks)?;
@@ -838,16 +845,43 @@ fn with_scoped_nodes<T>(
     Ok(f(&views))
 }
 
-fn scoped_snapshot(app: &App, meta: &db::SessionMeta) -> String {
+fn scoped_snapshot(app: &App, meta: &db::SessionMeta, gzip: bool) -> Frame {
     #[derive(serde::Serialize)]
     struct ScopedSnapshot<'a, 'b> {
         admin: bool,
         nodes: &'a [NodeView<'b>],
     }
-    with_scoped_nodes(app, meta, |views| {
-        serde_json::to_string(&ScopedSnapshot { admin: false, nodes: views }).unwrap_or_default()
-    })
-    .unwrap_or_else(|_| r#"{"admin":false,"nodes":[]}"#.to_owned())
+    let key = meta.allowed_groups.trim().to_ascii_lowercase();
+    let now = Utc::now().timestamp_millis();
+    let fresh = |frame: &Frame| now >= frame.at && now - frame.at < SNAPSHOT_TTL_MS;
+    {
+        let frames = app.scoped_frames.read().unwrap_or_else(|e| e.into_inner());
+        if let Some(frame) = frames.get(&key).filter(|f| fresh(f) && (!gzip || f.gzip.is_some())) {
+            return frame.clone();
+        }
+    }
+    let mut frames = app.scoped_frames.write().unwrap_or_else(|e| e.into_inner());
+    if frames.len() >= 64 && !frames.contains_key(&key) {
+        frames.retain(|_, frame| fresh(frame));
+        if frames.len() >= 64 {
+            frames.clear();
+        }
+    }
+    let frame = frames.entry(key).or_default();
+    if !fresh(frame) || frame.json.is_empty() {
+        let text = with_scoped_nodes(app, meta, |views| {
+            serde_json::to_string(&ScopedSnapshot { admin: false, nodes: views }).unwrap_or_default()
+        })
+        .unwrap_or_else(|_| r#"{"admin":false,"nodes":[]}"#.to_owned());
+        *frame = Frame { at: now, json: text.into(), gzip: None };
+    }
+    if gzip && frame.gzip.is_none() {
+        let mut out = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        if std::io::Write::write_all(&mut out, frame.json.as_bytes()).is_ok() {
+            frame.gzip = out.finish().ok().map(Into::into);
+        }
+    }
+    frame.clone()
 }
 
 pub async fn nodes(State(app): State<Shared>, headers: HeaderMap) -> Response {
@@ -859,7 +893,7 @@ pub async fn nodes(State(app): State<Shared>, headers: HeaderMap) -> Response {
                     (header::CONTENT_TYPE, "application/json"),
                     (header::CACHE_CONTROL, "no-store, no-transform"),
                 ],
-                scoped_snapshot(&app, meta),
+                axum::body::Bytes::from(scoped_snapshot(&app, meta, false).json),
             )
                 .into_response();
         }
@@ -1311,7 +1345,7 @@ pub const MAX_FRAME: usize = 64 * 1024;
 const SNAPSHOT_TTL_MS: i64 = 1_900;
 
 /// One audience's node list, as every browser stream and `/api/nodes` send it.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Frame {
     /// The millisecond it was built.
     at: i64,
@@ -1415,6 +1449,9 @@ fn live_gzip(app: &App) -> axum::body::Bytes {
 /// Drops the cached frames so the next push rebuilds. Without it a node just
 /// added in the panel would disappear from the list until the frame expires.
 pub(crate) fn invalidate_snapshot(app: &App) {
+    if let Ok(mut scopes) = app.scoped_frames.write() {
+        scopes.clear();
+    }
     for frame in write_snapshot(app).iter_mut() {
         frame.at = 0;
     }
@@ -1472,11 +1509,47 @@ static PUBLIC_STREAM_GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::cons
 
 const SEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-fn stream_slot(session: Option<&str>) -> Result<Option<tokio::sync::SemaphorePermit<'static>>, ()> {
-    if session.is_some() {
-        return Ok(None);
+const AUTH_STREAMS: usize = 128;
+const STREAMS_PER_USER: usize = 8;
+static AUTH_STREAM_GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(AUTH_STREAMS);
+
+fn account_streams() -> &'static std::sync::Mutex<std::collections::HashMap<i64, usize>> {
+    static COUNTS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<i64, usize>>> =
+        std::sync::OnceLock::new();
+    COUNTS.get_or_init(Default::default)
+}
+
+struct StreamSlot {
+    _permit: tokio::sync::SemaphorePermit<'static>,
+    user_id: Option<i64>,
+}
+
+impl Drop for StreamSlot {
+    fn drop(&mut self) {
+        if let Some(id) = self.user_id {
+            let mut users = crate::db::lock(account_streams());
+            if let Some(count) = users.get_mut(&id) {
+                *count -= 1;
+                if *count == 0 {
+                    users.remove(&id);
+                }
+            }
+        }
     }
-    PUBLIC_STREAM_GATE.try_acquire().map(Some).map_err(|_| ())
+}
+
+fn stream_slot(user_id: Option<i64>) -> Result<StreamSlot, ()> {
+    let gate = if user_id.is_some() { &AUTH_STREAM_GATE } else { &PUBLIC_STREAM_GATE };
+    let permit = gate.try_acquire().map_err(|_| ())?;
+    if let Some(id) = user_id {
+        let mut users = crate::db::lock(account_streams());
+        let count = users.entry(id).or_default();
+        if *count >= STREAMS_PER_USER {
+            return Err(());
+        }
+        *count += 1;
+    }
+    Ok(StreamSlot { _permit: permit, user_id })
 }
 
 fn stream_viewer(app: &App, headers: &HeaderMap) -> Option<Option<String>> {
@@ -1495,7 +1568,14 @@ pub async fn live_ws(
     let Some(session) = stream_viewer(&app, &headers) else {
         return cors_public(answer(StatusCode::UNAUTHORIZED, "需要登录后查看"));
     };
-    let Ok(slot) = stream_slot(session.as_deref()) else {
+    let user_id = match session.as_deref() {
+        Some(hash) => match app.db.session_meta(hash) {
+            Some(meta) => Some(meta.user_id),
+            None => return answer(StatusCode::UNAUTHORIZED, "需要登录后查看"),
+        },
+        None => None,
+    };
+    let Ok(slot) = stream_slot(user_id) else {
         return cors_public(answer(StatusCode::SERVICE_UNAVAILABLE, "同时在线的访客太多，请稍后再试"));
     };
     let is_public = session.is_none();
@@ -1598,13 +1678,10 @@ async fn stream_live(app: Shared, mut socket: WebSocket, session: Option<String>
                 }
             }
             LiveAudience::Scoped(meta) => {
-                let text = scoped_snapshot(&app, &meta);
-                if gzip {
-                    let mut packed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-                    let _ = std::io::Write::write_all(&mut packed, text.as_bytes());
-                    Message::Binary(packed.finish().unwrap_or_default().into())
-                } else {
-                    Message::Text(text.into())
+                let frame = scoped_snapshot(&app, &meta, gzip);
+                match frame.gzip.filter(|_| gzip) {
+                    Some(packed) => Message::Binary(packed),
+                    None => Message::Text(frame.json),
                 }
             }
         };
@@ -1701,6 +1778,7 @@ struct SlowMetricsDigest<'a> {
     services: Option<&'a [agent_ws::ServiceStatus]>,
     smart: Option<&'a [agent_ws::SmartInfo]>,
     ssh_failed: Option<&'a serde_json::Number>,
+    ssh_status: Option<&'a str>,
     unlocks: Option<&'a [agent_ws::UnlockInfo]>,
     ups: Option<&'a agent_ws::UpsInfo>,
     zfs: Option<&'a [agent_ws::ZfsPool]>,
@@ -1799,6 +1877,7 @@ fn node_delta_hashes(v: &NodeView<'_>) -> (u64, u64) {
             services: r.services(),
             smart: r.smart(),
             ssh_failed: r.figure("ssh_failed"),
+            ssh_status: mv.full.then(|| r.ssh_status()).flatten(),
             unlocks: r.unlocks(),
             ups: r.ups(),
             zfs: r.zfs(),
@@ -2391,7 +2470,7 @@ pub async fn me(State(app): State<Shared>, headers: HeaderMap) -> Response {
         Some(ViewerUser(meta)) => (meta.role.clone(), meta.username.clone(), meta.allowed_groups_list()),
         None => (String::new(), String::new(), Vec::new()),
     };
-    let github = app.db.get("github_client_id").is_some_and(|v| !v.is_empty());
+    let github = crate::auth::github_enabled(&app);
     let body = Json(json!({
         "authed": authed_now,
         "role": role,
@@ -2455,7 +2534,7 @@ const REGISTER_WINDOW: i64 = 3600;
 ///
 /// Without it, whoever holds the key for the hour could fill the node table. A
 /// hundred is well beyond a plausible batch and well short of a problem.
-const REGISTER_LIMIT: i64 = 100;
+pub(crate) const REGISTER_LIMIT: i64 = 100;
 
 /// The header in which `install.sh` sends the token the machine already holds.
 const HELD_TOKEN: &str = "x-node-token";
@@ -2521,34 +2600,6 @@ pub async fn agent_register(
     let closed = || {
         answer(StatusCode::FORBIDDEN, "registration is closed; open a new window from the panel's node list")
     };
-    let until = register_until(&app);
-    let open = left_of(until, Utc::now().timestamp()) > 0;
-    let Some(key) = app.db.get("register_key").filter(|k| open && !k.is_empty()) else {
-        return closed();
-    };
-    let key_ok = agent_ws::bearer(&headers).is_some_and(|provided| {
-        let a = <sha2::Sha256 as sha2::Digest>::digest(provided.as_bytes());
-        let b = <sha2::Sha256 as sha2::Digest>::digest(key.as_bytes());
-        a.iter().zip(b.iter()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
-    });
-    if !key_ok {
-        // Only an incorrect key counts against the address. With the window
-        // closed there is no secret to guess, and counting then would let anyone
-        // lock an address they name in `X-Forwarded-For` out of the sign-in page.
-        app.registrations.record_failure(ip);
-        return closed();
-    }
-    match app.db.nodes_created_since(until - REGISTER_WINDOW) {
-        Ok(n) if n >= REGISTER_LIMIT => {
-            return answer(
-                StatusCode::FORBIDDEN,
-                "this window has registered enough nodes; open a new window from the panel's node list",
-            )
-        }
-        Err(e) => return script_fail(e),
-        Ok(_) => {}
-    }
-
     // The name comes from a machine not yet vouched for, and is shown to every
     // visitor until the operator renames the node. Trimmed last: a name made of
     // markup characters and spaces must come out empty, not as a blank, and
@@ -2562,12 +2613,21 @@ pub async fn agent_register(
         Err(e) => return script_fail(e),
     };
     let token = random_token();
-    match app.db.create_node(&node, &token) {
-        Ok(_) => {
+    match app.db.register_node(agent_ws::bearer(&headers).unwrap_or_default(), &node, &token) {
+        Ok(db::Registration::Created) => {
             app.registrations.clear(ip);
             invalidate_snapshot(&app);
             token.into_response()
         }
+        Ok(db::Registration::Closed) => closed(),
+        Ok(db::Registration::WrongKey) => {
+            app.registrations.record_failure(ip);
+            closed()
+        }
+        Ok(db::Registration::Full) => answer(
+            StatusCode::FORBIDDEN,
+            "this window has registered enough nodes; open a new window from the panel's node list",
+        ),
         Err(e) => script_fail(e),
     }
 }
@@ -2586,8 +2646,8 @@ pub async fn open_register(_: Admin, State(app): State<Shared>, headers: HeaderM
         return answer(StatusCode::FORBIDDEN, refusal);
     }
     let key = random_token();
-    let until = (Utc::now().timestamp() + REGISTER_WINDOW).to_string();
-    match app.db.set("register_key", &key).and_then(|()| app.db.set("register_until", &until)) {
+    let until = Utc::now().timestamp() + REGISTER_WINDOW;
+    match app.db.set_registration_window(&key, until) {
         Ok(()) => Json(json!({"register_key": key, "register_left": REGISTER_WINDOW})).into_response(),
         Err(e) => fail(e),
     }
@@ -2615,8 +2675,8 @@ const REGISTER_SKEW: i64 = 300;
 /// time, read before NTP corrects it -- and counts as closed: taken at face
 /// value, a window opened eight hours fast would admit the key for nine hours
 /// once the clock is corrected.
-fn left_of(until: i64, now: i64) -> i64 {
-    let left = until - now;
+pub(crate) fn left_of(until: i64, now: i64) -> i64 {
+    let left = until.saturating_sub(now);
     if left > REGISTER_WINDOW + REGISTER_SKEW {
         0
     } else {
@@ -2631,7 +2691,7 @@ fn register_until(app: &App) -> i64 {
 
 /// Closes the window early, before the hour elapses.
 pub async fn close_register(_: Admin, State(app): State<Shared>) -> Response {
-    match app.db.set("register_key", "").and_then(|()| app.db.set("register_until", "0")) {
+    match app.db.set_registration_window("", 0) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => fail(e),
     }
@@ -3045,11 +3105,33 @@ pub async fn patch_traffic(
     }
 }
 
-pub async fn ping_tasks_view(_: ViewerUser, State(app): State<Shared>) -> Response {
-    match app.db.ping_tasks() {
-        Ok(tasks) => Json(json!({"tasks": tasks})).into_response(),
-        Err(e) => fail(e),
+pub async fn ping_tasks_view(user: ViewerUser, State(app): State<Shared>) -> Response {
+    let mut tasks = match app.db.ping_tasks() {
+        Ok(tasks) => tasks,
+        Err(e) => return fail(e),
+    };
+    if user.0.role != "admin" {
+        let nodes = match app.db.nodes() {
+            Ok(nodes) => nodes,
+            Err(e) => return fail(e),
+        };
+        let ids: std::collections::HashSet<_> = nodes.iter()
+            .filter(|node| user.0.allows_group(&node.group))
+            .map(|node| node.id)
+            .collect();
+        tasks.retain_mut(|task| {
+            let total = task.nodes.len();
+            task.nodes.retain(|id| ids.contains(id));
+            if task.nodes.len() != total {
+                // These fields hold the latest report across all assignments.
+                task.last_status = None;
+                task.last_cert_days = None;
+                task.last_jitter = None;
+            }
+            !task.nodes.is_empty()
+        });
     }
+    Json(json!({"tasks": tasks})).into_response()
 }
 
 #[cfg(test)]
@@ -3300,11 +3382,12 @@ const READABLE_SETTINGS: &[&str] = &[
     "github_client_id",
     "github_allowed_users",
     "oidc_name",
+    "oidc_issuer",
     "oidc_auth_url",
     "oidc_token_url",
     "oidc_userinfo_url",
     "oidc_client_id",
-    "oidc_allowed_users",
+    "oidc_admin_subjects",
     "retention_days",
     "theme",
     "github_proxy",
@@ -3504,58 +3587,121 @@ pub async fn db_backup(_: Admin, State(app): State<Shared>) -> Response {
     }
 }
 
-/// Replaces the live database with an uploaded backup, one chunk per request.
-///
-/// The upload streams to a file beside the database and is validated in full
-/// before a single page is copied; see `Db::check_backup`. Afterwards every
-/// session in the restored file is dropped and the caller is issued a new one: a
-/// backup carries the session rows it held when taken, and restoring it must not
-/// revive logged-out sessions.
+#[derive(Deserialize)]
+pub struct ChunkRequest {
+    upload_id: String,
+    #[serde(flatten)]
+    chunk: Chunk,
+}
+
+struct UploadSlot {
+    id: String,
+    session: String,
+    total: u64,
+    updated: std::time::Instant,
+}
+
+static RESTORE_UPLOAD: tokio::sync::Mutex<Option<UploadSlot>> = tokio::sync::Mutex::const_new(None);
+static RESTORE_APPLY: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+static THEME_UPLOAD: tokio::sync::Mutex<Option<UploadSlot>> = tokio::sync::Mutex::const_new(None);
+static THEME_APPLY: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
+struct UploadTarget {
+    slot: &'static tokio::sync::Mutex<Option<UploadSlot>>,
+    limit: u64,
+    incoming: String,
+    staged: String,
+}
+
+enum UploadedChunk {
+    Pending(u64),
+    Ready(String),
+}
+
+async fn accept_chunk(
+    app: &App,
+    headers: &HeaderMap,
+    query: ChunkRequest,
+    body: axum::body::Body,
+    target: UploadTarget,
+) -> Result<UploadedChunk, Response> {
+    let Some(session) = current_session(headers) else {
+        return Err(answer(StatusCode::UNAUTHORIZED, "请重新登录"));
+    };
+    let chunk = &query.chunk;
+    if chunk.total == 0 || chunk.total > target.limit || chunk.offset >= chunk.total {
+        return Err(bad("分片位置或文件大小无效"));
+    }
+    let id = &query.upload_id;
+    if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(bad("无效的上传标识"));
+    }
+    let mut state = target.slot.lock().await;
+    let path = &target.incoming;
+    if state.as_ref().is_some_and(|old| old.updated.elapsed() > std::time::Duration::from_secs(300)) {
+        let _ = std::fs::remove_file(path);
+        *state = None;
+    }
+    if chunk.offset == 0 && state.as_ref().is_none_or(|old| old.session == session) {
+        *state = Some(UploadSlot {
+            id: id.clone(), session: session.clone(), total: chunk.total, updated: std::time::Instant::now(),
+        });
+    }
+    let Some(active) = state.as_mut().filter(|old| old.id == *id && old.session == session && old.total == chunk.total) else {
+        return Err(answer(StatusCode::CONFLICT, "分片不属于当前上传会话，请重新开始"));
+    };
+    active.updated = std::time::Instant::now();
+    let received = match tokio::time::timeout(std::time::Duration::from_secs(60), receive(path, chunk, target.limit, body)).await {
+        Ok(Ok(received)) => received,
+        Ok(Err(error)) => return Err(fail(error)),
+        Err(_) => {
+            let _ = std::fs::remove_file(path);
+            *state = None;
+            return Err(answer(StatusCode::REQUEST_TIMEOUT, "分片上传超时，请重新开始"));
+        }
+    };
+    if received < chunk.total {
+        return Ok(UploadedChunk::Pending(received));
+    }
+
+    if !app.db.session_meta(&session).is_some_and(|meta| meta.role == "admin") {
+        let _ = std::fs::remove_file(path);
+        *state = None;
+        return Err(answer(StatusCode::UNAUTHORIZED, "应用前会话已失效"));
+    }
+    *state = None;
+    if let Err(error) = std::fs::rename(path, &target.staged) {
+        let _ = std::fs::remove_file(path);
+        return Err(fail(error));
+    }
+    Ok(UploadedChunk::Ready(target.staged))
+}
+
+/// A restore is bound to an upload id and its originating admin session.
 pub async fn db_restore(
     _: Admin,
     State(app): State<Shared>,
-    Query(chunk): Query<Chunk>,
+    Query(query): Query<ChunkRequest>,
     headers: HeaderMap,
     body: axum::body::Body,
 ) -> Response {
-    // One fixed path, which is what allows the file's own length to constitute
-    // the entire protocol.
-    // ponytail: one upload in flight per hub. Two started simultaneously land on
-    // this same name, and equal-sized chunks align their offsets, so they splice
-    // rather than collide. The cost is a failed upload; distinguishing them would
-    // require the upload id the protocol deliberately omits.
-    let path = format!("{}.upload", app.db.file());
-    let received = match receive(&path, &chunk, MAX_RESTORE, body).await {
-        Ok(received) => received,
-        Err(e) => return fail(e),
+    let Ok(permit) = RESTORE_APPLY.try_acquire() else {
+        return answer(StatusCode::CONFLICT, "另一项恢复正在应用");
     };
-    if received < chunk.total {
-        return Json(json!({"received": received})).into_response();
-    }
-
-    // Moved off the upload name before a byte is read. Splicing costs an upload;
-    // what it must not cost is the live database, which without this it could:
-    // the other upload would continue appending through its own handle while
-    // `check_backup` reads the file and the page copy follows, and SQLite cannot
-    // observe a write it did not make. A file that passed every gate would then
-    // be copied over in a different state. Afterwards the other upload's next
-    // chunk finds nothing and is told to restart, which is the error it already
-    // has for an upload that disappeared.
-    //
-    // ponytail: the rename itself is not covered by a test. What it changes is
-    // which path is open during the read, and reaching that would require a
-    // second upload landing inside the copy. What is verified afterwards is that
-    // neither name is left behind, in
-    // `a_finished_restore_leaves_no_scratch_file_behind`.
-    let source = scratch_path(&app, "restoring");
-    if let Err(e) = std::fs::rename(&path, &source) {
-        let _ = std::fs::remove_file(&path);
-        return fail(e);
-    }
-
-    match restore(&app, &source).await.and_then(|()| issue_session(&app, &headers)) {
-        Ok(cookie) => with_cookies(Json(json!({"ok": true})), [cookie]),
-        Err(e) => fail(e),
+    let target = UploadTarget {
+        slot: &RESTORE_UPLOAD,
+        limit: MAX_RESTORE,
+        incoming: format!("{}.upload", app.db.file()),
+        staged: scratch_path(&app, "restoring"),
+    };
+    let source = match accept_chunk(&app, &headers, query, body, target).await {
+        Ok(UploadedChunk::Ready(source)) => source,
+        Ok(UploadedChunk::Pending(received)) => return Json(json!({"received": received})).into_response(),
+        Err(response) => return response,
+    };
+    match restore(&app, &source, permit).await {
+        Ok(()) => Json(json!({"ok": true, "sign_in_required": true})).into_response(),
+        Err(error) => fail(error),
     }
 }
 
@@ -3563,10 +3709,19 @@ pub async fn db_restore(
 /// when the client disconnects, as a proxy's read timeout does on a large
 /// restore, and shutdown drops it after `DRAIN`; a blocking task runs to the end
 /// either way, so the copy cannot complete without the cleanup that follows it.
-async fn restore(app: &Shared, source: &str) -> Result<(), anyhow::Error> {
+async fn restore(app: &Shared, source: &str, permit: tokio::sync::SemaphorePermit<'static>) -> Result<(), anyhow::Error> {
     let (app, source) = (app.clone(), source.to_owned());
     tokio::task::spawn_blocking(move || {
-        let outcome = app.db.check_backup(&source).and_then(|()| app.db.restore_from(&source));
+        let _permit = permit;
+        let outcome = (|| -> anyhow::Result<()> {
+            app.db.check_backup(&source)?;
+            let staged = rusqlite::Connection::open(&source)?;
+            staged.execute_batch(
+                "BEGIN; DELETE FROM session; DELETE FROM webpush_subscription WHERE scope = 'admin'; COMMIT; PRAGMA wal_checkpoint(TRUNCATE);",
+            )?;
+            drop(staged);
+            app.db.restore_from(&source)
+        })();
         // SQLite writes a -wal and a -shm beside any file it opens in WAL mode,
         // and a plain copy of a running hub's database is exactly that. They are
         // removed when the connection closes cleanly; these three lines cover the
@@ -3588,7 +3743,7 @@ async fn restore(app: &Shared, source: &str) -> Result<(), anyhow::Error> {
         // Held readings belong to the database just replaced.
         app.readings.lock().unwrap_or_else(|e| e.into_inner()).clear();
         invalidate_snapshot(&app);
-        app.db.drop_all_sessions()
+        Ok(())
     })
     .await?
 }
@@ -3621,33 +3776,29 @@ pub async fn db_vacuum(_: Admin, State(app): State<Shared>) -> Response {
 pub async fn upload_theme(
     _: Admin,
     State(app): State<Shared>,
-    Query(chunk): Query<Chunk>,
+    Query(query): Query<ChunkRequest>,
+    headers: HeaderMap,
     body: axum::body::Body,
 ) -> Response {
-    let path = app.themes.join(".upload.tar.gz");
-    let name = path.to_string_lossy().into_owned();
-    let received = match receive(&name, &chunk, MAX_THEME, body).await {
-        Ok(received) => received,
-        Err(e) => return fail(e),
+    let Ok(permit) = THEME_APPLY.try_acquire() else {
+        return answer(StatusCode::CONFLICT, "另一项主题安装正在应用");
     };
-    if received < chunk.total {
-        return Json(json!({"received": received})).into_response();
-    }
-
-    // Moved off the shared upload name for the same reason as the restore path: a
-    // second upload landing on it could continue writing while this archive is
-    // read, leaving the unpacker reading a file changed beneath it. Named so
-    // `valid_short` still rejects it, keeping a partial archive out of the theme
-    // list.
-    let source = app.themes.join(format!(".installing-{}.tar.gz", &random_token()[..16]));
-    if let Err(e) = std::fs::rename(&path, &source) {
-        let _ = std::fs::remove_file(&path);
-        return fail(e);
-    }
+    let target = UploadTarget {
+        slot: &THEME_UPLOAD,
+        limit: MAX_THEME,
+        incoming: app.themes.join(".upload.tar.gz").to_string_lossy().into_owned(),
+        staged: app.themes.join(format!(".installing-{}.tar.gz", &random_token()[..16])).to_string_lossy().into_owned(),
+    };
+    let source = match accept_chunk(&app, &headers, query, body, target).await {
+        Ok(UploadedChunk::Ready(source)) => source,
+        Ok(UploadedChunk::Pending(received)) => return Json(json!({"received": received})).into_response(),
+        Err(response) => return response,
+    };
 
     // Off the runtime: gunzip plus a few thousand small writes. The archive is
     // removed on the same thread, which outlives a client that disconnects.
     let installed = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
         let installed = std::fs::File::open(&source)
             .map_err(anyhow::Error::from)
             .and_then(|file| crate::frontend::install(&app.themes, file, None));
@@ -4117,7 +4268,24 @@ pub async fn settings(
         "backup_last_at".into(),
         json!(app.db.get("backup_last_at").and_then(|v| v.parse::<i64>().ok()).unwrap_or(0)),
     );
+    let receipt = app.db.get("backup_last_receipt")
+        .and_then(|value| serde_json::from_str::<Value>(&value).ok());
+    out.insert(
+        "backup_last_success_at".into(),
+        json!(receipt.as_ref().and_then(|value| value["uploaded_at"].as_i64())
+            .or_else(|| app.db.get("backup_last_success_at").and_then(|value| value.parse::<i64>().ok()))
+            .unwrap_or_default()),
+    );
     out.insert("backup_last_status".into(), json!(app.db.get("backup_last_status").unwrap_or_default()));
+    if let Some(receipt) = receipt {
+        for (name, field) in [
+            ("backup_last_filename", "filename"),
+            ("backup_last_sha256", "sha256"),
+            ("backup_last_target", "target"),
+        ] {
+            out.insert(name.to_owned(), json!(receipt[field].as_str().unwrap_or_default()));
+        }
+    }
     for secret in [
         "backup_s3_secret_key",
         "backup_webdav_password",
@@ -4261,6 +4429,12 @@ fn setting_error(app: &App, key: &str, value: &Value) -> Option<String> {
         "ops_pubkey" if !(value.trim().is_empty() || decode_pubkey_32(value).is_some()) => {
             Some("运维签名公钥必须是 32 字节 Ed25519 公钥（64 位十六进制或 Base64）".into())
         }
+        "oidc_issuer" if !(value.trim().is_empty() || crate::auth::oidc_issuer_url(value.trim()).is_some()) => {
+            Some("OIDC 发行者必须是无参数的公网 HTTPS URL".into())
+        }
+        "oidc_admin_subjects" if value.len() > 8192 || value.chars().any(char::is_control) => {
+            Some("OIDC 管理员 sub 名单无效".into())
+        }
         "oidc_auth_url" | "oidc_token_url" | "oidc_userinfo_url"
             if !(value.trim().is_empty() || valid_public_https_url(value)) =>
         {
@@ -4283,6 +4457,8 @@ fn setting_error(app: &App, key: &str, value: &Value) -> Option<String> {
         "rbl_enable" if !matches!(value, "" | "on" | "off") => {
             Some("全局 RBL 巡检开关取值只能是 on 或 off".into())
         }
+        "backup_passphrase" if !value.trim().is_empty() =>
+            crate::backup_remote::validate_passphrase(value).err().map(|error| error.to_string()),
         "backup_schedule" if !matches!(value, "" | "off" | "daily" | "weekly") => {
             Some("自动备份计划只能是 off、daily 或 weekly".into())
         }
@@ -4348,7 +4524,7 @@ pub async fn save_settings(
                 .and_then(|r| r);
             match hashed.and_then(|h| {
                 app.db.replace_password(&h)?;
-                issue_session(&app, &headers)
+                issue_password_session(&app, &headers, &h)
             }) {
                 Ok(cookie) => reissued = cookie,
                 Err(e) => return fail(e),
@@ -4507,14 +4683,10 @@ pub async fn public_status_page(State(app): State<Shared>, Path(slug): Path<Stri
         let mut sla_count = 0usize;
 
         for n in &all_nodes {
-            let matched = if default_public {
-                n.public
-            } else {
-                want_ids.contains(&n.id)
-                    || (n.public
-                        && !n.group.is_empty()
-                        && want_groups.iter().any(|g| g.eq_ignore_ascii_case(&n.group)))
-            };
+            let matched = n.public
+                && (default_public
+                    || want_ids.contains(&n.id)
+                    || (!n.group.is_empty() && want_groups.iter().any(|g| g.eq_ignore_ascii_case(&n.group))));
             if !matched {
                 continue;
             }
@@ -4977,28 +5149,6 @@ pub struct StatusSubscribeBody {
     target: String,
 }
 
-fn valid_public_webhook_url(raw: &str) -> bool {
-    let Ok(url) = reqwest::Url::parse(raw) else { return false };
-    if url.scheme() != "https" {
-        return false;
-    }
-    let Some(host) = url.host_str() else { return false };
-    let bare = host.trim_start_matches('[').trim_end_matches(']').trim_end_matches('.');
-    let lower = bare.to_ascii_lowercase();
-    if lower.is_empty()
-        || lower == "localhost"
-        || lower.ends_with(".localhost")
-        || lower.ends_with(".local")
-        || lower.ends_with(".internal")
-    {
-        return false;
-    }
-    if let Ok(ip) = bare.parse::<IpAddr>() {
-        return agent_ws::public(ip.to_canonical());
-    }
-    lower.contains('.')
-}
-
 /// `POST /api/status-pages/{slug}/subscribe`: visitor self-service webhook subscription.
 pub async fn subscribe_status_page(
     State(app): State<Shared>,
@@ -5021,7 +5171,7 @@ pub async fn subscribe_status_page(
         return cors_public(bad("目前仅支持 webhook 类型的故障通知订阅"));
     }
     let target = raw.target.trim();
-    if target.len() > 1024 || !valid_public_webhook_url(target) {
+    if target.len() > 1024 || crate::egress::public_https_url(target).is_none() {
         return cors_public(bad("请输入合法的公网 HTTPS Webhook 地址"));
     }
     match app.db.create_status_subscriber(&slug, kind, target) {
@@ -5089,7 +5239,10 @@ pub struct PushPingQuery {
 pub async fn list_push_monitors(user: ViewerUser, State(app): State<Shared>) -> Response {
     let reveal = user.0.role == "admin";
     match app.db.push_monitors(reveal) {
-        Ok(monitors) => Json(json!({ "monitors": monitors })).into_response(),
+        Ok(mut monitors) => {
+            monitors.retain(|monitor| user.0.allows_group(&monitor.group_name));
+            Json(json!({ "monitors": monitors })).into_response()
+        }
         Err(e) => fail(e),
     }
 }
@@ -5221,8 +5374,8 @@ pub async fn create_api_key(
     let mut parsed_scopes = Vec::new();
     for part in raw.scopes.split(',').map(str::trim).filter(|s| !s.is_empty()) {
         let lower = part.to_ascii_lowercase();
-        if !matches!(lower.as_str(), "metrics" | "read") {
-            return bad("API Key 权限范围只能包含 metrics 和 read");
+        if !matches!(lower.as_str(), "metrics" | "read" | "widget") {
+            return bad("API Key 权限范围只能包含 metrics、read 和 widget");
         }
         if !parsed_scopes.contains(&lower) {
             parsed_scopes.push(lower);
@@ -5457,6 +5610,32 @@ pub async fn fleet_overview(State(app): State<Shared>, headers: HeaderMap) -> Re
     ))
 }
 
+/// The widget needs only counts and four display rows. Its keys do not grant
+/// access to the fleet payload or Prometheus metrics.
+pub async fn widget_overview(State(app): State<Shared>, headers: HeaderMap) -> Response {
+    if !authorized_for_scope(&app, &headers, "widget") {
+        return answer(StatusCode::UNAUTHORIZED, "需要有效的 widget API Key 或管理员登录");
+    }
+    let nodes = match app.db.nodes() {
+        Ok(nodes) => nodes,
+        Err(e) => return fail(e),
+    };
+    let agents = app.agents.read().unwrap_or_else(|e| e.into_inner());
+    let online = nodes.iter().filter(|node| agents.contains_key(&node.id)).count();
+    let rows: Vec<_> = nodes.iter().take(4).map(|node| {
+        let live = agents.get(&node.id);
+        let cpu = live.and_then(|a| a.metrics.as_ref()?.figure("cpu"));
+        json!({ "name": node.name, "online": live.is_some(), "metrics": { "cpu": cpu } })
+    }).collect();
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({
+            "summary": { "total": nodes.len(), "online": online, "offline": nodes.len() - online },
+            "nodes": rows,
+        })),
+    ).into_response()
+}
+
 // ---- Zero-Trust Ed25519 Signed Remote Ops (`ops_exec` / `ops_result`) ----
 
 #[derive(Deserialize)]
@@ -5492,6 +5671,8 @@ pub struct BatchOpsRequest {
 struct SignedOpsPayload {
     v: u8,
     req_id: String,
+    node: String,
+    deployment: String,
     action: String,
     #[serde(default)]
     target: String,
@@ -5500,6 +5681,7 @@ struct SignedOpsPayload {
 
 struct VerifiedOpsCall {
     req_id: String,
+    identity: agent_ws::OpsIdentity,
     payload_b64: String,
     sig_b64: String,
     pubkey_b64: String,
@@ -5539,27 +5721,29 @@ fn verify_ops_envelope(app: &App, req: &OpsRequest) -> Result<VerifiedOpsCall, (
     let Ok(parsed) = serde_json::from_slice::<SignedOpsPayload>(&payload_bytes) else {
         return Err((StatusCode::BAD_REQUEST, "指令负载 JSON 字段不完整".into()));
     };
-    if parsed.v != 1 {
+    if parsed.v != 2 {
         return Err((StatusCode::BAD_REQUEST, "不支持的指令协议版本".into()));
     }
-    let req_id = parsed.req_id.trim().to_owned();
-    if req_id.is_empty() || req_id.len() > 64 || req_id.chars().any(char::is_control) {
+    let req_id = parsed.req_id;
+    if req_id.is_empty() || req_id.len() > 64
+        || !req_id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_') {
         return Err((StatusCode::BAD_REQUEST, "指令 req_id 不合法".into()));
     }
-    if !matches!(parsed.action.as_str(), "inspect_top" | "restart_unit" | "upgrade_agent") {
+    if !matches!(parsed.action.as_str(), "inspect_top" | "restart_unit") {
         return Err((StatusCode::BAD_REQUEST, "不支持的受控运维动作（仅允许白名单动作）".into()));
     }
     if parsed.target.len() > 128 || parsed.target.chars().any(char::is_control) {
         return Err((StatusCode::BAD_REQUEST, "运维目标参数不合法".into()));
     }
     let now = Utc::now().timestamp();
-    if parsed.exp < now.saturating_sub(5) || parsed.exp > now + 300 {
+    if parsed.exp < now.saturating_sub(86_400) || parsed.exp > now + 300 {
         return Err((StatusCode::BAD_REQUEST, "签名指令已过期或有效期超过上限（最长 300 秒）".into()));
     }
     let pubkey_norm = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(pubkey_bytes);
     let sig_norm = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sig_bytes);
     Ok(VerifiedOpsCall {
         req_id,
+        identity: agent_ws::OpsIdentity { node: parsed.node, deployment: parsed.deployment },
         payload_b64: payload_trimmed.to_owned(),
         sig_b64: sig_norm,
         pubkey_b64: pubkey_norm,
@@ -5567,50 +5751,56 @@ fn verify_ops_envelope(app: &App, req: &OpsRequest) -> Result<VerifiedOpsCall, (
 }
 
 async fn dispatch_ops_to_node(app: Shared, node_id: i64, call: VerifiedOpsCall) -> agent_ws::OpsReply {
-    let key = (node_id, call.req_id.clone());
+    let make_reply = |status: &str, error: &str| agent_ws::OpsReply {
+        req_id: call.req_id.clone(),
+        ok: false,
+        error: error.into(),
+        status: status.into(),
+        data: Value::Null,
+    };
+    let session = app.agents.read().unwrap_or_else(|e| e.into_inner())
+        .get(&node_id).and_then(|agent| {
+            (agent.ops_identity.as_ref() == Some(&call.identity)).then_some(agent.session)
+        });
+    let Some(session) = session else {
+        return make_reply("not_dispatched", "节点离线、未启用签名运维或指令签给了其他节点");
+    };
+    let key = (node_id, session, call.req_id.clone());
     let (tx, rx) = tokio::sync::oneshot::channel();
     {
         let mut waiters = crate::db::lock(&app.ops_waiters);
+        if waiters.contains_key(&key) {
+            return make_reply("unknown", "相同指令正在等待响应。请稍后重查原请求");
+        }
         if waiters.len() >= 512 {
-            return agent_ws::OpsReply {
-                req_id: call.req_id,
-                ok: false,
-                error: "并发远程运维指令过多，请稍后再试".into(),
-                data: Value::Null,
-            };
+            return make_reply("not_dispatched", "并发远程运维指令过多，请稍后再试");
         }
         waiters.insert(key.clone(), tx);
     }
-    if !agent_ws::send_ops_exec(&app, node_id, &call.payload_b64, &call.sig_b64, &call.pubkey_b64) {
+    if !agent_ws::send_ops_exec(&app, node_id, session, &call.payload_b64, &call.sig_b64, &call.pubkey_b64) {
         crate::db::lock(&app.ops_waiters).remove(&key);
-        return agent_ws::OpsReply {
-            req_id: call.req_id,
-            ok: false,
-            error: "节点当前离线或旧版本 Agent 不支持零信任运维通道".into(),
-            data: Value::Null,
-        };
+        return make_reply("not_dispatched", "节点通道繁忙或已断开");
     }
     match tokio::time::timeout(std::time::Duration::from_secs(15), rx).await {
         Ok(Ok(reply)) => reply,
-        Ok(Err(_)) => agent_ws::OpsReply {
-            req_id: call.req_id,
-            ok: false,
-            error: "节点在执行指令期间断开了连接".into(),
-            data: Value::Null,
-        },
+        Ok(Err(_)) => make_reply("unknown", "节点已断开。请保留原签名并重查执行结果"),
         Err(_) => {
             crate::db::lock(&app.ops_waiters).remove(&key);
-            agent_ws::OpsReply {
-                req_id: call.req_id,
-                ok: false,
-                error: "等待节点执行结果超时（15 秒）".into(),
-                data: Value::Null,
-            }
+            make_reply("unknown", "等待结果超时。请保留原签名并重查执行结果")
         }
     }
 }
 
 /// `POST /api/nodes/{id}/ops`: dispatches a browser-signed Ed25519 command to one node.
+pub async fn ops_identity(_: Admin, State(app): State<Shared>, Path(id): Path<i64>) -> Response {
+    let identity = app.agents.read().unwrap_or_else(|e| e.into_inner())
+        .get(&id).and_then(|agent| agent.ops_identity.clone());
+    match identity {
+        Some(identity) => Json(identity).into_response(),
+        None => answer(StatusCode::CONFLICT, "节点离线或未启用签名运维"),
+    }
+}
+
 pub async fn exec_node_ops(
     _: Admin,
     State(app): State<Shared>,
@@ -5629,10 +5819,15 @@ pub async fn exec_node_ops(
             return json_answer(status, json!({ "ok": false, "error": msg, "data": Value::Null }));
         }
     };
-    let reply = dispatch_ops_to_node(app, id, call).await;
+    // Dispatch through a task so a disconnected browser cannot leave a waiter behind.
+    let Ok(reply) = tokio::spawn(dispatch_ops_to_node(app, id, call)).await else {
+        return fail(anyhow::anyhow!("remote operation task stopped"));
+    };
     Json(json!({
+        "req_id": reply.req_id,
         "ok": reply.ok,
         "error": reply.error,
+        "status": reply.status,
         "data": reply.data,
     }))
     .into_response()
@@ -5676,8 +5871,10 @@ pub async fn exec_batch_ops(
                     let reply = dispatch_ops_to_node(hub, item.node_id, call).await;
                     json!({
                         "node_id": item.node_id,
+                        "req_id": reply.req_id,
                         "ok": reply.ok,
                         "error": reply.error,
+                        "status": reply.status,
                         "data": reply.data,
                     })
                 }
@@ -6079,14 +6276,15 @@ mod tests {
             // Not in the backup: it stays until the last chunk has arrived.
             node(&app, "added", true);
 
+            app.db.create_session(&sha256(&"a".repeat(64)), Utc::now().timestamp() + 3_600).unwrap();
             // In two chunks, as the panel sends any backup larger than one.
             let (total, half) = (bytes.len() as u64, bytes.len() / 2);
             let chunk = |offset: u64, piece: &[u8]| {
                 db_restore(
                     Admin,
                     State(app.clone()),
-                    Query(Chunk { offset, total }),
-                    HeaderMap::new(),
+                    Query(ChunkRequest { upload_id: "1".repeat(32), chunk: Chunk { offset, total } }),
+                    [(header::COOKIE, format!("monitor_session={}", "a".repeat(64)).parse().unwrap())].into_iter().collect(),
                     axum::body::Body::from(piece.to_vec()),
                 )
             };
@@ -7377,7 +7575,8 @@ mod tests {
         open_register(Admin, State(app.clone()), panel_headers()).await;
         let key = app.db.get("register_key").unwrap();
         for i in 0..REGISTER_LIMIT {
-            node(&app, &format!("n{i}"), true);
+            let n = Node { name: format!("n{i}"), ..Default::default() };
+            assert!(matches!(app.db.register_node(&key, &n, &random_token()).unwrap(), db::Registration::Created));
         }
         let mut headers = HeaderMap::new();
         headers.insert("authorization", format!("Bearer {key}").parse().unwrap());
@@ -7458,9 +7657,20 @@ mod tests {
     fn anonymous_streams_past_the_gate_are_refused_and_a_session_is_not() {
         let held: Vec<_> = (0..PUBLIC_STREAMS).map(|_| stream_slot(None).expect("up to the limit")).collect();
         assert!(stream_slot(None).is_err(), "the stream past the limit must be refused");
-        assert!(stream_slot(Some("hash")).is_ok(), "a session opens its stream with every slot taken");
+        assert!(stream_slot(Some(0)).is_ok(), "a session opens its stream with every slot taken");
         drop(held);
         assert!(stream_slot(None).is_ok(), "a finished stream gives its slot back");
+    }
+
+    #[test]
+    fn authenticated_realtime_connections_use_per_account_capacity() {
+        let mut held: Vec<_> = (0..STREAMS_PER_USER)
+            .map(|_| stream_slot(Some(73)).expect("up to the user limit"))
+            .collect();
+        assert!(stream_slot(Some(73)).is_err());
+        assert!(stream_slot(Some(74)).is_ok());
+        held.pop();
+        assert!(stream_slot(Some(73)).is_ok());
     }
 
     /// `span` bounds one window; this bounds how many are built concurrently.
@@ -7566,8 +7776,7 @@ mod tests {
     #[tokio::test]
     async fn a_wrong_registration_key_does_not_lock_the_sign_in_page() {
         let app = std::sync::Arc::new(app());
-        app.db.set("register_key", "the-key").unwrap();
-        app.db.set("register_until", &(Utc::now().timestamp() + 60).to_string()).unwrap();
+        app.db.set_registration_window("the-key", Utc::now().timestamp() + 60).unwrap();
         let mut headers = HeaderMap::new();
         headers.insert("authorization", "Bearer wrong".parse().unwrap());
         let peer: std::net::SocketAddr = "198.51.100.7:9000".parse().unwrap();
@@ -7882,10 +8091,8 @@ mod tests {
         }
 
         // Taking a name off the list also drops the account it was bound to.
-        app.db.set(crate::auth::GITHUB_IDS, "").unwrap();
         app.db.set_github_allowed("alice,bob").unwrap();
-        assert_eq!(app.db.bind_github("alice", "1").unwrap().as_deref(), Some("1"));
-        assert_eq!(app.db.bind_github("bob", "2").unwrap().as_deref(), Some("2"));
+        app.db.set(crate::auth::GITHUB_IDS, "alice:1,bob:2").unwrap();
         assert_eq!(save("github_allowed_users", "bob").await.status(), StatusCode::OK);
         assert_eq!(app.db.get("github_allowed_users").as_deref(), Some("bob"));
         assert_eq!(app.db.get(crate::auth::GITHUB_IDS).as_deref(), Some("bob:2"));
@@ -8167,9 +8374,8 @@ mod tests {
 
         // 4. GET /api/me exposes totp_enabled, passkey_enabled, oidc_enabled, oidc_name
         app.db.set("oidc_name", "企业飞书 SSO").unwrap();
-        app.db.set("oidc_auth_url", "https://idp.example.com/authorize").unwrap();
-        app.db.set("oidc_token_url", "https://idp.example.com/token").unwrap();
-        app.db.set("oidc_userinfo_url", "https://idp.example.com/userinfo").unwrap();
+        app.db.set("oidc_issuer", "https://idp.example.com").unwrap();
+        app.db.set("oidc_admin_subjects", "AdminSubject").unwrap();
         app.db.set("oidc_client_id", "cid").unwrap();
         app.db.set("oidc_client_secret", "csec").unwrap();
         let me_res = me(State(app.clone()), HeaderMap::new()).await;
@@ -8264,7 +8470,7 @@ mod tests {
                 logo_url: String::new(),
                 custom_domain: String::new(),
                 groups: "香港".into(),
-                node_ids: vec![],
+                node_ids: vec![n1],
                 show_hardware: false,
                 show_matrix: true,
             })),
@@ -8311,6 +8517,14 @@ mod tests {
         assert!(sp_node["metrics"].get("routes").is_some());
         assert_eq!(sp_json["incidents"].as_array().unwrap().len(), 1);
 
+        app.db.update_node(n1, &NodePatch { public: Some(false), ..Default::default() }).unwrap();
+        let hidden = public_status_page(State(app.clone()), Path("vip-hk".into())).await;
+        let hidden: Value = serde_json::from_slice(
+            &axum::body::to_bytes(hidden.into_body(), 65_536).await.unwrap(),
+        ).unwrap();
+        assert_eq!(hidden["nodes"], json!([]), "explicit status page entries honor node privacy");
+        app.db.update_node(n1, &NodePatch { public: Some(true), ..Default::default() }).unwrap();
+
         let rss_res = status_page_rss(State(app.clone()), HeaderMap::new(), Path("vip-hk".into())).await;
         assert_eq!(rss_res.status(), StatusCode::OK);
         assert_eq!(rss_res.headers()[header::CONTENT_TYPE], "application/rss+xml; charset=utf-8");
@@ -8340,11 +8554,22 @@ mod tests {
         };
         let prom_key = mk_key("Grafana", "metrics").await;
         let read_key = mk_key("Automation", "read").await;
+        let widget_key = mk_key("Widget", "widget").await;
         let bearer_hdr = |tok: &str| {
             let mut h = HeaderMap::new();
             h.insert(header::AUTHORIZATION, format!("Bearer {tok}").parse().unwrap());
             h
         };
+
+        let widget_headers = bearer_hdr(widget_key["key"].as_str().unwrap());
+        let widget = widget_overview(State(app.clone()), widget_headers.clone()).await;
+        assert_eq!(widget.status(), StatusCode::OK);
+        let widget: Value = serde_json::from_slice(
+            &axum::body::to_bytes(widget.into_body(), 4096).await.unwrap(),
+        ).unwrap();
+        assert!(widget["nodes"].as_array().unwrap().iter().any(|node| node["name"] == "HK CN2"));
+        assert!(widget["nodes"][0].get("group").is_none());
+        assert_eq!(fleet_overview(State(app.clone()), widget_headers).await.status(), StatusCode::UNAUTHORIZED);
 
         assert_eq!(prometheus_metrics(State(app.clone()), HeaderMap::new()).await.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(
@@ -8410,14 +8635,19 @@ mod tests {
 
         let (tx, _rx) = tokio::sync::mpsc::channel(1);
         let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::channel(8);
-        app.agents
-            .write()
-            .unwrap()
-            .insert(n2, crate::agent_ws::Agent::with_cmd(99, tx, cmd_tx));
+        let mut agent = crate::agent_ws::Agent::with_cmd(99, tx, cmd_tx);
+        let identity = crate::agent_ws::OpsIdentity {
+            node: "node-audience-fixture".into(),
+            deployment: "deployment-audience-fixture".into(),
+        };
+        agent.ops_identity = Some(identity.clone());
+        app.agents.write().unwrap().insert(n2, agent);
 
         let payload_json = json!({
-            "v": 1,
+            "v": 2,
             "req_id": "req-ops-001",
+            "node": identity.node,
+            "deployment": identity.deployment,
             "action": "inspect_top",
             "target": "",
             "exp": Utc::now().timestamp() + 60,
@@ -8449,10 +8679,11 @@ mod tests {
             let rpc: Value = serde_json::from_str(&outbound).unwrap();
             assert_eq!(rpc["method"], "ops_exec");
             let waiter = crate::db::lock(&hub_for_agent.ops_waiters)
-                .remove(&(n2, "req-ops-001".to_owned()))
+                .remove(&(n2, 99, "req-ops-001".to_owned()))
                 .expect("registered waiter");
             let _ = waiter.send(crate::agent_ws::OpsReply {
                 req_id: "req-ops-001".into(),
+                status: "finished".into(),
                 ok: true,
                 error: String::new(),
                 data: json!({"processes": [{"pid": 1, "name": "systemd", "cpu": 0.1, "mem": 4096}]}),

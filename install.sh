@@ -1,11 +1,12 @@
 #!/bin/sh
-# Lee-probe v5.0.0 installer
+# Lee-probe v5.1.0 installer
 # Installs monitor-agent as a systemd, OpenRC, OpenWrt procd, macOS launchd,
 # or FreeBSD rc.d service.
-#   curl -fsSL https://hub.example.com/install.sh | sh -s -- --server URL --token TOKEN [options]
-#   curl -fsSL https://hub.example.com/install.sh | sh -s -- --server URL --register KEY [options]
-#   curl -fsSL https://hub.example.com/install.sh | sh -s -- --upgrade
-#   curl -fsSL https://hub.example.com/install.sh | sh -s -- --uninstall
+# Use the panel's signed installation command, or verify the script separately.
+#   sudo sh install.sh --server URL --token TOKEN [options]
+#   sudo sh install.sh --server URL --register KEY [options]
+#   sudo sh install.sh --upgrade
+#   sudo sh install.sh --uninstall
 set -eu
 # useradd, rc-update, and service/sysrc reside in sbin, which a root shell
 # entered through `su` without `-` lacks on Debian: su keeps the caller's PATH
@@ -18,6 +19,8 @@ REPO="${LEE_PROBE_REPO:-GSDPGIT/Lee-probe}"
 ROOT="/opt/monitor"
 BIN="$ROOT/monitor-agent"
 ENV_FILE="$ROOT/agent.env"
+STATE_DIR="$ROOT/state"
+RELEASE_FILE="$ROOT/agent.release-version"
 UNIT_FILE="/etc/systemd/system/monitor-agent.service"
 RC_FILE="/etc/init.d/monitor-agent"
 PLIST_FILE="/Library/LaunchDaemons/com.leeprobe.agent.plist"
@@ -31,6 +34,7 @@ IFACE=""
 IFACE_SET=""
 INTERVAL=""
 INSECURE=""
+INSECURE_SET=""
 ALLOW_PRIVATE_PING=""
 NO_CBOR=""
 ADMIN_PUBKEY=""
@@ -38,6 +42,7 @@ ADMIN_PUBKEY_SET=""
 UNINSTALL=""
 UPGRADE=""
 BINARY=""
+BUNDLE=""
 
 NL='
 '
@@ -87,9 +92,25 @@ xml_escape() {
 	printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g' -e "s/'/\&apos;/g"
 }
 
+usage() {
+	cat <<'USAGE'
+Install:   install.sh --server URL (--token TOKEN | --register KEY) [options]
+Upgrade:   install.sh --upgrade [options]
+Uninstall: install.sh --uninstall
+
+  --bundle DIR  Import and verify a directory of official agent release assets
+  --binary FILE Import a locally trusted agent binary (including source builds)
+  --interval N  Reporting interval in seconds (1-3600)
+  --iface LIST  comma-separated interfaces
+  --name NAME   Node name for new registration
+  --secure      clear a previously saved insecure transport setting
+  --admin-pubkey ''  clear the optional local remote-operations trust pin
+USAGE
+}
+
 while [ $# -gt 0 ]; do
 	case "$1" in
-	--server | --token | --register | --name | --iface | --interval | --binary | --admin-pubkey)
+	--server | --token | --register | --name | --iface | --interval | --binary | --bundle | --admin-pubkey)
 		[ $# -ge 2 ] || { echo "$1 needs a value" >&2; exit 2; } ;;
 	esac
 	case "$1" in
@@ -100,8 +121,11 @@ while [ $# -gt 0 ]; do
 	--iface) IFACE="$2"; IFACE_SET=1; shift 2 ;;
 	--interval) INTERVAL="$2"; shift 2 ;;
 	--binary) BINARY="$2"; shift 2 ;;
+	--bundle) BUNDLE="$2"; shift 2 ;;
+	-h | --help) usage; exit 0 ;;
 	--admin-pubkey) ADMIN_PUBKEY="$2"; ADMIN_PUBKEY_SET=1; shift 2 ;;
-	--insecure) INSECURE=1; shift ;;
+	--insecure) INSECURE=1; INSECURE_SET=1; shift ;;
+	--secure) INSECURE=""; INSECURE_SET=1; shift ;;
 	--allow-private-ping) ALLOW_PRIVATE_PING=1; shift ;;
 	--no-cbor) NO_CBOR=1; shift ;;
 	--uninstall) UNINSTALL=1; shift ;;
@@ -111,6 +135,51 @@ while [ $# -gt 0 ]; do
 done
 
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 1; }
+for directory in "${ROOT%/*}" "$ROOT"; do
+	[ ! -L "$directory" ] || { echo "installation path must not be a symbolic link: $directory" >&2; exit 1; }
+	[ -e "$directory" ] || continue
+	[ -d "$directory" ] || { echo "installation path is not a directory: $directory" >&2; exit 1; }
+	owner=$(stat -c '%u' "$directory" 2>/dev/null || stat -f '%u' "$directory")
+	mode=$(stat -c '%a' "$directory" 2>/dev/null || stat -f '%Lp' "$directory")
+	[ "$owner" = 0 ] || { echo "installation path must be owned by root: $directory" >&2; exit 1; }
+	case "$mode" in
+	*[2367]? | *[2367]) echo "installation path must exclude group and other writers: $directory" >&2; exit 1 ;;
+	esac
+done
+mkdir -p "$ROOT"
+STAGE="" SERVICE_NEW="" mkdir_lock=""
+INSTALL_LOCK="$ROOT/.agent-install.lock"
+if command -v flock >/dev/null 2>&1; then
+	lockfile="$INSTALL_LOCK.fd"
+	[ ! -L "$lockfile" ] && { [ ! -e "$lockfile" ] || [ -f "$lockfile" ]; } ||
+		{ echo "unsafe agent lock file" >&2; exit 1; }
+	exec 9>"$lockfile"
+	flock -n 9 || { echo "another agent installation is running" >&2; exit 1; }
+	[ ! -e "$INSTALL_LOCK" ] || { echo "inspect the earlier installer lock at $INSTALL_LOCK" >&2; exit 1; }
+else
+	mkdir "$INSTALL_LOCK" 2>/dev/null || { echo "another agent install is running; if it was killed, inspect $INSTALL_LOCK" >&2; exit 1; }
+	mkdir_lock=1
+fi
+
+unlock_install() {
+	if [ -n "$mkdir_lock" ]; then rmdir "$INSTALL_LOCK"; fi
+}
+
+trap '[ -z "$SERVICE_NEW" ] || rm -f "$SERVICE_NEW"; [ -z "$STAGE" ] || rm -rf "$STAGE"; unlock_install' EXIT
+trap 'exit 1' HUP INT TERM
+for file in "$BIN" "$ENV_FILE" "$RELEASE_FILE"; do
+	if [ -L "$file" ] || { [ -e "$file" ] && [ ! -f "$file" ]; }; then
+		echo "existing agent installation file must be a regular file: $file" >&2
+		exit 1
+	fi
+	[ -f "$file" ] || continue
+	owner=$(stat -c '%u' "$file" 2>/dev/null || stat -f '%u' "$file")
+	mode=$(stat -c '%a' "$file" 2>/dev/null || stat -f '%Lp' "$file")
+	[ "$owner" = 0 ] || { echo "existing agent installation file must be owned by root: $file" >&2; exit 1; }
+	case "$mode" in
+	*[2367]? | *[2367]) echo "existing agent installation file must exclude group and other writers: $file" >&2; exit 1 ;;
+	esac
+done
 
 # Removes exactly what an install writes and nothing else, across all supported
 # OS service managers. Each step tolerates failure.
@@ -131,12 +200,9 @@ if [ -n "$UNINSTALL" ]; then
 	systemctl disable --now monitor-agent 2>/dev/null || true
 	rm -f "$UNIT_FILE" "$RC_FILE" "$PLIST_FILE" "$BSD_RC_FILE" \
 		"$LOG_FILE" "$LOG_FILE.1" /var/run/monitor_agent.pid \
-		"$BIN" "$BIN.old" "$ENV_FILE" \
+		"$BIN" "$BIN.old" "$ENV_FILE" "$RELEASE_FILE" \
 		"$UNIT_FILE".install-* "$RC_FILE".install-* "$PLIST_FILE".install-* "$BSD_RC_FILE".install-*
-	rm -rf "$ROOT"/.install-*
 	systemctl daemon-reload 2>/dev/null || true
-	userdel monitor-agent 2>/dev/null || deluser monitor-agent 2>/dev/null || pw userdel monitor-agent 2>/dev/null || true
-	rmdir "$ROOT" 2>/dev/null || true
 	echo "monitor-agent uninstalled"
 	exit 0
 fi
@@ -147,22 +213,18 @@ if [ -n "$UPGRADE" ]; then
 		{ echo "--upgrade takes no --token or --register; it reuses what this machine holds" >&2; exit 2; }
 	TOKEN=$(sed -n 's/^MONITOR_TOKEN=//p' "$ENV_FILE" 2>/dev/null | tail -n 1)
 	[ -n "$SERVER" ] || SERVER=$(sed -n 's/^MONITOR_SERVER=//p' "$ENV_FILE" 2>/dev/null | tail -n 1)
-	[ -n "$TOKEN" ] && [ -n "$SERVER" ] || {
+	if [ -z "$TOKEN" ] || [ -z "$SERVER" ]; then
 		echo "no agent is installed here: $ENV_FILE holds no token and hub address." >&2
 		echo "install it with the command from the panel instead" >&2
 		exit 2
-	}
+	fi
 	check_token "$TOKEN"
 fi
 
-[ -n "$SERVER" ] && { [ -n "$TOKEN" ] || [ -n "$REGISTER" ]; } || {
-	echo "usage: install.sh --server URL (--token TOKEN | --register KEY) [--interval SECONDS] [--iface LIST] [--binary FILE] [--insecure] [--allow-private-ping]" >&2
-	echo "       install.sh --upgrade [--iface LIST] [--interval SECONDS] [--binary FILE] [--allow-private-ping]" >&2
-	echo "       install.sh --uninstall" >&2
-	echo "--name NAME names the node --register creates, which is otherwise named after its id. < > \" ' are dropped from it; the panel renames a node freely" >&2
-	echo "--binary FILE installs an agent already placed on this machine instead of downloading it from the hub" >&2
+if [ -z "$SERVER" ] || { [ -z "$TOKEN" ] && [ -z "$REGISTER" ]; }; then
+	usage >&2
 	exit 2
-}
+fi
 
 check_server "$SERVER"
 [ -z "$TOKEN" ] || check_token "$TOKEN"
@@ -176,6 +238,8 @@ if [ -n "$REGISTER" ]; then
 fi
 
 [ -z "$BINARY" ] || [ -f "$BINARY" ] || { echo "--binary: no file at $BINARY" >&2; exit 2; }
+[ -z "$BUNDLE" ] || [ -d "$BUNDLE" ] || { echo "--bundle: no directory at $BUNDLE" >&2; exit 2; }
+[ -z "$BINARY" ] || [ -z "$BUNDLE" ] || { echo "choose one of --bundle or --binary" >&2; exit 2; }
 [ -z "$NAME" ] || [ -z "$TOKEN" ] ||
 	{ echo "--name applies only with --register; rename an existing node in the panel" >&2; exit 2; }
 
@@ -190,7 +254,10 @@ if [ -z "$INTERVAL" ]; then
 	if [ -n "$INTERVAL" ]; then echo "keeping --interval $INTERVAL from the previous install"; else INTERVAL=1; fi
 fi
 case "$INTERVAL" in "" | *[!0-9]*) echo "interval must be an integer from 1 to 3600" >&2; exit 2 ;; esac
-[ "$INTERVAL" -ge 1 ] && [ "$INTERVAL" -le 3600 ] || { echo "interval must be from 1 to 3600" >&2; exit 2; }
+if ! { [ "$INTERVAL" -ge 1 ] && [ "$INTERVAL" -le 3600 ]; }; then
+	echo "interval must be from 1 to 3600" >&2
+	exit 2
+fi
 
 if [ -z "$IFACE_SET" ]; then
 	IFACE=$(sed -n 's/^MONITOR_IFACE=//p' "$ENV_FILE" 2>/dev/null | tail -n 1)
@@ -225,6 +292,13 @@ if [ -z "$ADMIN_PUBKEY_SET" ]; then
 else
 	check_pubkey "$ADMIN_PUBKEY"
 fi
+
+if [ -z "$INSECURE_SET" ] && [ -n "$UPGRADE" ]; then
+	discover_insecure=$(sed -n 's/^MONITOR_INSECURE=//p' "$ENV_FILE" 2>/dev/null | tail -n 1)
+	[ "$discover_insecure" != 1 ] || INSECURE=1
+fi
+
+OPS_RESTART_ALLOWLIST=$(sed -n 's/^MONITOR_OPS_RESTART_ALLOWLIST=//p' "$ENV_FILE" 2>/dev/null | tail -n 1)
 
 if [ -n "$INSECURE" ]; then SCHEME=http; else SCHEME=https; fi
 lower_scheme() { printf '%s://%s' "$(printf '%s' "${1%%://*}" | tr '[:upper:]' '[:lower:]')" "${1#*://}"; }
@@ -323,6 +397,7 @@ fi
 case "$(uname -m)" in
 x86_64 | amd64) ARCH=x86_64 ;;
 aarch64 | arm64) ARCH=aarch64 ;;
+armv7l | armv7) [ "$OS_KERNEL" = Linux ] || exit 2; ARCH=armv7 ;;
 *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;;
 esac
 
@@ -332,63 +407,113 @@ Darwin)
 	GH_ASSET="monitor-agent-$ARCH-apple-darwin"
 	;;
 FreeBSD)
-	URL="${SERVER%/}/agent/freebsd-$ARCH"
-	GH_ASSET="monitor-agent-$ARCH-unknown-freebsd"
+	[ -n "$BINARY" ] || { echo "FreeBSD requires an operator-built agent supplied with --binary FILE" >&2; exit 2; }
 	;;
 *)
 	URL="${SERVER%/}/agent/$ARCH"
-	GH_ASSET="monitor-agent-$ARCH-unknown-linux-musl"
+	case "$ARCH" in
+	armv7) GH_ASSET="monitor-agent-armv7-unknown-linux-musleabihf" ;;
+	*) GH_ASSET="monitor-agent-$ARCH-unknown-linux-musl" ;;
+	esac
 	;;
 esac
-GH_FALLBACK_URL="https://github.com/$REPO/releases/latest/download/$GH_ASSET"
+GH_FALLBACK_URL="https://github.com/$REPO/releases/latest/download/${GH_ASSET-}"
 
-mkdir -p "$ROOT"
-chmod 0755 "$ROOT"
-find "$ROOT" -maxdepth 1 -name '.install-*' -mmin +1440 -exec rm -rf {} \; 2>/dev/null || true
-find /etc/systemd/system /etc/init.d /Library/LaunchDaemons /usr/local/etc/rc.d \
-	-maxdepth 1 -name '*monitor*agent*.install-*' -mmin +1440 -exec rm -f {} \; 2>/dev/null || true
-STAGE="" SERVICE_NEW=""
-trap '[ -z "$SERVICE_NEW" ] || rm -f "$SERVICE_NEW"; [ -z "$STAGE" ] || rm -rf "$STAGE"; rmdir "$ROOT" 2>/dev/null || true' EXIT
-trap 'exit 1' HUP INT TERM
 STAGE=$(mktemp -d "$ROOT/.install-XXXXXX")
 TMP="$STAGE/monitor-agent"
+
+decode_header() {
+	encoded=$(awk -v key="$1:" 'tolower($1) == key { print $2 }' "$STAGE/download.headers" | tail -n 1 | tr -d '\r')
+	[ -n "$encoded" ] || { echo "hub omitted $1; upgrade the hub first" >&2; exit 1; }
+	printf '%s' "$encoded" | openssl base64 -d -A >"$2"
+}
+
+verify_agent_release() {
+	for pair in "monitor-agent binary.sig" "agent.release agent.release.sig"; do
+		openssl pkeyutl -verify -rawin -pubin -inkey "$STAGE/release.pem" \
+			-in "$STAGE/${pair% *}" -sigfile "$STAGE/${pair#* }" >/dev/null ||
+			{ echo "agent release signature is invalid or OpenSSL 3 is unavailable" >&2; exit 1; }
+	done
+	version=$(sed -n '1p' "$STAGE/agent.release")
+	printf '%s\n' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || exit 1
+	digest=$(openssl dgst -sha256 "$TMP" | awk '{ print $NF }')
+	[ "$(sed -n '2p' "$STAGE/agent.release")" = "$digest  $GH_ASSET" ] ||
+		{ echo "signed release does not match this agent binary or platform" >&2; exit 1; }
+	previous=$(cat "$RELEASE_FILE" 2>/dev/null || true)
+	if [ -n "$previous" ] && ! awk -v new="$version" -v old="$previous" 'BEGIN {
+		split(substr(new, 2), a, "."); split(substr(old, 2), b, ".");
+		for (i = 1; i <= 3; i++) {
+			if ((a[i]+0) > (b[i]+0)) exit 0;
+			if ((a[i]+0) < (b[i]+0)) exit 1;
+		}
+	}'; then
+		echo "refusing to replace $previous with older release $version" >&2; exit 1
+	fi
+	printf '%s\n' "$version" >"$STAGE/version"
+}
 
 if [ -n "$BINARY" ]; then
 	echo "installing $BINARY instead of downloading"
 	cp "$BINARY" "$TMP"
 else
-	echo "downloading monitor-agent ($OS_KERNEL/$ARCH)"
-	TRIES=0
-	while :; do
-		RC=0 WHY=""
-		OUT=$(curl -sSL --max-time 300 -w '%{http_code} %{size_download}' "$URL" -o "$TMP") || RC=$?
-		CODE=${OUT% *} GOT=${OUT#* }
-		case "$RC:$CODE:$GOT" in
-		0:503:*) WHY="the hub is busy relaying to other machines" ;;
-		16:*:0 | 18:*:0 | 35:*:0 | 52:*:0 | 55:*:0 | 56:*:0 | 92:*:0) WHY="the connection to the hub was cut" ;;
-		*) break ;;
-		esac
-		[ "$TRIES" -lt 5 ] || break
-		TRIES=$((TRIES + 1))
-		echo "$WHY; retrying in 5 seconds"
-		sleep 5
-	done
-	# On Darwin/FreeBSD, fall back to official GitHub release if the hub does not cache non-Linux assets.
-	if [ "$OS_KERNEL" != "Linux" ] && [ "$CODE" = "404" ]; then
-		echo "hub does not host $OS_KERNEL binary; fetching $GH_ASSET from GitHub releases"
-		RC=0
-		OUT=$(curl -sSL --max-time 300 -w '%{http_code} %{size_download}' "$GH_FALLBACK_URL" -o "$TMP") || RC=$?
-		CODE=${OUT% *}
+	command -v openssl >/dev/null 2>&1 || { echo "OpenSSL 3 is required to verify release signatures" >&2; exit 1; }
+	transport='=https'
+	case "$SERVER" in http://*) transport='=http,https' ;; esac
+	printf '%s\n' '-----BEGIN PUBLIC KEY-----' \
+		'MCowBQYDK2VwAyEAXAlwfRSPPOCakPe7Bf0ty/Usd4RwVf4veSz+FFfrG6U=' \
+		'-----END PUBLIC KEY-----' >"$STAGE/release.pem"
+	if [ -n "$BUNDLE" ]; then
+		for pair in "$GH_ASSET monitor-agent" "$GH_ASSET.sig binary.sig" "$GH_ASSET.release agent.release" "$GH_ASSET.release.sig agent.release.sig"; do
+			cp "$BUNDLE/${pair% *}" "$STAGE/${pair#* }" ||
+				{ echo "missing signed agent asset: ${pair% *}" >&2; exit 1; }
+		done
+	else
+		echo "downloading monitor-agent ($OS_KERNEL/$ARCH)"
+		TRIES=0
+		while :; do
+			RC=0 WHY=""
+			OUT=$(curl -sSL --proto "$transport" --proto-redir '=https' --max-time 300 \
+				-D "$STAGE/download.headers" -w '%{http_code} %{size_download}' "$URL" -o "$TMP") || RC=$?
+			CODE=${OUT% *} GOT=${OUT#* }
+			case "$RC:$CODE:$GOT" in
+			0:503:*) WHY="the hub is busy relaying to other machines" ;;
+			16:*:0 | 18:*:0 | 35:*:0 | 52:*:0 | 55:*:0 | 56:*:0 | 92:*:0) WHY="the connection to the hub was cut" ;;
+			*) break ;;
+			esac
+			[ "$TRIES" -lt 5 ] || break
+			TRIES=$((TRIES + 1))
+			echo "$WHY; retrying in 5 seconds"
+			sleep 5
+		done
+		# Older hubs may not relay every published platform.
+		if [ "$CODE" = "404" ]; then
+			echo "hub does not host $OS_KERNEL binary; fetching $GH_ASSET from GitHub releases"
+			RC=0
+			OUT=$(curl -sSL --proto '=https' --proto-redir '=https' --max-time 300 \
+				-w '%{http_code} %{size_download}' "$GH_FALLBACK_URL" -o "$TMP") || RC=$?
+			CODE=${OUT% *}
+			if [ "$RC" = 0 ] && [ "$CODE" = 200 ]; then
+				for pair in "sig binary.sig" "release agent.release" "release.sig agent.release.sig"; do
+					curl -fsSL --proto '=https' --proto-redir '=https' --max-time 30 \
+						"$GH_FALLBACK_URL.${pair% *}" -o "$STAGE/${pair#* }" || exit 1
+				done
+			fi
+		elif [ "$RC" = 0 ] && [ "$CODE" = 200 ]; then
+			decode_header x-lee-probe-signature "$STAGE/binary.sig"
+			decode_header x-lee-probe-release "$STAGE/agent.release"
+			decode_header x-lee-probe-release-signature "$STAGE/agent.release.sig"
+		fi
+		if [ "$RC" != 0 ]; then
+			case "$RC:$CODE:${WHY:+cut}" in
+			*:cut | 16:200: | 18:200: | 28:200: | 56:200: | 92:200:)
+				echo "the link did not carry the download; upload $GH_ASSET from https://github.com/$REPO/releases/latest to this machine and rerun with --binary FILE" >&2 ;;
+			esac
+			exit 1
+		fi
+		[ "$CODE" = 200 ] ||
+			{ printf 'download failed (HTTP %s): %s\n' "$CODE" "$(head -n 1 "$TMP" | cut -c1-500)" >&2; exit 1; }
 	fi
-	if [ "$RC" != 0 ]; then
-		case "$RC:$CODE:${WHY:+cut}" in
-		*:cut | 16:200: | 18:200: | 28:200: | 56:200: | 92:200:)
-			echo "the link did not carry the download; upload $GH_ASSET from https://github.com/$REPO/releases/latest to this machine and rerun with --binary FILE" >&2 ;;
-		esac
-		exit 1
-	fi
-	[ "$CODE" = 200 ] ||
-		{ printf 'download failed (HTTP %s): %s\n' "$CODE" "$(head -n 1 "$TMP" | cut -c1-500)" >&2; exit 1; }
+	verify_agent_release
 fi
 
 if [ "$OS_KERNEL" = "Darwin" ]; then
@@ -396,8 +521,9 @@ if [ "$OS_KERNEL" = "Darwin" ]; then
 	if command -v od >/dev/null 2>&1; then
 		MAGIC_HEX=$(od -An -tx1 -N4 "$TMP" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
 	fi
-	case "$MAGIC_HEX" in
-	cffaedfe | feedfacf | cafebabe | bebafeca) ;;
+	CPU_HEX=$(od -An -tx1 -j4 -N4 "$TMP" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+	case "$ARCH:$MAGIC_HEX:$CPU_HEX" in
+	x86_64:cffaedfe:07000001 | aarch64:cffaedfe:0c000001) ;;
 	*)
 		echo "${BINARY:-the download} is not a macOS Mach-O executable" >&2
 		exit 1
@@ -408,23 +534,20 @@ else
 		{ echo "${BINARY:-the download} is not an ELF executable: $(head -n 1 "$TMP" | tr -cd '[:print:]' | cut -c1-200)" >&2; exit 1; }
 
 	if command -v od >/dev/null 2>&1; then
-		EMACH=$(od -An -tu2 -j18 -N2 "$TMP" | tr -d ' ')
+		EMACH=$(od -An -tx1 -j18 -N2 "$TMP" | tr -d '[:space:]')
 	elif command -v hexdump >/dev/null 2>&1; then
-		EMACH=$(hexdump -v -s 18 -n 2 -e '1/2 "%u"' "$TMP" | tr -d ' ')
+		EMACH=$(hexdump -v -s 18 -n 2 -e '2/1 "%02x"' "$TMP")
 	else
 		EMACH=""
 	fi
 	if [ -n "$EMACH" ]; then
 		case "$ARCH:$EMACH" in
-		x86_64:62 | aarch64:183) ;;
+		x86_64:3e00 | aarch64:b700 | armv7:2800) ;;
 		*) echo "${BINARY:-the download} is not built for $ARCH; use $GH_ASSET" >&2; exit 1 ;;
 		esac
 	fi
 fi
 
-if [ -f "$BIN" ] && [ ! -f "$BIN.old" ]; then
-	ln "$BIN" "$STAGE/old" 2>/dev/null || cp "$BIN" "$STAGE/old"
-fi
 chmod 0755 "$TMP"
 
 if [ -z "$TOKEN" ]; then
@@ -462,12 +585,14 @@ fi
 MONITOR_SERVER=$SERVER
 MONITOR_TOKEN=$TOKEN
 MONITOR_INTERVAL=$INTERVAL
+MONITOR_OPS_STATE_DIR=$STATE_DIR
 ENV
 	[ -z "$IFACE" ] || printf 'MONITOR_IFACE=%s\n' "$IFACE" >>"$STAGE/agent.env"
 	[ -z "$INSECURE" ] || printf 'MONITOR_INSECURE=1\n' >>"$STAGE/agent.env"
 	[ -z "$ALLOW_PRIVATE_PING" ] || printf 'MONITOR_ALLOW_PRIVATE_PING=1\n' >>"$STAGE/agent.env"
 	[ -z "$NO_CBOR" ] || printf 'MONITOR_CBOR=0\n' >>"$STAGE/agent.env"
 	[ -z "$ADMIN_PUBKEY" ] || printf 'MONITOR_ADMIN_PUBKEY=%s\n' "$ADMIN_PUBKEY" >>"$STAGE/agent.env"
+	[ -z "$OPS_RESTART_ALLOWLIST" ] || printf 'MONITOR_OPS_RESTART_ALLOWLIST=%s\n' "$OPS_RESTART_ALLOWLIST" >>"$STAGE/agent.env"
 )
 
 if [ "$INIT" = launchd ]; then
@@ -532,7 +657,7 @@ monitor_agent_prestart() {
 	if [ -f "$ENV_FILE" ]; then
 		while IFS='=' read -r k v || [ -n "\$k" ]; do
 			case "\$k" in
-			MONITOR_SERVER | MONITOR_TOKEN | MONITOR_IFACE | MONITOR_ALLOW_PRIVATE_PING | MONITOR_ADMIN_PUBKEY | MONITOR_CBOR)
+			MONITOR_SERVER | MONITOR_TOKEN | MONITOR_IFACE | MONITOR_ALLOW_PRIVATE_PING | MONITOR_ADMIN_PUBKEY | MONITOR_CBOR | MONITOR_OPS_STATE_DIR | MONITOR_OPS_RESTART_ALLOWLIST)
 				v=\$(sed -n "s/^\$k=//p" "$ENV_FILE" | tail -n 1)
 				export "\$k=\$v"
 				;;
@@ -579,7 +704,7 @@ start_pre() {
 	if [ -f "$ENV_FILE" ]; then
 		while IFS='=' read -r k v || [ -n "\$k" ]; do
 			case "\$k" in
-			MONITOR_SERVER | MONITOR_TOKEN | MONITOR_IFACE | MONITOR_ALLOW_PRIVATE_PING | MONITOR_ADMIN_PUBKEY | MONITOR_CBOR)
+			MONITOR_SERVER | MONITOR_TOKEN | MONITOR_IFACE | MONITOR_ALLOW_PRIVATE_PING | MONITOR_ADMIN_PUBKEY | MONITOR_CBOR | MONITOR_OPS_STATE_DIR | MONITOR_OPS_RESTART_ALLOWLIST)
 				v=\$(sed -n "s/^\$k=//p" "$ENV_FILE" | tail -n 1)
 				export "\$k=\$v"
 				;;
@@ -608,7 +733,7 @@ start_service() {
 	if [ -f "$ENV_FILE" ]; then
 		while IFS='=' read -r k v || [ -n "\$k" ]; do
 			case "\$k" in
-			MONITOR_SERVER | MONITOR_TOKEN | MONITOR_IFACE | MONITOR_ALLOW_PRIVATE_PING | MONITOR_ADMIN_PUBKEY | MONITOR_CBOR)
+			MONITOR_SERVER | MONITOR_TOKEN | MONITOR_IFACE | MONITOR_ALLOW_PRIVATE_PING | MONITOR_ADMIN_PUBKEY | MONITOR_CBOR | MONITOR_OPS_STATE_DIR | MONITOR_OPS_RESTART_ALLOWLIST)
 				v=\$(sed -n "s/^\$k=//p" "$ENV_FILE" | tail -n 1)
 				procd_append_param env "\$k=\$v"
 				;;
@@ -641,6 +766,7 @@ User=monitor-agent
 NoNewPrivileges=yes
 RestrictSUIDSGID=yes
 ProtectSystem=strict
+ReadWritePaths=$STATE_DIR
 ProtectHome=read-only
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
@@ -657,108 +783,161 @@ UNIT
 	chmod 0644 "$SERVICE_NEW"
 fi
 
-trap '' HUP INT QUIT TERM TSTP PIPE
-set +e
-if [ "$INIT" = launchd ]; then
-	launchctl bootout system "$PLIST_FILE" 2>/dev/null || launchctl unload "$PLIST_FILE" 2>/dev/null || true
-elif [ "$INIT" = freebsd_rc ]; then
-	[ ! -x "$BSD_RC_FILE" ] || service monitor_agent stop 2>/dev/null || "$BSD_RC_FILE" onestop 2>/dev/null || true
-elif [ "$INIT" = openrc ]; then
-	rc-service monitor-agent stop 2>/dev/null || true
-elif [ "$INIT" = procd ]; then
-	[ ! -x "$RC_FILE" ] || "$RC_FILE" stop 2>/dev/null || true
-else
-	systemctl stop monitor-agent 2>/dev/null || true
-	id -u monitor-agent >/dev/null 2>&1 || add_user || {
-		systemctl start monitor-agent 2>/dev/null || true
-		echo "cannot create the system user monitor-agent" >&2
-		exit 1
-	}
-fi
-
-not_started() {
-	if [ -f "$BIN.old" ]; then
-		mv -f "$BIN.old" "$BIN"
-		if [ "$INIT" = launchd ]; then
-			launchctl bootstrap system "$PLIST_FILE" >/dev/null 2>&1 || launchctl load -w "$PLIST_FILE" >/dev/null 2>&1
-		elif [ "$INIT" = freebsd_rc ]; then
-			service monitor_agent restart >/dev/null 2>&1
-		elif [ "$INIT" = openrc ]; then
-			rc-service monitor-agent restart >/dev/null 2>&1
-		elif [ "$INIT" = procd ]; then
-			"$RC_FILE" restart >/dev/null 2>&1
-		else
-			systemctl restart monitor-agent
-		fi
-		echo "monitor-agent did not start; see: $1" >&2
-		echo "the previous monitor-agent binary is back in place and was restarted" >&2
-	else
-		echo "monitor-agent did not start; see: $1" >&2
-	fi
-	exit 1
+stop_agent() {
+	case "$INIT" in
+	launchd)
+		launchctl bootout system/com.leeprobe.agent 2>/dev/null ||
+			launchctl unload "$PLIST_FILE" 2>/dev/null ||
+			! launchctl print system/com.leeprobe.agent >/dev/null 2>&1
+		;;
+	freebsd_rc) service monitor_agent onestop ;;
+	openrc) rc-service monitor-agent stop ;;
+	procd) "$RC_FILE" stop ;;
+	systemd) systemctl stop monitor-agent ;;
+	esac
 }
 
-if ! { { [ ! -f "$STAGE/old" ] || mv -f "$STAGE/old" "$BIN.old"; } &&
-	mv -f "$STAGE/monitor-agent" "$BIN" &&
-	mv -f "$STAGE/agent.env" "$ENV_FILE" &&
-	mv -f "$SERVICE_NEW" "$SERVICE_FILE"; }; then
-	echo "the new files could not be renamed into place" >&2
-	not_started "the message above"
-fi
+start_agent() {
+	case "$INIT" in
+	launchd) launchctl bootstrap system "$PLIST_FILE" 2>/dev/null || launchctl load -w "$PLIST_FILE" ;;
+	freebsd_rc) service monitor_agent onestart ;;
+	openrc) rc-service monitor-agent start ;;
+	procd) "$RC_FILE" start ;;
+	systemd) systemctl start monitor-agent ;;
+	esac
+}
 
+agent_running() {
+	case "$INIT" in
+	launchd) launchctl print system/com.leeprobe.agent 2>/dev/null | grep -q 'state = running' ;;
+	freebsd_rc) service monitor_agent onestatus >/dev/null 2>&1 ;;
+	openrc) rc-service monitor-agent status >/dev/null 2>&1 ;;
+	procd) "$RC_FILE" running >/dev/null 2>&1 ;;
+	systemd) systemctl is-active --quiet monitor-agent ;;
+	esac
+}
+
+enable_agent() {
+	case "$INIT" in
+	launchd) : ;;
+	freebsd_rc)
+		if command -v sysrc >/dev/null 2>&1; then
+			sysrc monitor_agent_enable=YES >/dev/null
+		else
+			echo "sysrc is required to enable monitor_agent at boot" >&2
+			return 1
+		fi
+		;;
+	openrc) rc-update add monitor-agent default >/dev/null ;;
+	procd) "$RC_FILE" enable ;;
+	systemd) systemctl enable monitor-agent >/dev/null ;;
+	esac
+}
+
+restore_file() {
+	if [ -f "$1" ]; then
+		cp -p "$1" "$2"
+	else
+		rm -f "$2"
+	fi
+}
+
+restore_agent() {
+	if [ "$INIT" = systemd ] && [ -f "$SERVICE_FILE" ]; then
+		stop_agent || return 1
+	elif agent_running; then
+		stop_agent || return 1
+	fi
+	restore_file "$STAGE/previous/binary" "$BIN" &&
+		restore_file "$STAGE/previous/env" "$ENV_FILE" &&
+		restore_file "$STAGE/previous/version" "$RELEASE_FILE" &&
+		restore_file "$STAGE/previous/service" "$SERVICE_FILE" || return 1
+	[ "$INIT" != systemd ] || systemctl daemon-reload || return 1
+	if [ -n "$was_running" ]; then
+		if [ "$INIT" = systemd ]; then systemctl reset-failed monitor-agent 2>/dev/null || true; fi
+		start_agent || return 1
+	fi
+	echo "restored previous agent binary, configuration, and service definition" >&2
+}
+
+finish_install() {
+	failure=$?
+	trap - EXIT HUP INT TERM
+	if [ -n "$swapped" ] && ! restore_agent; then
+		echo "automatic rollback failed; previous files remain in $STAGE/previous" >&2
+		unlock_install
+		exit 1
+	fi
+	[ -z "$SERVICE_NEW" ] || rm -f "$SERVICE_NEW"
+	rm -rf "$STAGE"
+	unlock_install
+	exit "$failure"
+}
+
+was_running="" swapped=""
+trap 'finish_install' EXIT
+mkdir "$STAGE/previous"
+[ ! -f "$BIN" ] || cp -p "$BIN" "$STAGE/previous/binary"
+[ ! -f "$ENV_FILE" ] || cp -p "$ENV_FILE" "$STAGE/previous/env"
+[ ! -f "$RELEASE_FILE" ] || cp -p "$RELEASE_FILE" "$STAGE/previous/version"
+[ ! -f "$SERVICE_FILE" ] || cp -p "$SERVICE_FILE" "$STAGE/previous/service"
+if [ -L "$STATE_DIR" ] || { [ -e "$STATE_DIR" ] && [ ! -d "$STATE_DIR" ]; }; then
+	echo "agent state path must be a directory" >&2
+	exit 1
+fi
+mkdir -p "$STATE_DIR"
+chmod 0700 "$STATE_DIR"
+if [ -n "$HAVE_USER" ]; then chown monitor-agent "$STATE_DIR"; fi
+
+if [ "$INIT" = systemd ] && [ -f "$SERVICE_FILE" ]; then
+	old_state="$(systemctl show -p ActiveState --value monitor-agent)"
+	case "$old_state" in active | activating | reloading) was_running=1 ;; esac
+	stop_agent
+elif agent_running; then
+	was_running=1
+	stop_agent
+fi
+swapped=1
+mv -f "$TMP" "$BIN"
+mv -f "$STAGE/agent.env" "$ENV_FILE"
+[ ! -f "$STAGE/version" ] || mv -f "$STAGE/version" "$RELEASE_FILE"
+case "$INIT" in freebsd_rc | openrc | procd) chmod 0755 "$SERVICE_NEW" ;; esac
+mv -f "$SERVICE_NEW" "$SERVICE_FILE"
 if [ "$INIT" = launchd ]; then
 	touch "$LOG_FILE"
 	chmod 0600 "$LOG_FILE"
-	launchctl bootstrap system "$PLIST_FILE" 2>/dev/null || launchctl load -w "$PLIST_FILE"
-	launchctl kickstart -k system/com.leeprobe.agent 2>/dev/null || true
-	sleep 3
-	pgrep -f "$BIN" >/dev/null 2>&1 || not_started "$LOG_FILE"
-	rm -f "$BIN.old"
-	echo "monitor-agent installed; follow it with: tail -f $LOG_FILE"
-	exit 0
 fi
+[ "$INIT" != systemd ] || systemctl daemon-reload
+rm -f "$STATE_DIR/ready.pid"
+start_agent
 
-if [ "$INIT" = freebsd_rc ]; then
-	chmod 0755 "$BSD_RC_FILE"
-	if command -v sysrc >/dev/null 2>&1; then
-		sysrc monitor_agent_enable="YES" >/dev/null
-	elif ! grep -q '^monitor_agent_enable=' /etc/rc.conf 2>/dev/null; then
-		printf 'monitor_agent_enable="YES"\n' >>/etc/rc.conf
+attempt=0
+while :; do
+	ready_pid=""
+	if [ -f "$STATE_DIR/ready.pid" ] && [ ! -L "$STATE_DIR/ready.pid" ]; then
+		ready_pid=$(head -c 24 "$STATE_DIR/ready.pid" 2>/dev/null || true)
 	fi
-	service monitor_agent restart
-	sleep 3
-	pgrep -f "$BIN" >/dev/null 2>&1 || not_started "$LOG_FILE"
-	rm -f "$BIN.old"
-	echo "monitor-agent installed; follow it with: tail -f $LOG_FILE"
-	exit 0
-fi
-
-if [ "$INIT" = openrc ]; then
-	chmod 0755 "$RC_FILE"
-	rc-update add monitor-agent default >/dev/null
-	rc-service monitor-agent restart
-	sleep 3
-	pidof monitor-agent >/dev/null || not_started "$LOG_FILE"
-	rm -f "$BIN.old"
-	echo "monitor-agent installed; follow it with: tail -f $LOG_FILE"
-	exit 0
-fi
-
-if [ "$INIT" = procd ]; then
-	chmod 0755 "$RC_FILE"
-	"$RC_FILE" enable
-	"$RC_FILE" restart
-	sleep 3
-	pidof monitor-agent >/dev/null || not_started "logread -e monitor-agent"
-	rm -f "$BIN.old"
-	echo "monitor-agent installed; follow it with: logread -f -e monitor-agent"
-	exit 0
-fi
-
-systemctl daemon-reload
-systemctl enable monitor-agent >/dev/null
-systemctl restart monitor-agent
-sleep 3
-systemctl is-active --quiet monitor-agent || not_started "journalctl -u monitor-agent -n 20"
+	case "$ready_pid" in
+	'' | *[!0-9]*) ;;
+	*)
+		main_pid="$ready_pid"
+		if [ "$INIT" = systemd ]; then
+			main_pid=$(systemctl show -p MainPID --value monitor-agent)
+		fi
+		if [ "$ready_pid" = "$main_pid" ] && [ "$ready_pid" -gt 1 ] &&
+			agent_running && kill -0 "$ready_pid" 2>/dev/null; then
+			break
+		fi
+		;;
+	esac
+	attempt=$((attempt + 1))
+	if [ "$attempt" -ge 45 ]; then
+		echo "new agent did not reach authenticated Hub readiness within 45 seconds" >&2
+		exit 1
+	fi
+	sleep 1
+done
+enable_agent
+swapped=""
 rm -f "$BIN.old"
-echo "monitor-agent installed; follow it with: journalctl -u monitor-agent -f"
+echo "monitor-agent installed, running, and connected to the Hub"

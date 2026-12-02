@@ -447,7 +447,7 @@
       mem_total: memTotal,
       swap_total: GiB,
       disk_total: diskTotal,
-      agent_version: "5.0.0",
+      agent_version: "5.1.0",
       ...(state === "fresh"
         ? { last_seen: 0, last_seen_ago: null }
         : { last_seen: online ? now : now - OFFLINE_FOR, last_seen_ago: online ? 0 : OFFLINE_FOR }),

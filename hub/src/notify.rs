@@ -832,6 +832,13 @@ pub fn emit(app: &App, event: &'static str, node: &str, group: &str, title: Stri
 /// that produced it (`down_since`, the traffic step, the digest date) already
 /// records it as sent, so it is not raised again.
 pub async fn deliver(app: Shared, mut inbox: mpsc::Receiver<Note>) {
+    let (push, mut pushes) = mpsc::channel::<(String, String)>(64);
+    let push_app = app.clone();
+    tokio::spawn(async move {
+        while let Some((title, body)) = pushes.recv().await {
+            let _ = crate::webpush::broadcast_scope(&push_app, "admin", &title, &body, "/admin").await;
+        }
+    });
     while let Some(note) = inbox.recv().await {
         for channel in channels_for(&app, &note) {
             for attempt in 1..=ATTEMPTS {
@@ -855,7 +862,9 @@ pub async fn deliver(app: Shared, mut inbox: mpsc::Receiver<Note>) {
         }
         let site = site_name(&app);
         let push_title = format!("[{site}] {}", note.title);
-        let _ = crate::webpush::broadcast_scope(&app, "admin", &push_title, &note.message, "/admin").await;
+        if push.try_send((push_title, note.message)).is_err() {
+            warn!("Web Push queue is full; dropped an administrator notification");
+        }
     }
 }
 
@@ -882,8 +891,10 @@ pub fn fanout_incident(
                 "ts": Utc::now().timestamp(),
             });
             for sub in subs {
-                if sub.kind == "webhook" && valid_public_https_url(&sub.target) {
-                    let _ = client().post(&sub.target).json(&payload).send().await;
+                if sub.kind == "webhook" {
+                    let Some(url) = crate::egress::public_https_url(&sub.target) else { continue };
+                    let Ok(client) = crate::egress::public_client() else { break };
+                    let _ = client.post(url).json(&payload).send().await;
                 }
             }
         }
@@ -894,7 +905,8 @@ pub fn fanout_incident(
             } else {
                 format!("[{status}] {body}")
             };
-            let _ = crate::webpush::broadcast_scope(&app, &page_slug, &title, &summary, &url).await;
+            let scope = format!("status:{page_slug}");
+            let _ = crate::webpush::broadcast_scope(&app, &scope, &title, &summary, &url).await;
         }
     });
 }

@@ -1,13 +1,11 @@
 #!/bin/sh
 # monitor hub installer.
 #
-#   curl -fsSL https://github.com/GSDPGIT/Lee-probe/releases/latest/download/install-hub.sh -o install-hub.sh
-#   chmod +x install-hub.sh
-#   sudo ./install-hub.sh
+# Verify the detached installer signature using the public key pinned in README.md.
+# Run the verified installer with sudo sh install-hub.sh.
 #
-# Menu-driven when a terminal is available. A plain `curl ... | sh` has no
-# terminal to read answers from, so it installs with the defaults rather than
-# waiting on an invisible prompt.
+# Menu-driven with a terminal unless --yes is given. Without a terminal, the
+# installer uses the supplied arguments and defaults.
 set -eu
 # useradd resides in sbin, which a root shell entered through `su` without `-`
 # lacks on Debian: su keeps the caller's PATH unless ALWAYS_SET_PATH is set, and
@@ -22,6 +20,10 @@ SERVICE="monitor-hub"
 UNIT="/etc/systemd/system/monitor-hub.service"
 ROOT="/opt/monitor"
 BIN="$ROOT/monitor-hub"
+RELEASE_FILE="$ROOT/hub.release-version"
+CHECKPOINT="$ROOT/.hub-rollback"
+VERSION=""
+BUNDLE=""
 DATA="$ROOT/data"
 USER_NAME="monitor"
 PORT="28080"
@@ -80,46 +82,191 @@ press() {
 	read -r _ || true
 }
 
-check_self() {
-	if [ ! -f "$0" ] || ! grep -qxF '# monitor hub installer.' "$0" 2>/dev/null; then
-		return 0
-	fi
-	base="https://github.com/$REPO/releases/latest/download"
-	self="$(mktemp -d)"
-	trap 'rm -rf "$self"' EXIT
-	want=""
-	if curl -fsSL --max-time 30 "$base/sha256sums.txt" -o "$self/sums" 2>/dev/null; then
-		want="$(sed -n 's/^\([0-9a-f]\{64\}\)  *install-hub.sh$/\1/p' "$self/sums")"
-	fi
-	if [ -z "$want" ] || [ "$(sha256sum "$0" | cut -d' ' -f1)" = "$want" ]; then
-		rm -rf "$self"
-		trap - EXIT
-		return 0
-	fi
+write_release_key() {
+	printf '%s\n' '-----BEGIN PUBLIC KEY-----' \
+		'MCowBQYDK2VwAyEAXAlwfRSPPOCakPe7Bf0ty/Usd4RwVf4veSz+FFfrG6U=' \
+		'-----END PUBLIC KEY-----'
+}
 
-	warn "这份脚本不是最新发布的那一版，先换成新的"
-	curl -fsSL --max-time 30 "$base/install-hub.sh" -o "$self/new" || die "新脚本下载失败：$base/install-hub.sh"
-	[ "$(sha256sum "$self/new" | cut -d' ' -f1)" = "$want" ] || die "新脚本校验不通过，已丢弃，$0 未改动"
-	cat "$self/new" >"$0" || die "写不进 $0。手动更新：curl -fsSL $base/install-hub.sh -o $0"
-	rm -rf "$self"
-	ok "脚本" "已更新"
-	set --
-	[ -z "$PORT_SET" ] || set -- "$@" --port "$PORT"
-	[ -z "$SITE_SET" ] || set -- "$@" --site "$SITE"
-	[ -z "$YES" ] || set -- "$@" --yes
-	exec sh "$0" "$@"
+release_get() {
+	curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 300 "$1" -o "$2"
+}
+
+valid_version() {
+	printf '%s\n' "$1" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+}
+
+lock_install() {
+	[ ! -L /opt ] && [ ! -L "$ROOT" ] || die "安装目录不能是符号链接：$ROOT"
+	install -d -m 0755 "$ROOT"
+	[ "$(stat -c '%u' "$ROOT")" = 0 ] || die "安装目录必须由 root 拥有：$ROOT"
+	mode="$(stat -c '%a' "$ROOT")"
+	case "$mode" in *[2367]? | *[2367]) die "安装目录不能允许组或其他用户写入：$ROOT" ;; esac
+	[ ! -L "$ROOT/.hub-install.lock" ] &&
+		{ [ ! -e "$ROOT/.hub-install.lock" ] || [ -f "$ROOT/.hub-install.lock" ]; } || die "安装锁不能是符号链接"
+	exec 9>"$ROOT/.hub-install.lock"
+	flock -n 9 || die "另一个 Hub 安装、恢复或卸载正在运行"
+}
+
+verify_release_file() {
+	openssl pkeyutl -verify -rawin -pubin -inkey "$stage/release.pem" \
+		-in "$1" -sigfile "$2" >/dev/null
+}
+
+check_release_hash() {
+	expected="$(awk -v file="$1" '$2 == file { print $1 }' "$stage/sha256sums.txt")"
+	actual="$(sha256sum "$stage/$1" | cut -d' ' -f1)"
+	[ "$actual" = "$expected" ] || die "发行清单哈希校验失败：$1"
+}
+
+rollback_hub() {
+	cleanup_result=$?
+	trap - EXIT HUP INT TERM
+	if [ -n "$swapped" ]; then
+		if ! restore_hub "$stage/previous"; then
+			warn "自动回滚失败，快照保留在 $stage/previous，检查 $SERVICE 后手动恢复"
+			exit 1
+		fi
+	elif [ -n "$stopped" ] && [ -n "$was_active" ]; then
+		if ! systemctl start "$SERVICE"; then
+			warn "无法重新启动原服务，快照保留在 $stage/previous"
+			exit 1
+		fi
+	fi
+	if [ -d "$stage/older" ] && [ ! -e "$CHECKPOINT" ]; then
+		mv "$stage/older" "$CHECKPOINT" || exit 1
+	fi
+	rm -rf "$stage"
+	[ -z "$unit_new" ] || rm -f "$unit_new"
+	exit "$cleanup_result"
+}
+
+restore_optional() {
+	if [ -f "$1" ]; then
+		rm -f "$2" && cp -p "$1" "$2"
+	else
+		rm -f "$2"
+	fi
+}
+
+apply_hub_state() {
+	snapshot="$1"
+	for file in monitor.db monitor.db-wal monitor.db-shm monitor.db.key; do
+		restore_optional "$snapshot/$file" "$DATA/$file" || return 1
+	done
+	restore_optional "$snapshot/monitor-hub" "$BIN" || return 1
+	restore_optional "$snapshot/unit" "$UNIT" || return 1
+	restore_optional "$snapshot/release-version" "$RELEASE_FILE" || return 1
+	systemctl daemon-reload
+}
+
+restore_hub() {
+	if [ -f "$UNIT" ]; then systemctl stop "$SERVICE" || return 1; fi
+	if [ -n "$enabled" ]; then systemctl disable "$SERVICE" >/dev/null || return 1; fi
+	apply_hub_state "$1" || return 1
+	candidate_has_healthcheck=""
+	if [ -n "$was_active" ]; then
+		systemctl reset-failed "$SERVICE" 2>/dev/null || true
+		systemctl start "$SERVICE" && wait_for_hub "$previous_port" || return 1
+	fi
+	warn "操作失败，已恢复原程序、服务定义和数据库文件"
+}
+
+setup_transaction() {
+	stage="$(mktemp -d "$ROOT/.hub-install-XXXXXX")"
+	unit_new="" swapped="" stopped="" was_active="" had_unit="" enabled=""
+	previous_port="$(old_port)"
+	trap 'rollback_hub' EXIT
+}
+
+save_current() {
+	mkdir -m 0700 "$stage/previous"
+	for original in "$BIN" "$UNIT" "$RELEASE_FILE"; do
+		[ ! -L "$original" ] || die "安装文件不能是符号链接：$original"
+		[ ! -e "$original" ] || [ -f "$original" ] || die "安装文件不是普通文件：$original"
+	done
+	if [ -f "$BIN" ]; then cp -p "$BIN" "$stage/previous/monitor-hub"; fi
+	if [ -f "$UNIT" ]; then
+		had_unit=1
+		cp -p "$UNIT" "$stage/previous/unit"
+	fi
+	[ ! -f "$RELEASE_FILE" ] || cp -p "$RELEASE_FILE" "$stage/previous/release-version"
+	if [ -n "$had_unit" ]; then
+		old_state="$(systemctl show -p ActiveState --value "$SERVICE")"
+		case "$old_state" in active | activating | reloading) was_active=1 ;; esac
+		stopped=1
+		systemctl stop "$SERVICE"
+	fi
+	for file in monitor.db monitor.db-wal monitor.db-shm monitor.db.key; do
+		[ ! -L "$DATA/$file" ] || die "数据库路径不能是符号链接：$DATA/$file"
+		[ ! -e "$DATA/$file" ] || [ -f "$DATA/$file" ] || die "数据库路径不是普通文件：$DATA/$file"
+		[ ! -f "$DATA/$file" ] || cp -p "$DATA/$file" "$stage/previous/$file"
+	done
+}
+
+wait_for_hub() {
+	probe_port="${1:-$PORT}"
+	attempt=0
+	while [ "$attempt" -lt 20 ]; do
+		if systemctl is-active --quiet "$SERVICE"; then
+			probe="http://127.0.0.1:$probe_port"
+			if [ -f "$RELEASE_FILE" ] || [ -n "${candidate_has_healthcheck:-}" ]; then
+				status="$(curl --noproxy '*' -sS --max-time 2 -o /dev/null -w '%{http_code}' "$probe/healthz" 2>/dev/null)" || status=""
+				[ "$status" != 204 ] || return 0
+			elif curl --noproxy '*' -fsS --max-time 2 "$probe/api/me" >/dev/null 2>&1; then
+				return 0
+			fi
+		fi
+		attempt=$((attempt + 1))
+		sleep 1
+	done
+	return 1
+}
+
+commit_transaction() {
+	if [ -f "$stage/previous/monitor-hub" ] && [ -f "$stage/previous/unit" ]; then
+		trap '' HUP INT TERM
+		[ ! -e "$CHECKPOINT" ] || mv "$CHECKPOINT" "$stage/older"
+		mv "$stage/previous" "$CHECKPOINT"
+	fi
+	swapped="" stopped=""
+	trap - EXIT
+	trap 'exit 1' HUP INT TERM
+	rm -rf "$stage"
+	exec 9>&-
+}
+
+rollback_installed() {
+	confirm "回滚到上一份检查点？当前数据库会替换为该检查点的数据，当前版本会保留为新的回滚点" || return 0
+	lock_install
+	[ -d "$CHECKPOINT" ] && [ ! -L "$CHECKPOINT" ] && [ -f "$CHECKPOINT/monitor-hub" ] &&
+		[ -f "$CHECKPOINT/unit" ] && [ -f "$CHECKPOINT/monitor.db" ] || die "没有可用的 Hub 回滚检查点"
+	[ -d "$DATA" ] && [ ! -L "$DATA" ] || die "找不到安全的数据目录：$DATA"
+	[ -f "$BIN" ] && [ -f "$UNIT" ] || die "未找到当前 Hub 安装"
+	setup_transaction
+	save_current
+	swapped=1
+	apply_hub_state "$CHECKPOINT"
+	port="$(old_port)"
+	check_port "$port"
+	systemctl start "$SERVICE"
+	wait_for_hub "$port" || die "回滚目标未就绪，正在恢复当前版本"
+	commit_transaction
+	ok "回滚完成" "服务已就绪，原版本保存在 $CHECKPOINT"
 }
 
 check_port() {
 	case "$1" in "" | *[!0-9]*) die "端口必须是 1-65535 的整数：$1" ;; esac
-	[ "$1" -ge 1 ] && [ "$1" -le 65535 ] || die "端口必须是 1-65535 的整数：$1"
+	if ! { [ "$1" -ge 1 ] && [ "$1" -le 65535 ]; }; then
+		die "端口必须是 1-65535 的整数：$1"
+	fi
 }
 
 check_site() {
 	# Check before stripping trailing slash so `--site " "` or `--site "/"` cannot slip through.
 	case "$1" in
 	*[[:space:][:cntrl:]]* | *" "* | *"$TAB"* | *"$NL"* | *"$CR"* | \
-	*\'* | *\"* | *\$* | *\`* | *\;* | *\&* | *\|* | *\(* | *\)* | *\<* | *\>*)
+	*\'* | *\"* | *\$* | *\`* | *\;* | *\&* | *\|* | *\(* | *\)* | *\<* | *\>* | *\%* | *\?* | *\#* | *\\*)
 		die "--site 不能包含空白、换行、引号或控制字符：$1"
 		;;
 	esac
@@ -203,6 +350,7 @@ install_hub() {
 	esac
 	asset="monitor-hub-$arch-unknown-linux-musl"
 	base="https://github.com/$REPO/releases/latest/download"
+	lock_install
 	ok "架构" "$arch"
 
 	if [ -z "$PORT_SET" ]; then
@@ -228,7 +376,7 @@ install_hub() {
 		warn "单元里的 $dropped 不会保留：升级按新版重写单元，只沿用端口和 --site。要长期改单元，用 systemctl edit $SERVICE"
 	for dropin in "$UNIT.d"/*.conf; do
 		if [ -f "$dropin" ] && grep -q '^ExecStart=' "$dropin"; then
-			warn "$dropin 里另写了 ExecStart，它优先于这里写的单元：端口和 --site 以它为准"
+			die "$dropin 覆盖了 ExecStart；请先迁移其设置再运行安装器，防止切换到不同的数据目录"
 		fi
 	done
 
@@ -244,36 +392,53 @@ install_hub() {
 	id -u "$USER_NAME" >/dev/null 2>&1 ||
 		useradd --system --no-create-home --shell /usr/sbin/nologin "$USER_NAME" ||
 		die "无法创建系统用户 $USER_NAME"
-	install -d -m 0755 "$ROOT"
-	find "$ROOT" -maxdepth 1 -name '.hub-install-*' -mmin +1440 -exec rm -rf {} \; 2>/dev/null || true
-	find /etc/systemd/system -maxdepth 1 -name 'monitor-hub.service.install-*' -mmin +1440 \
-		-exec rm -f {} \; 2>/dev/null || true
+
+	[ ! -L "$DATA" ] || die "数据目录不能是符号链接：$DATA"
 	install -d -m 0700 -o "$USER_NAME" "$DATA"
 
 	first=""
 	[ -f "$DATA/monitor.db" ] || first=1
 
-	tag="$(curl -fsSI -o /dev/null -w '%{redirect_url}' "$base/$asset" 2>/dev/null |
-		sed -n 's#.*/download/\([^/]*\)/.*#\1#p')" || true
-	[ -n "$tag" ] || die "查不到最新发布版；GitHub 不可达，或还没有任何发布"
+	setup_transaction
+	write_release_key >"$stage/release.pem"
+	tag="$VERSION"
+	if [ -n "$BUNDLE" ]; then
+		for file in "$asset" sha256sums.txt sha256sums.txt.sig release-version.txt; do
+			[ -f "$BUNDLE/$file" ] || die "发行目录缺少 $file"
+			cp "$BUNDLE/$file" "$stage/$file"
+		done
+	else
+		if [ -z "$tag" ]; then
+			redirect="$(curl -fsSI --proto '=https' --max-time 30 -o /dev/null -w '%{redirect_url}' "$base/$asset")" ||
+				die "查不到最新发布版，请检查 GitHub"
+			tag="$(printf '%s\n' "$redirect" | sed -n 's#.*/download/\([^/]*\)/.*#\1#p')"
+		fi
+		valid_version "$tag" || die "查不到合法的稳定版标签"
+		base="https://github.com/$REPO/releases/download/$tag"
+		for file in "$asset" sha256sums.txt sha256sums.txt.sig release-version.txt; do
+			release_get "$base/$file" "$stage/$file" || die "发行文件下载失败：$file"
+		done
+	fi
+
+	verify_release_file "$stage/sha256sums.txt" "$stage/sha256sums.txt.sig" || die "发行清单签名无效"
+	check_release_hash "$asset"
+	check_release_hash release-version.txt
+	signed_tag="$(cat "$stage/release-version.txt")"
+	valid_version "$signed_tag" || die "已验签的发行版本格式无效"
+	[ -z "$tag" ] || [ "$signed_tag" = "$tag" ] || die "已验签的发行版本与请求版本不符"
+	tag="$signed_tag"
 	ok "版本" "$tag"
-
-	stage="$(mktemp -d "$ROOT/.hub-install-XXXXXX")"
-	unit_new=""
-	trap 'rm -rf "$stage"; [ -z "$unit_new" ] || rm -f "$unit_new"' EXIT
-	rc=0
-	curl -fsSL --max-time 300 "$base/$asset" -o "$stage/$asset" || rc=$?
-	[ "$rc" != 23 ] || die "写入新版本失败，磁盘可能满了；运行中的 hub 没有动"
-	[ "$rc" = 0 ] || die "二进制下载失败：$base/$asset"
-	ok "下载" "$(du -h "$stage/$asset" | cut -f1)"
-
-	curl -fsSL --max-time 30 "$base/sha256sums.txt" -o "$stage/sums" ||
-		die "校验文件下载失败"
-	want="$(sed -n "s/^\([0-9a-f]\{64\}\)  *$asset\$/\1/p" "$stage/sums")"
-	[ -n "$want" ] || die "sha256sums.txt 里没有 $asset 这一项"
-	got="$(sha256sum "$stage/$asset" | cut -d' ' -f1)"
-	[ "$got" = "$want" ] || die "校验不通过，已丢弃下载的文件。期望 $want，实得 $got"
-	ok "校验" "sha256 一致"
+	previous_release=$(cat "$RELEASE_FILE" 2>/dev/null || true)
+	if [ -n "$previous_release" ] && ! awk -v new="$tag" -v old="$previous_release" 'BEGIN {
+		split(substr(new, 2), a, "."); split(substr(old, 2), b, ".");
+		for (i = 1; i <= 3; i++) {
+			if ((a[i]+0) > (b[i]+0)) exit 0;
+			if ((a[i]+0) < (b[i]+0)) exit 1;
+		}
+	}'; then
+		die "拒绝从 $previous_release 降级到 $tag，请用 --rollback 恢复匹配的数据库"
+	fi
+	ok "校验" "签名、版本和 SHA-256 一致"
 
 	args="--listen 127.0.0.1:$PORT --db $DATA/monitor.db"
 	[ -z "$SITE" ] || args="$args --site $SITE"
@@ -287,7 +452,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 ExecStart=$BIN $args
-Restart=always
+Restart=on-failure
 RestartSec=5
 User=$USER_NAME
 WorkingDirectory=$ROOT
@@ -299,6 +464,12 @@ ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+UMask=0077
+LimitNOFILE=65536
 MemoryMax=256M
 
 [Install]
@@ -306,49 +477,35 @@ WantedBy=multi-user.target
 UNIT
 	chmod 0644 "$unit_new"
 
-	backup=""
-	if [ -f "$BIN" ]; then
-		backup="$BIN.old"
-		if [ ! -f "$backup" ]; then
-			ln "$BIN" "$stage/old" 2>/dev/null || cp -f "$BIN" "$stage/old" ||
-				die "备份当前版本失败，磁盘可能满了；运行中的 hub 没有动"
-		fi
-	fi
 	chmod 0755 "$stage/$asset"
-	trap '' HUP INT QUIT TERM TSTP PIPE
-	systemctl stop "$SERVICE" 2>/dev/null || true
-	[ ! -f "$stage/old" ] || mv -f "$stage/old" "$backup"
+	save_current
+	swapped=1
 	mv -f "$stage/$asset" "$BIN"
 	mv -f "$unit_new" "$UNIT"
-	rm -rf "$stage"
-	trap - EXIT
 
 	pw=""
+	if [ -f "$DATA/monitor.db.key" ]; then
+		chown "$USER_NAME" "$DATA/monitor.db.key"
+		chmod 0600 "$DATA/monitor.db.key"
+	fi
 	if [ -n "$first" ]; then
 		install -m 0600 -o "$USER_NAME" /dev/null "$DATA/monitor.db"
 		pw="$(new_password)"
+		[ -n "$pw" ] || die "无法初始化管理员密码"
 	fi
 
-	systemctl daemon-reload || true
-	systemctl enable "$SERVICE" >/dev/null 2>&1 || true
-	systemctl restart "$SERVICE" || true
-	sleep 3
-	if ! systemctl is-active --quiet "$SERVICE"; then
-		if [ -n "$first" ]; then
-			systemctl disable --now "$SERVICE" >/dev/null 2>&1 || true
-			rm -f "$DATA/monitor.db" "$DATA/monitor.db-wal" "$DATA/monitor.db-shm"
-			die "服务启动失败。日志：journalctl -u $SERVICE -n 50"
-		fi
-		if [ -n "$backup" ]; then
-			mv -f "$backup" "$BIN"
-			systemctl restart "$SERVICE" 2>/dev/null || true
-			die "新版本没能启动，已回滚到上一版。日志：journalctl -u $SERVICE -n 50"
-		fi
-		die "服务启动失败。日志：journalctl -u $SERVICE -n 50"
+	systemctl daemon-reload
+	systemctl restart "$SERVICE"
+	candidate_has_healthcheck=1
+	wait_for_hub "$PORT" || die "新版本未就绪。日志：journalctl -u $SERVICE -n 50"
+	candidate_has_healthcheck=""
+	if ! systemctl is-enabled --quiet "$SERVICE"; then
+		enabled=1
+		systemctl enable "$SERVICE" >/dev/null
 	fi
+	mv -f "$stage/release-version.txt" "$RELEASE_FILE"
+	commit_transaction
 	rm -f "$BIN.old"
-	trap 'exit 1' HUP INT TERM
-	trap - QUIT TSTP PIPE
 	ok "服务" "已启动并开机自启"
 
 	if [ -n "$first" ]; then done_title="安装完成"; else done_title="升级完成"; fi
@@ -369,19 +526,15 @@ UNIT
 	field "日志" "journalctl -u $SERVICE -f"
 	printf '\n'
 
-	if [ -z "$SITE" ]; then
-		printf '  %s还差一步：配个反向代理%s\n' "$B" "$N"
-		printf '     面板只监听本机，公网访问不到——这是故意的，凭证不会在链路上裸奔。\n'
-		printf '     用 nginx / caddy / cf tunnel 任选一种，把 hub.example.com 换成你的域名，\n'
-		printf '     配好之后用域名访问面板，我相信这难不倒你。\n'
-		[ "$PORT" = 28080 ] || printf '     文档里的 28080 换成 %s。\n' "$PORT"
-		printf '     仓库与文档：https://github.com/%s\n' "$REPO"
-	fi
+	printf '  面板只监听 127.0.0.1:%s。公网访问前请在反向代理启用 TLS 并转发 WebSocket。\n' "$PORT"
+	printf '  配置说明：https://github.com/%s#快速安装部署\n' "$REPO"
 }
 
 # ---- password ----
 new_password() {
-	"$BIN" --db "$DATA/monitor.db" --reset-password | sed -n 's/^Emergency password: //p'
+	command -v runuser >/dev/null 2>&1 || die "需要 runuser（装 util-linux）"
+	output="$(runuser -u "$USER_NAME" -- "$BIN" --db "$DATA/monitor.db" --reset-password)" || return 1
+	printf '%s\n' "$output" | sed -n 's/^Emergency password: //p'
 }
 
 reset_password() {
@@ -399,7 +552,7 @@ uninstall_hub() {
 	if [ ! -f "$BIN" ] && [ ! -f "$UNIT" ]; then
 		if [ -n "$PURGE" ] && [ -e "$DATA" ]; then
 			confirm "服务已经卸载了。删除 $DATA 下的数据库？不可撤销" || return 0
-			rm -rf "$DATA"
+			rm -rf "$DATA" "$CHECKPOINT"
 			rmdir "$ROOT" 2>/dev/null || true
 			ok "数据" "已删除"
 			return 0
@@ -412,13 +565,15 @@ uninstall_hub() {
 	else
 		confirm "卸载 monitor hub？数据保留在 $DATA" || return 0
 	fi
-	systemctl disable --now "$SERVICE" 2>/dev/null || true
-	rm -f "$UNIT" "$BIN" "$BIN.old" "$UNIT".install-*
-	rm -rf "$ROOT"/.hub-install-*
+	if [ -f "$UNIT" ]; then
+		systemctl stop "$SERVICE"
+		if systemctl is-enabled --quiet "$SERVICE"; then systemctl disable "$SERVICE"; fi
+	fi
+	rm -f "$UNIT" "$BIN" "$BIN.old" "$RELEASE_FILE" "$UNIT".install-*
 	systemctl daemon-reload
 	ok "服务" "已移除"
 	if [ -n "$PURGE" ]; then
-		rm -rf "$DATA"
+		rm -rf "$DATA" "$CHECKPOINT"
 		rmdir "$ROOT" 2>/dev/null || true
 		ok "数据" "已删除"
 	else
@@ -434,6 +589,7 @@ menu() {
 		printf '    3  状态\n'
 		printf '    4  日志\n'
 		printf '    5  重置密码\n'
+		printf '    6  回滚至上一检查点\n'
 		printf '    q  退出\n\n'
 		printf '  %s›%s ' "$B" "$N"
 		read -r choice || exit 0
@@ -448,10 +604,11 @@ menu() {
 			install_hub
 			press
 			;;
-		2) uninstall_hub; press ;;
+		2) (lock_install; uninstall_hub); press ;;
 		3) systemctl status "$SERVICE" --no-pager || true; press ;;
 		4) journalctl -u "$SERVICE" -f --no-pager ;;
-		5) reset_password; press ;;
+		5) (lock_install; reset_password); press ;;
+		6) rollback_installed; press ;;
 		q | Q | exit | "") exit 0 ;;
 		*) ;;
 		esac
@@ -464,6 +621,12 @@ monitor hub 安装器
 
   sudo ./install-hub.sh                有终端时给菜单，否则按默认安装
   sudo ./install-hub.sh --port 8443    指定端口安装
+  sudo ./install-hub.sh --version v5.1.0 --yes
+                                       安装指定的签名版本
+  sudo ./install-hub.sh --bundle DIR --yes
+                                       从本地目录安装并验证发行签名
+  sudo ./install-hub.sh --rollback --yes
+                                       恢复上一版本及当时的数据库快照
   sudo ./install-hub.sh --uninstall    卸载，保留数据
   sudo ./install-hub.sh --purge        卸载并删除数据库
   sudo ./install-hub.sh --reset-password
@@ -483,7 +646,7 @@ hub 只监听 127.0.0.1，公网访问不到，需要自己配 nginx / caddy / C
 
 重跑一次就是升级：校验通过后才替换二进制，起不来会自动回滚到上一版；
 没写的参数沿用上次的，所以升级不会把端口和 --site 冲掉。
-这份脚本不是最新发布的那一版时，会先把自己换成新版再接着装。
+升级成功后保留一份原版本检查点，其中包括升级前的数据库和密钥。
 二进制和数据都在 $ROOT 下（数据库和主题在 $DATA），卸载默认保留数据。
 TXT
 }
@@ -492,6 +655,9 @@ while [ $# -gt 0 ]; do
 	case "$1" in
 	--port) [ $# -ge 2 ] || die "--port 后面要跟端口号"; PORT="$2"; PORT_SET=1; shift 2 ;;
 	--site) [ $# -ge 2 ] || die "--site 后面要跟地址"; SITE="$2"; SITE_SET=1; shift 2 ;;
+	--version) [ $# -ge 2 ] && valid_version "$2" || die "--version 需要 vX.Y.Z 格式的版本"; VERSION="$2"; shift 2 ;;
+	--bundle) [ $# -ge 2 ] && [ -d "$2" ] || die "--bundle 需要一个发行文件目录"; BUNDLE="$2"; shift 2 ;;
+	--rollback) ACTION=rollback; shift ;;
 	--uninstall) ACTION=uninstall; shift ;;
 	--purge) ACTION=uninstall; PURGE=1; shift ;;
 	--reset-password) ACTION=reset; shift ;;
@@ -509,6 +675,7 @@ fi
 [ "$(id -u)" = 0 ] || die "需要 root：sudo sh $0"
 command -v curl >/dev/null 2>&1 || die "需要 curl"
 command -v sha256sum >/dev/null 2>&1 || die "需要 sha256sum（装 coreutils）"
+command -v flock >/dev/null 2>&1 || die "需要 flock（装 util-linux）"
 
 need_systemd() {
 	[ ! -d /run/systemd/system ] || return 0
@@ -517,12 +684,13 @@ need_systemd() {
 }
 
 case "$ACTION" in
-uninstall) need_systemd; banner; uninstall_hub ;;
-reset) banner; reset_password ;;
+uninstall) need_systemd; banner; (lock_install; uninstall_hub) ;;
+reset) banner; (lock_install; reset_password) ;;
+rollback) need_systemd; banner; rollback_installed ;;
 *)
 	need_systemd
-	check_self
-	if [ -t 0 ]; then
+	command -v openssl >/dev/null 2>&1 || die "需要 OpenSSL 3 验证发行签名"
+	if [ -t 0 ] && [ -z "$YES$VERSION$BUNDLE" ]; then
 		menu
 	else
 		banner

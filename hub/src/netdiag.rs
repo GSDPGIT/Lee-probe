@@ -2,7 +2,7 @@
 //! domain watch engine (v5.0 B5 & B6).
 //!
 //! Zero external DNS or X.509 crates: builds and parses RFC 1035 UDP packets
-//! directly, inspects TLS 1.2 handshake certificate chains + X.509 ASN.1 DER
+//! directly, verifies TLS 1.2/1.3 and reads X.509 DER
 //! validity timestamps, and queries `https://rdap.org/domain/<domain>` for
 //! registrar expiration dates.
 
@@ -17,11 +17,10 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{DateTime, NaiveDateTime, TimeZone, Utc};
 use serde::Deserialize;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
 
-use crate::api::{answer, err, App, BodyResult, Shared};
-use crate::auth::{Admin, ViewerUser};
+use crate::api::{answer, err, BodyResult, Shared};
+use crate::auth::Admin;
 use crate::db::{DomainWatchCheckResult, DomainWatchInput, DomainWatchRow, Node, ProbeDiagSummary};
 
 pub const DNS_TYPE_A: u16 = 1;
@@ -74,11 +73,7 @@ pub fn parse_rbl_hits(csv: &str) -> Vec<String> {
     if csv.is_empty() {
         return Vec::new();
     }
-    csv.split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .collect()
+    csv.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect()
 }
 
 pub fn is_public_ipv4(ip: Ipv4Addr) -> bool {
@@ -95,21 +90,7 @@ pub fn is_public_ipv4(ip: Ipv4Addr) -> bool {
 }
 
 pub fn is_public_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => is_public_ipv4(v4),
-        IpAddr::V6(v6) => {
-            if let Some(mapped) = v6.to_ipv4_mapped() {
-                return is_public_ipv4(mapped);
-            }
-            let seg = v6.segments();
-            !v6.is_loopback()
-                && !v6.is_unspecified()
-                && !v6.is_multicast()
-                && (seg[0] & 0xfe00) != 0xfc00 // fc00::/7 unique local
-                && (seg[0] & 0xffc0) != 0xfe80 // fe80::/10 link-local
-                && !(seg[0] == 0x2001 && seg[1] == 0x0db8) // documentation
-        }
-    }
+    crate::egress::public_address(ip)
 }
 
 pub fn node_public_ipv4(node: &Node) -> Option<Ipv4Addr> {
@@ -239,12 +220,7 @@ pub fn parse_dns_response(pkt: &[u8], expected_tx_id: u16, want_qtype: u16) -> R
         }
         if rclass == 1 && rtype == want_qtype {
             if want_qtype == DNS_TYPE_A && rdlen == 4 {
-                out.push(IpAddr::V4(Ipv4Addr::new(
-                    pkt[pos],
-                    pkt[pos + 1],
-                    pkt[pos + 2],
-                    pkt[pos + 3],
-                )));
+                out.push(IpAddr::V4(Ipv4Addr::new(pkt[pos], pkt[pos + 1], pkt[pos + 2], pkt[pos + 3])));
             } else if want_qtype == DNS_TYPE_AAAA && rdlen == 16 {
                 let mut raw = [0u8; 16];
                 raw.copy_from_slice(&pkt[pos..pos + 16]);
@@ -328,15 +304,8 @@ pub async fn run_node_rbl_check(app: &Shared, node: &Node) -> Result<(Option<Ipv
     if csv != node.rbl_hits {
         app.bust_snapshot();
     }
-    let new_hits: Vec<&str> = hits
-        .iter()
-        .map(String::as_str)
-        .filter(|h| !prev_hits.contains(*h))
-        .collect();
-    if !new_hits.is_empty()
-        && node.mute_until <= now
-        && app.db.get("notify_rbl").as_deref() != Some("off")
-    {
+    let new_hits: Vec<&str> = hits.iter().map(String::as_str).filter(|h| !prev_hits.contains(*h)).collect();
+    if !new_hits.is_empty() && node.mute_until <= now && app.db.get("notify_rbl").as_deref() != Some("off") {
         crate::notify::emit(
             app,
             "rbl",
@@ -367,69 +336,6 @@ pub async fn sweep_rbl(app: &Shared) {
 }
 
 // ---- TLS 1.2 Handshake Certificate + X.509 DER Validity Inspector & RDAP ----
-
-fn build_tls12_client_hello(domain: &str) -> Vec<u8> {
-    let host_bytes = domain.as_bytes();
-    let mut sni_ext = Vec::with_capacity(host_bytes.len() + 9);
-    sni_ext.extend_from_slice(&0x0000u16.to_be_bytes()); // server_name extension
-    let sni_list_len = (host_bytes.len() + 3) as u16;
-    sni_ext.extend_from_slice(&(sni_list_len + 2).to_be_bytes());
-    sni_ext.extend_from_slice(&sni_list_len.to_be_bytes());
-    sni_ext.push(0x00); // host_name type
-    sni_ext.extend_from_slice(&(host_bytes.len() as u16).to_be_bytes());
-    sni_ext.extend_from_slice(host_bytes);
-
-    // supported_groups (x25519, secp256r1, secp384r1)
-    let groups_ext: [u8; 12] = [
-        0x00, 0x0a, 0x00, 0x08, 0x00, 0x06, 0x00, 0x1d, 0x00, 0x17, 0x00, 0x18,
-    ];
-    // ec_point_formats (uncompressed)
-    let ec_fmt_ext: [u8; 6] = [0x00, 0x0b, 0x00, 0x02, 0x01, 0x00];
-    // signature_algorithms
-    let sig_algs_ext: [u8; 16] = [
-        0x00, 0x0d, 0x00, 0x0c, 0x00, 0x0a, 0x04, 0x03, 0x08, 0x04, 0x04, 0x01, 0x05, 0x03, 0x05,
-        0x01,
-    ];
-
-    let mut exts = Vec::new();
-    exts.extend_from_slice(&sni_ext);
-    exts.extend_from_slice(&groups_ext);
-    exts.extend_from_slice(&ec_fmt_ext);
-    exts.extend_from_slice(&sig_algs_ext);
-
-    let ciphers: [u8; 14] = [
-        0xc0, 0x2b, // TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
-        0xc0, 0x2f, // TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
-        0xc0, 0x2c, // TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384
-        0xc0, 0x30, // TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
-        0xcc, 0xa9, // TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256
-        0xcc, 0xa8, // TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256
-        0x00, 0x9c, // TLS_RSA_WITH_AES_128_GCM_SHA256
-    ];
-
-    let mut body = Vec::with_capacity(64 + exts.len());
-    body.extend_from_slice(&[0x03, 0x03]); // TLS 1.2
-    body.extend_from_slice(&rand::random::<[u8; 32]>());
-    body.push(0x00); // session_id length = 0
-    body.extend_from_slice(&(ciphers.len() as u16).to_be_bytes());
-    body.extend_from_slice(&ciphers);
-    body.extend_from_slice(&[0x01, 0x00]); // compression methods: null
-    body.extend_from_slice(&(exts.len() as u16).to_be_bytes());
-    body.extend_from_slice(&exts);
-
-    let mut hs = Vec::with_capacity(4 + body.len());
-    hs.push(0x01); // ClientHello
-    let body_len = body.len() as u32;
-    hs.extend_from_slice(&body_len.to_be_bytes()[1..4]);
-    hs.extend_from_slice(&body);
-
-    let mut record = Vec::with_capacity(5 + hs.len());
-    record.push(0x16); // Handshake
-    record.extend_from_slice(&[0x03, 0x01]);
-    record.extend_from_slice(&(hs.len() as u16).to_be_bytes());
-    record.extend_from_slice(&hs);
-    record
-}
 
 fn read_der_tlv(input: &[u8]) -> Result<(u8, &[u8], &[u8])> {
     if input.len() < 2 {
@@ -519,77 +425,33 @@ pub fn parse_x509_not_after(cert_der: &[u8]) -> Result<i64> {
     parse_asn1_time(na_tag, not_after_bytes)
 }
 
-async fn inspect_tls12_certificates(addr: SocketAddr, domain: &str) -> Result<(i64, usize)> {
-    let mut stream = tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(addr))
-        .await
-        .map_err(|_| anyhow!("TCP connect timeout"))??;
-    let hello = build_tls12_client_hello(domain);
-    tokio::time::timeout(Duration::from_secs(5), stream.write_all(&hello))
-        .await
-        .map_err(|_| anyhow!("TLS write timeout"))??;
+async fn inspect_verified_certificate(addr: SocketAddr, domain: &str) -> Result<i64> {
+    use std::sync::{Arc, OnceLock};
+    use tokio_rustls::rustls::{self, pki_types::ServerName, ClientConfig, RootCertStore};
 
-    let mut hs_buf = Vec::with_capacity(8192);
-    for _ in 0..16 {
-        let mut hdr = [0u8; 5];
-        tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut hdr))
-            .await
-            .map_err(|_| anyhow!("TLS read timeout"))??;
-        let content_type = hdr[0];
-        let rec_len = u16::from_be_bytes([hdr[3], hdr[4]]) as usize;
-        if rec_len > 32_768 || hs_buf.len() + rec_len > 131_072 {
-            bail!("TLS record exceeds size cap");
-        }
-        let prev = hs_buf.len();
-        hs_buf.resize(prev + rec_len, 0);
-        tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut hs_buf[prev..]))
-            .await
-            .map_err(|_| anyhow!("TLS payload read timeout"))??;
-
-        if content_type == 0x15 {
-            bail!("TLS alert from server");
-        }
-        if content_type != 0x16 {
-            continue;
-        }
-        // Scan accumulated handshake messages for Certificate (type 11 = 0x0b)
-        let mut pos = 0usize;
-        while pos + 4 <= hs_buf.len() {
-            let msg_type = hs_buf[pos];
-            let msg_len = u32::from_be_bytes([0, hs_buf[pos + 1], hs_buf[pos + 2], hs_buf[pos + 3]]) as usize;
-            if pos + 4 + msg_len > hs_buf.len() {
-                break;
-            }
-            if msg_type == 0x0b {
-                let payload = &hs_buf[pos + 4..pos + 4 + msg_len];
-                if payload.len() < 3 {
-                    bail!("empty TLS Certificate message");
-                }
-                let list_len = u32::from_be_bytes([0, payload[0], payload[1], payload[2]]) as usize;
-                if 3 + list_len > payload.len() {
-                    bail!("truncated TLS Certificate list");
-                }
-                let mut cpos = 3usize;
-                let mut certs: Vec<&[u8]> = Vec::new();
-                while cpos + 3 <= 3 + list_len {
-                    let clen =
-                        u32::from_be_bytes([0, payload[cpos], payload[cpos + 1], payload[cpos + 2]]) as usize;
-                    cpos += 3;
-                    if cpos + clen > 3 + list_len {
-                        bail!("truncated DER certificate entry");
-                    }
-                    certs.push(&payload[cpos..cpos + clen]);
-                    cpos += clen;
-                }
-                let Some(leaf) = certs.first() else {
-                    bail!("server presented zero certificates");
-                };
-                let not_after = parse_x509_not_after(leaf)?;
-                return Ok((not_after, certs.len()));
-            }
-            pos += 4 + msg_len;
-        }
-    }
-    bail!("TLS Certificate message not received")
+    static TLS_CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
+    let config = TLS_CONFIG.get_or_init(|| {
+        let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        Arc::new(
+            ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
+                .with_root_certificates(roots)
+                .with_no_client_auth(),
+        )
+    });
+    let server_name = ServerName::try_from(domain.to_owned())?;
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let stream = TcpStream::connect(addr).await?;
+        let verified = tokio_rustls::TlsConnector::from(config.clone()).connect(server_name, stream).await?;
+        let leaf = verified
+            .get_ref()
+            .1
+            .peer_certificates()
+            .and_then(|chain| chain.first())
+            .ok_or_else(|| anyhow!("TLS server did not present a certificate"))?;
+        parse_x509_not_after(leaf.as_ref())
+    })
+    .await
+    .map_err(|_| anyhow!("TLS handshake timed out"))?
 }
 
 pub fn parse_rdap_expiration_ts(json: &serde_json::Value) -> Option<i64> {
@@ -607,7 +469,8 @@ pub fn parse_rdap_expiration_ts(json: &serde_json::Value) -> Option<i64> {
     None
 }
 
-async fn fetch_rdap_days(http: &reqwest::Client, domain: &str, now: i64) -> Option<i64> {
+async fn fetch_rdap_days(domain: &str, now: i64) -> Option<i64> {
+    let http = crate::egress::public_client().ok()?;
     let labels: Vec<&str> = domain.split('.').collect();
     let mut candidates = vec![domain.to_owned()];
     if labels.len() > 2 {
@@ -624,11 +487,21 @@ async fn fetch_rdap_days(http: &reqwest::Client, domain: &str, now: i64) -> Opti
         }
     }
     for cand in candidates {
-        let url = format!("https://rdap.org/domain/{cand}");
-        let Ok(resp) = tokio::time::timeout(Duration::from_secs(7), http.get(&url).send()).await else {
-            continue;
+        let url = reqwest::Url::parse(&format!("https://rdap.org/domain/{cand}")).ok()?;
+        let response = async {
+            let mut url = url;
+            for _ in 0..6 {
+                let resp = http.get(url.clone()).send().await.ok()?;
+                if !resp.status().is_redirection() {
+                    return Some(resp);
+                }
+                let next = resp.headers().get(reqwest::header::LOCATION)?.to_str().ok()?;
+                let next = url.join(next).ok()?;
+                url = crate::egress::public_https_url(next.as_str())?;
+            }
+            None
         };
-        let Ok(resp) = resp else { continue };
+        let Ok(Some(resp)) = tokio::time::timeout(Duration::from_secs(7), response).await else { continue };
         if !resp.status().is_success() {
             continue;
         }
@@ -669,7 +542,7 @@ pub fn validate_watch_domain(raw: &str) -> Result<String> {
     Ok(trimmed)
 }
 
-pub async fn execute_domain_check(app: &App, w: &DomainWatchRow) -> DomainWatchCheckResult {
+pub async fn execute_domain_check(w: &DomainWatchRow) -> DomainWatchCheckResult {
     let now = Utc::now().timestamp();
     let mut errors: Vec<String> = Vec::new();
 
@@ -708,46 +581,25 @@ pub async fn execute_domain_check(app: &App, w: &DomainWatchRow) -> DomainWatchC
     };
 
     // 2. RDAP domain expiration check
-    let domain_days = fetch_rdap_days(&app.http, &w.domain, now).await;
+    let domain_days = fetch_rdap_days(&w.domain, now).await;
 
-    // 3. TLS certificate expiry + chain completeness (SSRF-guarded to public IPs only)
-    let mut cert_days = None;
-    let mut chain_ok = true;
-    let public_ip = resolved.iter().copied().find(|&ip| is_public_ip(ip));
-    if resolved.iter().any(|&ip| !is_public_ip(ip)) {
-        chain_ok = false;
+    // Verify the same public address selected by the DNS check. The domain is
+    // used for SNI and certificate validation without another DNS lookup.
+    let cert_days = if resolved.iter().any(|&ip| !is_public_ip(ip)) {
         errors.push("DNS 解析包含非公网地址，已拦截连接".into());
-    } else if let Some(target_ip) = public_ip {
-        if let Ok((not_after, cert_count)) =
-            inspect_tls12_certificates(SocketAddr::new(target_ip, w.port), &w.domain).await
-        {
-            cert_days = Some((not_after - now).div_euclid(86_400));
-            if cert_count < 2 {
-                chain_ok = false;
-                errors.push("TLS 服务端未下发完整中间证书链".into());
-            }
-        }
-        let url = if w.port == 443 {
-            format!("https://{}/", w.domain)
-        } else {
-            format!("https://{}:{}/", w.domain, w.port)
-        };
-        match tokio::time::timeout(Duration::from_secs(6), app.http.head(&url).send()).await {
-            Ok(Ok(_)) => {}
-            Ok(Err(e)) => {
-                chain_ok = false;
-                errors.push(format!("HTTPS 证书链校验失败: {e}"));
-            }
-            Err(_) => {
-                if cert_days.is_none() {
-                    chain_ok = false;
-                    errors.push("TLS 握手超时".into());
-                }
+        None
+    } else if let Some(target_ip) = resolved.first().copied() {
+        match inspect_verified_certificate(SocketAddr::new(target_ip, w.port), &w.domain).await {
+            Ok(not_after) => Some((not_after - now).div_euclid(86_400)),
+            Err(error) => {
+                errors.push(format!("TLS 证书校验失败：{error}"));
+                None
             }
         }
     } else {
-        chain_ok = false;
-    }
+        None
+    };
+    let chain_ok = cert_days.is_some();
 
     DomainWatchCheckResult {
         domain_days,
@@ -761,7 +613,7 @@ pub async fn execute_domain_check(app: &App, w: &DomainWatchRow) -> DomainWatchC
 }
 
 pub async fn check_and_record_watch(app: &Shared, w: &DomainWatchRow) -> Result<DomainWatchRow> {
-    let res = execute_domain_check(app, w).await;
+    let res = execute_domain_check(w).await;
     app.db.save_domain_watch_result(w.id, &res)?;
 
     let notify_enabled = w.alert_days > 0 && app.db.get("notify_domain").as_deref() != Some("off");
@@ -805,9 +657,7 @@ pub async fn check_and_record_watch(app: &Shared, w: &DomainWatchRow) -> Result<
         }
     }
 
-    app.db
-        .domain_watch(w.id)?
-        .ok_or_else(|| anyhow!("domain_watch {} disappeared", w.id))
+    app.db.domain_watch(w.id)?.ok_or_else(|| anyhow!("domain_watch {} disappeared", w.id))
 }
 
 pub async fn sweep_domain_watches(app: &Shared) {
@@ -871,7 +721,9 @@ fn validate_domain_watch_body(b: DomainWatchBody) -> Result<DomainWatchInput, Re
         match item.parse::<IpAddr>() {
             Ok(ip) if is_public_ip(ip) => expect_ips.push(ip.to_string()),
             Ok(_) => return Err(answer(StatusCode::BAD_REQUEST, "预期 DNS 白名单仅支持公网 IP")),
-            Err(_) => return Err(answer(StatusCode::BAD_REQUEST, "预期 DNS 格式不合法，请填写逗号分隔的 IP")),
+            Err(_) => {
+                return Err(answer(StatusCode::BAD_REQUEST, "预期 DNS 格式不合法，请填写逗号分隔的 IP"))
+            }
         }
     }
     Ok(DomainWatchInput {
@@ -884,7 +736,7 @@ fn validate_domain_watch_body(b: DomainWatchBody) -> Result<DomainWatchInput, Re
     })
 }
 
-pub async fn list_domain_watches(_user: ViewerUser, State(app): State<Shared>) -> Response {
+pub async fn list_domain_watches(_: Admin, State(app): State<Shared>) -> Response {
     match app.db.domain_watches() {
         Ok(rows) => Json(rows).into_response(),
         Err(e) => err(e),
@@ -942,11 +794,7 @@ pub async fn update_domain_watch(
     }
 }
 
-pub async fn delete_domain_watch(
-    _: Admin,
-    State(app): State<Shared>,
-    Path(id): Path<i64>,
-) -> Response {
+pub async fn delete_domain_watch(_: Admin, State(app): State<Shared>, Path(id): Path<i64>) -> Response {
     match app.db.delete_domain_watch(id) {
         Ok(true) => Json(serde_json::json!({ "ok": true })).into_response(),
         Ok(false) => StatusCode::NOT_FOUND.into_response(),
@@ -954,11 +802,7 @@ pub async fn delete_domain_watch(
     }
 }
 
-pub async fn check_domain_watch_now(
-    _: Admin,
-    State(app): State<Shared>,
-    Path(id): Path<i64>,
-) -> Response {
+pub async fn check_domain_watch_now(_: Admin, State(app): State<Shared>, Path(id): Path<i64>) -> Response {
     let w = match app.db.domain_watch(id) {
         Ok(Some(w)) => w,
         Ok(None) => return StatusCode::NOT_FOUND.into_response(),
@@ -970,11 +814,7 @@ pub async fn check_domain_watch_now(
     }
 }
 
-pub async fn check_node_rbl_now(
-    _: Admin,
-    State(app): State<Shared>,
-    Path(id): Path<i64>,
-) -> Response {
+pub async fn check_node_rbl_now(_: Admin, State(app): State<Shared>, Path(id): Path<i64>) -> Response {
     let node = match app.db.node(id) {
         Ok(Some(n)) => n,
         Ok(None) => return StatusCode::NOT_FOUND.into_response(),
@@ -1001,22 +841,12 @@ mod tests {
         let now = 1_700_000_000;
         assert_eq!(diagnose_node(true, now - 5, 0, 0, now, None), "");
 
-        let port_blocked = ProbeDiagSummary {
-            icmp_ok: 1,
-            tcp_http_total: 2,
-            tcp_http_dead: 2,
-            total: 3,
-            dead: 2,
-        };
+        let port_blocked =
+            ProbeDiagSummary { icmp_ok: 1, tcp_http_total: 2, tcp_http_dead: 2, total: 3, dead: 2 };
         assert_eq!(diagnose_node(true, now - 5, 0, 0, now, Some(port_blocked)), "port_blocked");
 
-        let ip_blocked = ProbeDiagSummary {
-            icmp_ok: 0,
-            tcp_http_total: 2,
-            tcp_http_dead: 2,
-            total: 3,
-            dead: 3,
-        };
+        let ip_blocked =
+            ProbeDiagSummary { icmp_ok: 0, tcp_http_total: 2, tcp_http_dead: 2, total: 3, dead: 3 };
         assert_eq!(diagnose_node(true, now - 5, 0, 0, now, Some(ip_blocked)), "ip_blocked");
 
         // Offline within grace window (down_since == 0) stays empty to avoid false flicker.

@@ -1182,7 +1182,7 @@ export function Nodes({
                 <CreditCard className="size-3.5" /> 计费/币种
               </Button>
               <Button size="xs" variant="outline" disabled={batchBusy} onClick={() => setBatchModal("ops-upgrade")}>
-                <ShieldCheck className="size-3.5" /> 签名升级 Agent
+                <ShieldCheck className="size-3.5" /> 查看 Agent 升级方式
               </Button>
               <Button size="xs" variant="destructive" disabled={batchBusy} onClick={() => setBatchModal("delete")}>
                 <Trash2 className="size-3.5" /> 删除

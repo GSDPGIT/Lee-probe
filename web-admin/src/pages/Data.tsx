@@ -57,7 +57,11 @@ function RemoteBackupFold() {
     : "s3") as "s3" | "webdav" | "telegram"
 
   const lastAt = Number(s?.backup_last_at ?? 0)
+  const lastSuccess = Number(s?.backup_last_success_at ?? 0)
   const lastStatus = text("backup_last_status")
+  const lastFilename = text("backup_last_filename")
+  const lastTarget = text("backup_last_target")
+  const lastSha256 = text("backup_last_sha256")
 
   async function saveBackupConfig() {
     const rawHour = text("backup_hour", "3").trim()
@@ -266,8 +270,8 @@ function RemoteBackupFold() {
       )}
 
       <Field
-        label="端到端加密口令 (backup_passphrase，可选但强烈推荐)"
-        hint={`${secretHint("backup_passphrase")}；启用后使用 ChaCha20-Poly1305 AEAD 对备份归档加密后再上传远端`}
+        label="异地灾备恢复口令（至少 16 个字符）"
+        hint={`${secretHint("backup_passphrase")}；异地备份需要此口令。请在独立密码管理器中保管，恢复时需要此口令`}
       >
         <Input
           type="password"
@@ -278,11 +282,14 @@ function RemoteBackupFold() {
         />
       </Field>
 
-      {(lastAt > 0 || lastStatus) && (
+      {(lastAt > 0 || lastStatus || lastSuccess > 0) && (
         <div className="tnum rounded-lg border bg-muted/25 px-3 py-2 text-xs text-muted-foreground">
           最近异地灾备状态：
           {lastAt > 0 && <span className="ml-1 text-foreground">{new Date(lastAt * 1000).toLocaleString("zh-CN")}</span>}
           {lastStatus && <span className="ml-2">· {lastStatus}</span>}
+          {lastSuccess > 0 && <div className="mt-1">上次成功备份 {new Date(lastSuccess * 1000).toLocaleString("zh-CN")}</div>}
+          {lastFilename && <div className="mt-1 break-all">{lastTarget.toUpperCase()} 归档 <code>{lastFilename}</code></div>}
+          {lastSha256 && <div className="break-all">SHA-256 <code>{lastSha256}</code></div>}
         </div>
       )}
 
@@ -501,7 +508,7 @@ export function Data() {
     abort.current = new AbortController()
     try {
       await upload("/db/restore", file, setSent, abort.current.signal)
-      toast.success("已恢复，正在重新加载")
+      toast.success("已恢复，请使用备份中的账号重新登录")
       // Every node, setting and session on the page came from the database just
       // replaced.
       setTimeout(() => location.reload(), 800)

@@ -224,6 +224,7 @@ function StatusPageDialog({
               </span>
             </div>
             <NodePicker nodes={nodes} chosen={chosen} onPick={pick} />
+            <p className="text-xs text-muted-foreground">只有已开启公开显示的节点会出现在状态页。隐藏节点会保留关联。</p>
           </section>
 
           <div className="grid gap-3 sm:grid-cols-2">

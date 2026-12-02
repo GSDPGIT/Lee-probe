@@ -20,8 +20,10 @@ use crate::zone::Zone;
 
 /// Setting keys whose values are AEAD-encrypted at rest in SQLite and decrypted
 /// into the in-memory settings cache on load.
-pub const ENCRYPTED_SETTINGS: [&str; 10] = [
+pub const ENCRYPTED_SETTINGS: [&str; 12] = [
+    "github_client_secret",
     "totp_secret",
+    "register_key",
     "oidc_client_secret",
     "notify_telegram_token",
     "notify_webhook_url",
@@ -35,6 +37,53 @@ pub const ENCRYPTED_SETTINGS: [&str; 10] = [
 
 fn is_encrypted_setting(key: &str) -> bool {
     ENCRYPTED_SETTINGS.contains(&key)
+}
+
+/// Visit protected settings and credential columns without exposing their contents in errors.
+fn visit_encrypted_credentials(
+    conn: &Connection,
+    mut visit: impl FnMut(&str, &str) -> Result<()>,
+) -> Result<()> {
+    let settings = columns_of(conn, "setting")?;
+    if settings.contains("key") && settings.contains("value") {
+        for key in ENCRYPTED_SETTINGS {
+            if let Some(value) = setting(conn, key)?.filter(|value| value.starts_with(ENC_PREFIX)) {
+                visit("setting", &value)?;
+            }
+        }
+    }
+    for (table, columns) in [
+        ("node", &["token"][..]),
+        ("notify_channel", &["target", "secret"][..]),
+        ("push_monitor", &["token_enc"][..]),
+        ("status_subscriber", &["target_enc"][..]),
+        ("ddns_rule", &["token_enc"][..]),
+        ("webpush_sub", &["p256dh", "auth"][..]),
+        ("webpush_subscription", &["p256dh", "auth"][..]),
+    ] {
+        let present = columns_of(conn, table)?;
+        for column in columns.iter().filter(|column| present.contains(**column)) {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {column} FROM {table} WHERE {column} GLOB 'enc:v1:*'"
+            ))?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                visit(table, row.get_ref(0)?.as_str()?)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_encrypted_credentials(conn: &Connection, keyring: &Keyring) -> Result<()> {
+    visit_encrypted_credentials(conn, |table, value| {
+        if keyring.open_checked(value).is_err() {
+            return Err(anyhow::Error::msg(crate::Shown(format!(
+                "数据库 {table} 中的加密凭据无法验证，请核对数据库密钥"
+            ))));
+        }
+        Ok(())
+    })
 }
 
 fn sha256_hex(input: &str) -> String {
@@ -60,6 +109,13 @@ pub fn reported_text(raw: &str, max: usize) -> String {
 
 const READER_POOL: usize = 4;
 
+pub enum Registration {
+    Closed,
+    WrongKey,
+    Full,
+    Created,
+}
+
 pub struct Db {
     /// A pool of read-only connections to the same file, for history charts,
     /// SLA summaries, and the latency matrix. Declared before `conn` so every
@@ -67,6 +123,9 @@ pub struct Db {
     /// WAL into the database file and deletes it, which a read-only handle
     /// cannot do. Empty for `:memory:`, which a second connection cannot open.
     readers: Vec<Mutex<Connection>>,
+    /// Point lookups for credentials must not wait behind chart scans or
+    /// force a commit of the telemetry batch.
+    auth_reader: Option<Mutex<Connection>>,
     next_reader: AtomicUsize,
     wal_path: String,
     conn: Mutex<Connection>,
@@ -74,9 +133,6 @@ pub struct Db {
     /// In-memory cache of every `setting` row so `get()` and `lookup()` perform
     /// zero disk I/O and never contend with `conn` or commit an open batch.
     settings: RwLock<HashMap<String, String>>,
-    /// In-memory cache of active `session` rows (`token_hash -> SessionMeta`) so
-    /// WebSocket audience and RBAC checks never touch SQLite.
-    sessions: RwLock<HashMap<String, SessionMeta>>,
     /// True whenever at least one WebAuthn passkey row exists, so `GET /api/me`
     /// never touches SQLite.
     has_passkeys: AtomicBool,
@@ -297,7 +353,9 @@ CREATE TABLE IF NOT EXISTS session (
   user_id        INTEGER NOT NULL DEFAULT 0,
   username       TEXT    NOT NULL DEFAULT '',
   role           TEXT    NOT NULL DEFAULT 'admin',
-  allowed_groups TEXT    NOT NULL DEFAULT ''
+  allowed_groups TEXT    NOT NULL DEFAULT '',
+  source         TEXT    NOT NULL DEFAULT '',
+  source_id      TEXT    NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS notify_channel (
@@ -460,6 +518,26 @@ CREATE TABLE IF NOT EXISTS webpush_sub (
   auth        TEXT    NOT NULL,
   created_at  INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS webpush_subscription (
+  id           INTEGER PRIMARY KEY,
+  scope        TEXT    NOT NULL,
+  endpoint     TEXT    NOT NULL,
+  p256dh       TEXT    NOT NULL,
+  auth         TEXT    NOT NULL,
+  admin_session TEXT   NOT NULL DEFAULT '',
+  created_at   INTEGER NOT NULL,
+  UNIQUE(scope, endpoint)
+);
+
+CREATE TABLE IF NOT EXISTS agent_event (
+  node_id      INTEGER NOT NULL REFERENCES node(id) ON DELETE CASCADE,
+  kind         TEXT NOT NULL,
+  event_key    TEXT NOT NULL,
+  detail       TEXT NOT NULL DEFAULT '',
+  received_at  INTEGER NOT NULL,
+  PRIMARY KEY (node_id, kind, event_key)
+) WITHOUT ROWID;
 "#;
 
 /// Schema revision this build expects, stamped into `PRAGMA user_version`.
@@ -476,7 +554,7 @@ CREATE TABLE IF NOT EXISTS webpush_sub (
 /// cannot: `open` runs `SCHEMA` before migrating, and on an older file the
 /// column is not there yet. `an_upgraded_release_matches_a_fresh_database`
 /// holds every migration to these rules, starting from v1.0.0's schema.
-const SCHEMA_VERSION: i64 = 19;
+const SCHEMA_VERSION: i64 = 22;
 
 /// Adds a column older databases lack. A duplicate column indicates the
 /// migration has already run; every other error must propagate.
@@ -904,6 +982,51 @@ fn migrate(conn: &Connection, from: i64, keyring: &Keyring) -> Result<()> {
     if from < 19 {
         migrate_to_19(&tx, keyring)?;
     }
+    if from < 20 {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS webpush_subscription (
+  id           INTEGER PRIMARY KEY,
+  scope        TEXT    NOT NULL,
+  endpoint     TEXT    NOT NULL,
+  p256dh       TEXT    NOT NULL,
+  auth         TEXT    NOT NULL,
+  admin_session TEXT   NOT NULL DEFAULT '',
+  created_at   INTEGER NOT NULL,
+  UNIQUE(scope, endpoint)
+);
+             INSERT OR IGNORE INTO webpush_subscription(id, scope, endpoint, p256dh, auth, created_at)
+             SELECT id, 'status:' || scope, endpoint, p256dh, auth, created_at
+             FROM webpush_sub WHERE scope <> 'admin'
+               AND NOT EXISTS (SELECT 1 FROM setting WHERE key = 'webpush_scope_migrated');
+             DELETE FROM webpush_sub WHERE scope = 'admin';",
+        )?;
+        put_setting(&tx, "webpush_scope_migrated", "1")?;
+        add_column(&tx, "session", "source TEXT NOT NULL DEFAULT ''")?;
+        add_column(&tx, "session", "source_id TEXT NOT NULL DEFAULT ''")?;
+        tx.execute("DELETE FROM session WHERE source = ''", [])?;
+        if setting(&tx, "register_key_hash")?.is_none() && setting(&tx, "register_key")?.is_some() {
+            put_setting(&tx, "register_key", "")?;
+            put_setting(&tx, "register_until", "0")?;
+        }
+    }
+    if from < 21 {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS agent_event (
+  node_id      INTEGER NOT NULL REFERENCES node(id) ON DELETE CASCADE,
+  kind         TEXT NOT NULL,
+  event_key    TEXT NOT NULL,
+  detail       TEXT NOT NULL DEFAULT '',
+  received_at  INTEGER NOT NULL,
+  PRIMARY KEY (node_id, kind, event_key)
+) WITHOUT ROWID;",
+        )?;
+    }
+    if from < 22 {
+        let key = "github_client_secret";
+        if let Some(secret) = setting(&tx, key)?.filter(|secret| !secret.is_empty() && !secret.starts_with(ENC_PREFIX)) {
+            put_setting(&tx, key, &keyring.seal(&secret)?)?;
+        }
+    }
     if columns_of(&tx, "node")?.contains("token_hash") {
         tx.execute_batch(
             "CREATE INDEX IF NOT EXISTS idx_node_token_hash ON node(token_hash);",
@@ -1032,7 +1155,7 @@ fn migrate_to_19(conn: &Connection, keyring: &Keyring) -> Result<()> {
 }
 
 /// Every table this build keeps.
-const TABLES: [&str; 23] = [
+const TABLES: [&str; 25] = [
     "setting",
     "node",
     "traffic",
@@ -1056,11 +1179,13 @@ const TABLES: [&str; 23] = [
     "status_subscriber",
     "ddns_rule",
     "webpush_sub",
+    "webpush_subscription",
+    "agent_event",
 ];
 
 /// Tables added by migrations after v1.0.0. A backup taken before they existed
 /// lacks them and is still restored by this build.
-const ADDED_TABLES: [&str; 15] = [
+const ADDED_TABLES: [&str; 17] = [
     "metric_hour",
     "ping_hour",
     "notify_channel",
@@ -1076,6 +1201,8 @@ const ADDED_TABLES: [&str; 15] = [
     "status_subscriber",
     "ddns_rule",
     "webpush_sub",
+    "webpush_subscription",
+    "agent_event",
 ];
 
 /// One node's stored configuration and last known facts.
@@ -1753,7 +1880,6 @@ fn read_only(file: &str) -> Result<Connection> {
 
 struct LoadedCaches {
     settings: HashMap<String, String>,
-    sessions: HashMap<String, SessionMeta>,
     has_passkeys: bool,
 }
 
@@ -1767,29 +1893,8 @@ fn load_caches(conn: &Connection, keyring: &Keyring) -> Result<LoadedCaches> {
             Ok((key, val))
         })?
         .collect::<rusqlite::Result<HashMap<_, _>>>()?;
-    let now = Utc::now().timestamp();
-    let sessions = conn
-        .prepare(
-            "SELECT token_hash, expires_at, user_id, username, role, allowed_groups
-             FROM session WHERE expires_at > ?1",
-        )?
-        .query_map([now], |r| {
-            let role_raw: String = r.get(4)?;
-            let role = if role_raw.is_empty() { "admin".to_owned() } else { role_raw };
-            Ok((
-                r.get::<_, String>(0)?,
-                SessionMeta {
-                    expires_at: r.get(1)?,
-                    user_id: r.get(2)?,
-                    username: r.get(3)?,
-                    role,
-                    allowed_groups: r.get(5)?,
-                },
-            ))
-        })?
-        .collect::<rusqlite::Result<HashMap<_, _>>>()?;
     let has_passkeys: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM passkey)", [], |r| r.get(0))?;
-    Ok(LoadedCaches { settings, sessions, has_passkeys })
+    Ok(LoadedCaches { settings, has_passkeys })
 }
 
 /// The `main` database's path as SQLite reports it, empty for `:memory:`.
@@ -1911,6 +2016,17 @@ fn halted() -> bool {
 
 /// The first hour not yet folded into the hourly tier, `None` before the first
 /// rollup, while every row is still a minute row.
+fn checked_metric_chunk(hour: i64, count: i64, blob: &[u8]) -> Result<Vec<crate::tsdb::MetricSample>> {
+    let rows = crate::tsdb::decode_chunk(blob)?;
+    anyhow::ensure!(count > 0 && rows.len() as i64 == count, "invalid metric chunk row count");
+    anyhow::ensure!(
+        rows.iter().all(|row| row.ts >= hour && row.ts < hour.saturating_add(3600))
+            && rows.windows(2).all(|pair| pair[0].ts < pair[1].ts),
+        "invalid metric chunk timestamp range"
+    );
+    Ok(rows)
+}
+
 fn rolled(conn: &Connection) -> Result<Option<i64>> {
     let value: Option<String> =
         conn.query_row("SELECT value FROM setting WHERE key=?1", [ROLLED], |r| r.get(0)).optional()?;
@@ -2088,8 +2204,15 @@ impl Drop for Db {
 
 impl Db {
     pub fn open(path: &str) -> Result<Self> {
-        let keyring = Keyring::load_or_create(path)?;
         let conn = Connection::open(path)?;
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        anyhow::ensure!(version <= SCHEMA_VERSION, "数据库版本 {version} 高于此 Hub 支持的 {SCHEMA_VERSION}");
+        let keyring = Keyring::load_or_create(path, || {
+            visit_encrypted_credentials(&conn, |_, _| {
+                anyhow::bail!("数据库已有加密凭据，请提供原数据库 .key 或 MONITOR_SECRET_KEY");
+            })
+        })?;
+        check_encrypted_credentials(&conn, &keyring)?;
         // Queried before CREATE TABLE runs: a file with no tables receives the
         // current schema directly rather than the history of how it was reached.
         let fresh = conn
@@ -2098,7 +2221,6 @@ impl Db {
         conn.execute_batch(SCHEMA)?;
         restrict(path);
 
-        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         migrate(&conn, if fresh { SCHEMA_VERSION } else { version }, &keyring)?;
         // A file from a release that kept no high marks gets them now, from its
         // rows. Otherwise deleting the newest node or probe before the next one
@@ -2115,15 +2237,16 @@ impl Db {
                 .collect::<Result<Vec<_>>>()?;
             (pool, format!("{file}-wal"))
         };
+        let auth_reader = if file.is_empty() { None } else { Some(Mutex::new(read_only(&file)?)) };
         let caches = load_caches(&conn, &keyring)?;
         Ok(Self {
             readers,
+            auth_reader,
             next_reader: AtomicUsize::new(0),
             wal_path,
             conn: Mutex::new(conn),
             keyring,
             settings: RwLock::new(caches.settings),
-            sessions: RwLock::new(caches.sessions),
             has_passkeys: AtomicBool::new(caches.has_passkeys),
             lost: AtomicBool::new(false),
             rollback_gen: AtomicU64::new(0),
@@ -2131,10 +2254,16 @@ impl Db {
         })
     }
 
+    fn auth_reader(&self) -> MutexGuard<'_, Connection> {
+        match &self.auth_reader {
+            Some(reader) => lock(reader),
+            None => self.conn(),
+        }
+    }
+
     fn reload_caches(&self, conn: &Connection) -> Result<()> {
         let caches = load_caches(conn, &self.keyring)?;
         *self.settings.write().unwrap_or_else(|e| e.into_inner()) = caches.settings;
-        *self.sessions.write().unwrap_or_else(|e| e.into_inner()) = caches.sessions;
         self.has_passkeys.store(caches.has_passkeys, Ordering::Relaxed);
         Ok(())
     }
@@ -2273,12 +2402,25 @@ impl Db {
     }
 
     pub fn set(&self, key: &str, value: &str) -> Result<()> {
-        let conn = self.conn();
-        if is_encrypted_setting(key) {
-            let sealed = self.keyring.seal(value)?;
-            put_setting(&conn, key, &sealed)?;
+        let mut conn = self.conn();
+        let encrypted = is_encrypted_setting(key);
+        let stored = if encrypted { self.keyring.seal(value)? } else { value.to_owned() };
+        let provider = match key {
+            "github_client_id" | "github_client_secret" | "github_redirect_uri" => Some("github"),
+            "oidc_issuer" | "oidc_client_id" | "oidc_client_secret" | "oidc_admin_subjects"
+            | "oidc_auth_url" | "oidc_token_url" | "oidc_userinfo_url" => Some("oidc"),
+            _ => None,
+        };
+        if let Some(provider) = provider {
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let prior = setting(&tx, key)?.map(|old| if encrypted { self.keyring.open(&old) } else { old });
+            if prior.as_deref() != Some(value) {
+                Self::rotate_sso_epoch(&tx, provider)?;
+            }
+            put_setting(&tx, key, &stored)?;
+            tx.commit()?;
         } else {
-            put_setting(&conn, key, value)?;
+            put_setting(&conn, key, &stored)?;
         }
         self.settings
             .write()
@@ -2287,14 +2429,45 @@ impl Db {
         Ok(())
     }
 
+    pub(crate) fn record_backup_attempt(
+        &self,
+        finished_at: i64,
+        status: &str,
+        receipt: Option<&str>,
+    ) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let time = finished_at.to_string();
+        let mut values = vec![("backup_last_at", time.as_str()), ("backup_last_status", status)];
+        if let Some(receipt) = receipt {
+            values.extend([("backup_last_success_at", time.as_str()), ("backup_last_receipt", receipt)]);
+        }
+        for (key, value) in &values {
+            put_setting(&tx, key, value)?;
+        }
+        tx.commit()?;
+        self.settings.write().unwrap_or_else(|error| error.into_inner())
+            .extend(values.into_iter().map(|(key, value)| (key.to_owned(), value.to_owned())));
+        Ok(())
+    }
+
+    fn rotate_sso_epoch(conn: &Connection, provider: &str) -> Result<()> {
+        put_setting(conn, &format!("{provider}_session_epoch"), &crate::auth::random_token())?;
+        conn.execute("DELETE FROM session WHERE source = ?1", [provider])?;
+        Ok(())
+    }
+
     /// Stores the GitHub allow list and drops the bindings of the logins it no
     /// longer names, both or neither: a removal stored without its prune would
     /// leave the old account bound when the name is added back.
     pub fn set_github_allowed(&self, list: &str) -> Result<()> {
         let mut conn = self.conn();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let ids = setting(&tx, crate::auth::GITHUB_IDS)?.unwrap_or_default();
         let kept = crate::auth::keep_listed(&ids, list);
+        if setting(&tx, "github_allowed_users")?.as_deref() != Some(list) {
+            Self::rotate_sso_epoch(&tx, "github")?;
+        }
         put_setting(&tx, "github_allowed_users", list)?;
         put_setting(&tx, crate::auth::GITHUB_IDS, &kept)?;
         tx.commit()?;
@@ -2304,31 +2477,26 @@ impl Db {
         Ok(())
     }
 
-    /// The GitHub account id `login` is bound to, binding it to `id` when it has
-    /// none; `None` when the allow list no longer names it. The list is read
-    /// again under the writer lock: a save that removed the name during the
-    /// OAuth exchange would otherwise be followed by a binding the removal was
-    /// meant to clear.
-    pub fn bind_github(&self, login: &str, id: &str) -> Result<Option<String>> {
-        let mut conn = self.conn();
-        let tx = conn.transaction()?;
-        let list = setting(&tx, "github_allowed_users")?.unwrap_or_default();
-        if !crate::auth::allowed_logins(&list).iter().any(|l| l == login) {
-            return Ok(None);
+    /// Resolves a configured GitHub subject from the authoritative settings.
+    pub fn allowed_github_account(&self, login: &str, id: &str) -> Result<Option<String>> {
+        let conn = self.auth_reader();
+        // Read both settings in the same statement, including no-list states.
+        let (list, bindings): (String, String) = conn.query_row(
+            "SELECT
+                COALESCE((SELECT value FROM setting WHERE key = 'github_allowed_users'), ''),
+                COALESCE((SELECT value FROM setting WHERE key = 'github_user_ids'), '')",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let allowed = crate::auth::allowed_logins(&list);
+        if let Ok(account) = id.parse::<u64>() {
+            if allowed.iter().filter_map(|entry| crate::auth::github_id(entry)).any(|i| i == account) {
+                return Ok(Some(id.to_owned()));
+            }
         }
-        let ids = setting(&tx, crate::auth::GITHUB_IDS)?.unwrap_or_default();
-        if let Some(bound) = crate::auth::bound_id(&ids, login) {
-            return Ok(Some(bound.to_owned()));
-        }
-        let pair = format!("{login}:{id}");
-        let updated = if ids.is_empty() { pair } else { format!("{ids},{pair}") };
-        put_setting(&tx, crate::auth::GITHUB_IDS, &updated)?;
-        tx.commit()?;
-        self.settings
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(crate::auth::GITHUB_IDS.to_owned(), updated);
-        Ok(Some(id.to_owned()))
+        Ok(allowed.iter().any(|name| name == login)
+            .then(|| crate::auth::bound_id(&bindings, login).map(str::to_owned))
+            .flatten())
     }
 
     // ---- nodes ----
@@ -2355,10 +2523,17 @@ impl Db {
     /// probe here, at most [`Self::MAX_PROBES_PER_NODE`] rows, a limit
     /// `save_ping_task` enforces.
     pub fn create_node(&self, n: &Node, token: &str) -> Result<i64> {
-        let sealed_token = self.keyring.seal(token)?;
-        let token_hash = if token.is_empty() { String::new() } else { sha256_hex(token) };
         let mut conn = self.conn();
         let tx = conn.transaction()?;
+        let id = self.insert_node(&tx, n, token)?;
+        tx.commit()?;
+        self.cache_node_id(id);
+        Ok(id)
+    }
+
+    pub(crate) fn insert_node(&self, tx: &rusqlite::Transaction, n: &Node, token: &str) -> Result<i64> {
+        let sealed_token = self.keyring.seal(token)?;
+        let token_hash = if token.is_empty() { String::new() } else { sha256_hex(token) };
         if !token_hash.is_empty() {
             let exists: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM node WHERE token_hash = ?1)",
@@ -2369,7 +2544,7 @@ impl Db {
                 anyhow::bail!("duplicate node token");
             }
         }
-        let id = next_id(&tx, "node")?;
+        let id = next_id(tx, "node")?;
         tx.execute(
             // A new node goes first, where the one who just added it looks. The
             // caller sends sort 0, which would tie with whatever the last reorder
@@ -2407,7 +2582,7 @@ impl Db {
         // Created in a group, it joins that group's rows as a node moved into it
         // later would, rather than drag the group's tab to the front.
         if !n.group.is_empty() {
-            Self::gather_into_group(&tx, &[id], &n.group)?;
+            Self::gather_into_group(tx, &[id], &n.group)?;
             tx.execute("UPDATE node SET group_name=?1 WHERE id=?2", params![n.group, id])?;
         }
         // Only a registration without `--name` arrives unnamed; the panel
@@ -2420,18 +2595,65 @@ impl Db {
             "INSERT INTO ping_node (task_id, node_id) SELECT id, ?1 FROM ping_task WHERE auto_join",
             [id],
         )?;
-        tx.commit()?;
-        self.settings
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert("node_id_issued".to_owned(), id.to_string());
         Ok(id)
     }
 
-    /// How many nodes were created at or after `ts`. Bounds what one registration
-    /// window can add; see `api::REGISTER_LIMIT`.
-    pub fn nodes_created_since(&self, ts: i64) -> Result<i64> {
-        Ok(self.conn().query_row("SELECT COUNT(*) FROM node WHERE created_at >= ?1", [ts], |r| r.get(0))?)
+    fn cache_node_id(&self, id: i64) {
+        self.settings.write().unwrap_or_else(|e| e.into_inner())
+            .insert("node_id_issued".to_owned(), id.to_string());
+    }
+
+    pub fn set_registration_window(&self, key: &str, until: i64) -> Result<()> {
+        let sealed = self.keyring.seal(key)?;
+        let hash = if key.is_empty() { String::new() } else { sha256_hex(key) };
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        put_setting(&tx, "register_key", &sealed)?;
+        put_setting(&tx, "register_key_hash", &hash)?;
+        put_setting(&tx, "register_until", &until.to_string())?;
+        put_setting(&tx, "register_used", "0")?;
+        tx.commit()?;
+        let mut settings = self.settings.write().unwrap_or_else(|e| e.into_inner());
+        settings.insert("register_key".to_owned(), key.to_owned());
+        settings.insert("register_until".to_owned(), until.to_string());
+        Ok(())
+    }
+
+    pub fn register_node(&self, key: &str, node: &Node, token: &str) -> Result<Registration> {
+        fn check(conn: &Connection, candidate_hash: &str) -> Result<Option<Registration>> {
+            let until = setting(conn, "register_until")?.and_then(|v| v.parse().ok()).unwrap_or(0);
+            if crate::api::left_of(until, Utc::now().timestamp()) == 0 {
+                return Ok(Some(Registration::Closed));
+            }
+            let stored = setting(conn, "register_key_hash")?.unwrap_or_default();
+            if stored.is_empty() {
+                return Ok(Some(Registration::Closed));
+            }
+            if !crate::auth::constant_eq(stored.as_bytes(), candidate_hash.as_bytes()) {
+                return Ok(Some(Registration::WrongKey));
+            }
+            Ok(None)
+        }
+        let hash = sha256_hex(key);
+        // Invalid external requests do not acquire the writer. Repeat the
+        // check under the successful write's transaction to catch rotation.
+        if let Some(outcome) = check(&self.auth_reader(), &hash)? {
+            return Ok(outcome);
+        }
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if let Some(outcome) = check(&tx, &hash)? {
+            return Ok(outcome);
+        }
+        let used: i64 = setting(&tx, "register_used")?.and_then(|v| v.parse().ok()).unwrap_or(0);
+        if used >= crate::api::REGISTER_LIMIT {
+            return Ok(Registration::Full);
+        }
+        let id = self.insert_node(&tx, node, token)?;
+        put_setting(&tx, "register_used", &(used + 1).to_string())?;
+        tx.commit()?;
+        self.cache_node_id(id);
+        Ok(Registration::Created)
     }
 
     /// Records when the node last reported, with the capacities that report
@@ -2450,6 +2672,23 @@ impl Db {
         Ok(())
     }
 
+    pub(crate) fn apply_configuration<T>(&self, apply: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T>) -> Result<T> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let result = apply(&tx)?;
+        let ids = ["node", "ping_task", "domain_watch", "push_monitor", "status_page"];
+        let mut issued = Vec::new();
+        for table in ids {
+            let key = format!("{table}_id_issued");
+            if let Some(value) = setting(&tx, &key)? {
+                issued.push((key, value));
+            }
+        }
+        tx.commit()?;
+        self.settings.write().unwrap_or_else(|e| e.into_inner()).extend(issued);
+        Ok(result)
+    }
+
     /// False when no node has this id.
     pub fn update_node(&self, id: i64, n: &NodePatch) -> Result<bool> {
         self.update_nodes(&[id], n)
@@ -2461,8 +2700,16 @@ impl Db {
     pub fn update_nodes(&self, ids: &[i64], n: &NodePatch) -> Result<bool> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
+        if !Self::update_nodes_in(&tx, ids, n)? {
+            return Ok(false);
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
+    pub(crate) fn update_nodes_in(tx: &rusqlite::Transaction<'_>, ids: &[i64], n: &NodePatch) -> Result<bool> {
         if let Some(group) = n.group.as_deref().filter(|g| !g.is_empty()) {
-            Self::gather_into_group(&tx, ids, group)?;
+            Self::gather_into_group(tx, ids, group)?;
         }
         {
             let mut update = tx.prepare(
@@ -2519,7 +2766,6 @@ impl Db {
                 }
             }
         }
-        tx.commit()?;
         Ok(true)
     }
 
@@ -3504,12 +3750,29 @@ impl Db {
                 if halted() {
                     return Ok(compacted);
                 }
-                let deleted = self
-                    .conn()
-                    .prepare_cached(
-                        "DELETE FROM metric WHERE node_id = ?1 AND ts >= ?2 AND ts < ?2 + 3600",
-                    )?
-                    .execute(params![id, hour_ts])?;
+                let conn = self.conn();
+                let row: Option<(i64, Vec<u8>)> = conn.query_row(
+                    "SELECT samples, data FROM metric_chunk WHERE node_id = ?1 AND hour_ts = ?2",
+                    params![id, hour_ts],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                ).optional()?;
+                let Some((expected, blob)) = row else { continue };
+                let Ok(samples) = checked_metric_chunk(hour_ts, expected, &blob) else {
+                    warn!("keeping raw metrics for corrupt chunk: node={id} hour={hour_ts}");
+                    continue;
+                };
+                let count: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM metric WHERE node_id = ?1 AND ts >= ?2 AND ts < ?2 + 3600",
+                    params![id, hour_ts], |r| r.get(0),
+                )?;
+                if count != samples.len() as i64 {
+                    continue;
+                }
+                let deleted = conn.execute(
+                    "DELETE FROM metric WHERE node_id = ?1 AND ts >= ?2 AND ts < ?2 + 3600",
+                    params![id, hour_ts],
+                )?;
+                drop(conn);
                 compacted += deleted;
                 if deleted > 0 {
                     let_waiters_in();
@@ -3528,14 +3791,20 @@ impl Db {
             std::collections::BTreeMap::new();
         {
             let mut c_stmt = conn.prepare_cached(
-                "SELECT data FROM metric_chunk
+                "SELECT hour_ts, samples, data FROM metric_chunk
                  WHERE node_id = ?1 AND hour_ts + 3600 > ?2
                  ORDER BY hour_ts",
             )?;
             let mut c_rows = c_stmt.query(params![node_id, span.since])?;
             while let Some(r) = c_rows.next()? {
-                let blob: Vec<u8> = r.get(0)?;
-                for s in crate::tsdb::decode_chunk(&blob)? {
+                let hour: i64 = r.get(0)?;
+                let count: i64 = r.get(1)?;
+                let blob: Vec<u8> = r.get(2)?;
+                let Ok(samples) = checked_metric_chunk(hour, count, &blob) else {
+                    warn!("skipping corrupt metric chunk: node={node_id} hour={hour}");
+                    continue;
+                };
+                for s in samples {
                     if s.ts >= span.since {
                         merged.insert(s.ts, s);
                     }
@@ -3747,10 +4016,22 @@ impl Db {
     /// deletes and the inserts would unassign nodes from a probe the panel still
     /// lists them under.
     pub fn save_ping_task(&self, t: &PingTask) -> Result<i64> {
-        let kind = if t.kind.is_empty() { "tcp" } else { t.kind.as_str() };
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        let mut issued_new = None;
+        let id = Self::save_ping_task_in(&tx, t)?;
+        tx.commit()?;
+        let issued_new = (t.id <= 0).then_some(id);
+        if let Some(new_id) = issued_new {
+            self.settings
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert("ping_task_id_issued".to_owned(), new_id.to_string());
+        }
+        Ok(id)
+    }
+
+    pub(crate) fn save_ping_task_in(tx: &rusqlite::Transaction<'_>, t: &PingTask) -> Result<i64> {
+        let kind = if t.kind.is_empty() { "tcp" } else { t.kind.as_str() };
         let id = if t.id > 0 {
             let updated = tx.execute(
                 "UPDATE ping_task
@@ -3780,8 +4061,7 @@ impl Db {
             t.id
         } else {
             // At the end.
-            let id = next_id(&tx, "ping_task")?;
-            issued_new = Some(id);
+            let id = next_id(tx, "ping_task")?;
             tx.execute(
                 "INSERT INTO ping_task
                    (id, name, target, interval, auto_join, sort, kind, expect_code, expect_keyword)
@@ -3829,19 +4109,12 @@ impl Db {
                 _ => e.into(),
             })?;
         }
-        Self::refuse_crowded(&tx, None)?;
+        Self::refuse_crowded(tx, None)?;
         // The next node created receives every auto-joining probe at once.
         let joining: i64 =
             tx.query_row("SELECT COUNT(*) FROM ping_task WHERE auto_join", [], |r| r.get(0))?;
         if joining > Self::MAX_PROBES_PER_NODE {
             refuse!("新节点会自动加入 {joining} 个探测任务，agent 最多只跑 {} 个", Self::MAX_PROBES_PER_NODE);
-        }
-        tx.commit()?;
-        if let Some(new_id) = issued_new {
-            self.settings
-                .write()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert("ping_task_id_issued".to_owned(), new_id.to_string());
         }
         Ok(id)
     }
@@ -3977,6 +4250,45 @@ impl Db {
             )?
             .execute(params![task_id, node_id, status_code, cert_days, jitter_ms])?;
         Ok(())
+    }
+
+    pub fn record_ssh_event(&self, node_id: i64, id: &str, addr: &str, now: i64) -> Result<bool> {
+        let conn = self.conn();
+        conn.execute(
+            "DELETE FROM agent_event WHERE node_id = ?1 AND kind = 'ssh_login' AND received_at < ?2",
+            params![node_id, now.saturating_sub(7 * 86_400)],
+        )?;
+        let stored = conn.execute(
+            "INSERT OR IGNORE INTO agent_event (node_id, kind, event_key, detail, received_at)
+             SELECT id, 'ssh_login', ?2, ?3, ?4 FROM node WHERE id = ?1 AND (probe_extra & 4) != 0
+               AND (SELECT COUNT(*) FROM agent_event WHERE node_id = ?1 AND kind = 'ssh_login') < 4096",
+            params![node_id, id, addr, now],
+        )?;
+        Ok(stored != 0)
+    }
+
+    pub fn apply_chain_alert(&self, node_id: i64, task_id: i64, chain_ok: bool, now: i64) -> Result<bool> {
+        let key = task_id.to_string();
+        let conn = self.conn();
+        if chain_ok {
+            conn.execute(
+                "DELETE FROM agent_event WHERE node_id = ?1 AND kind = 'tls_chain' AND event_key = ?2
+                 AND EXISTS (SELECT 1 FROM ping_node WHERE task_id = ?3 AND node_id = ?1)",
+                params![node_id, key, task_id],
+            )?;
+            return Ok(false);
+        }
+        let written = conn.execute(
+            "INSERT INTO agent_event (node_id, kind, event_key, received_at)
+             SELECT ?1, 'tls_chain', ?2, ?4 FROM ping_node AS assignment
+             JOIN ping_task AS task ON task.id = assignment.task_id
+             JOIN node ON node.id = assignment.node_id
+             WHERE assignment.node_id = ?1 AND task.id = ?3 AND task.kind = 'http' AND node.mute_until <= ?4
+             ON CONFLICT (node_id, kind, event_key) DO UPDATE SET received_at = excluded.received_at
+             WHERE agent_event.received_at <= excluded.received_at - 86400",
+            params![node_id, key, task_id, now],
+        )?;
+        Ok(written != 0)
     }
 
     /// Probe names keyed by id, for labelling one node's latency chart. Names
@@ -4290,6 +4602,15 @@ impl Db {
     /// while the live database is still untouched. The caller owns that file and
     /// deletes it in either case.
     pub fn check_backup(&self, src: &str) -> Result<()> {
+        let page_size = self.conn().query_row("PRAGMA page_size", [], |row| row.get(0))?;
+        Self::validate_backup(std::path::Path::new(src), &self.keyring, Some(page_size))
+    }
+
+    pub fn check_offline_backup(src: &std::path::Path, key: [u8; 32]) -> Result<()> {
+        Self::validate_backup(src, &Keyring::from_bytes(key)?, None)
+    }
+
+    fn validate_backup(src: &std::path::Path, keyring: &Keyring, target_page_size: Option<i64>) -> Result<()> {
         const NOT_A_BACKUP: &str = "这不是 hub 导出的备份文件";
         // Read-write rather than read-only: a plain copy of a running hub's
         // database is in WAL mode, and SQLite cannot open such a file read-only
@@ -4333,8 +4654,7 @@ impl Db {
         // The online backup API refuses a page size change while the destination
         // is in WAL mode; an explicit message is clearer than SQLITE_READONLY.
         let theirs: i64 = candidate.query_row("PRAGMA page_size", [], |r| r.get(0))?;
-        let ours: i64 = self.conn().query_row("PRAGMA page_size", [], |r| r.get(0))?;
-        if theirs != ours {
+        if let Some(ours) = target_page_size.filter(|&ours| ours != theirs) {
             refuse!("备份的页大小是 {theirs} 字节，这台 hub 是 {ours} 字节，无法恢复");
         }
         // Brought up to this build's schema here, on the upload. Run after the
@@ -4342,7 +4662,8 @@ impl Db {
         // could not use while reporting a failure to the panel -- the one
         // arrangement in which the restore has failed and the original data is
         // also gone.
-        migrate(&candidate, version, &self.keyring)?;
+        check_encrypted_credentials(&candidate, keyring)?;
+        migrate(&candidate, version, keyring)?;
         // The migration lands in a -wal beside a backup taken from a running hub.
         // Checkpointed here so the copy below reads a single file.
         let _ = candidate.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
@@ -4370,6 +4691,9 @@ impl Db {
                 refuse!("{NOT_A_BACKUP}：{table} 表缺少字段 {}", missing.join("、"));
             }
         }
+        // Authentication and settings caches must be readable before publishing
+        // the snapshot or replacing any live data.
+        load_caches(&candidate, keyring)?;
         Ok(())
     }
 
@@ -4405,10 +4729,12 @@ impl Db {
 
     // ---- sessions ----
 
+    #[cfg(test)]
     pub fn create_session(&self, token_hash: &str, expires_at: i64) -> Result<()> {
         self.create_user_session(token_hash, expires_at, 0, "admin", "admin", "")
     }
 
+    #[cfg(test)]
     pub fn create_user_session(
         &self,
         token_hash: &str,
@@ -4419,69 +4745,145 @@ impl Db {
         allowed_groups: &str,
     ) -> Result<()> {
         self.conn().execute(
-            "INSERT OR REPLACE INTO session
-               (token_hash, expires_at, user_id, username, role, allowed_groups)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO session (token_hash, expires_at, user_id, username, role, allowed_groups, source)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'test')",
             params![token_hash, expires_at, user_id, username, role, allowed_groups],
         )?;
-        if let Ok(mut sessions) = self.sessions.write() {
-            sessions.insert(
-                token_hash.to_owned(),
-                SessionMeta {
-                    expires_at,
-                    user_id,
-                    username: username.to_owned(),
-                    role: role.to_owned(),
-                    allowed_groups: allowed_groups.to_owned(),
-                },
-            );
-        }
         Ok(())
     }
 
+    pub fn auth_setting(&self, key: &str) -> Result<Option<String>> {
+        Ok(setting(&self.auth_reader(), key)?.map(|value| {
+            if is_encrypted_setting(key) { self.keyring.open(&value) } else { value }
+        }))
+    }
+
+    pub fn create_password_session(&self, token_hash: &str, expires_at: i64, expected_hash: &str) -> Result<bool> {
+        let conn = self.conn();
+        let created = conn.execute(
+            "INSERT INTO session (token_hash, expires_at, user_id, username, role, source)
+             SELECT ?1, ?2, 0, 'admin', 'admin', 'password'
+             WHERE EXISTS (SELECT 1 FROM setting WHERE key = 'admin_password_hash' AND value = ?3)",
+            params![token_hash, expires_at, expected_hash],
+        )?;
+        Ok(created > 0)
+    }
+
+    pub fn create_verified_user_session(
+        &self,
+        token_hash: &str,
+        expires_at: i64,
+        user_id: i64,
+        expected_name: &str,
+        expected_hash: &str,
+    ) -> Result<Option<SessionMeta>> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let created = tx.execute(
+            "INSERT INTO session (token_hash, expires_at, user_id, username, role, allowed_groups, source)
+             SELECT ?1, ?2, id, username, role, allowed_groups, 'password'
+             FROM panel_user WHERE id = ?3 AND username = ?4 AND password_hash = ?5",
+            params![token_hash, expires_at, user_id, expected_name, expected_hash],
+        )?;
+        let meta = if created > 0 {
+            Some(tx.query_row(
+                "SELECT expires_at, user_id, username, role, allowed_groups FROM session WHERE token_hash = ?1",
+                [token_hash],
+                Self::read_session_meta,
+            )?)
+        } else {
+            None
+        };
+        tx.commit()?;
+        Ok(meta)
+    }
+
+    pub fn create_sso_session(
+        &self,
+        token_hash: &str,
+        expires_at: i64,
+        provider: &str,
+        subject: &str,
+        expected_epoch: &str,
+    ) -> Result<bool> {
+        let conn = self.conn();
+        let created = conn.execute(
+            "INSERT INTO session (token_hash, expires_at, user_id, username, role, source, source_id)
+             SELECT ?1, ?2, 0, 'admin', 'admin', ?3, ?4
+             WHERE COALESCE((SELECT value FROM setting WHERE key = ?3 || '_session_epoch'), '') = ?5",
+            params![token_hash, expires_at, provider, subject, expected_epoch],
+        )?;
+        Ok(created > 0)
+    }
+
+    pub fn create_passkey_session(
+        &self,
+        token_hash: &str,
+        expires_at: i64,
+        id: i64,
+        public_key: &[u8],
+        sign_count: i64,
+    ) -> Result<bool> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let updated = tx.execute(
+            "UPDATE passkey SET sign_count = ?2, last_used = ?3
+             WHERE id = ?1 AND public_key = ?4 AND ((sign_count = 0 AND ?2 = 0) OR sign_count < ?2)",
+            params![id, sign_count, Utc::now().timestamp(), public_key],
+        )?;
+        if updated == 0 {
+            return Ok(false);
+        }
+        tx.execute(
+            "INSERT INTO session (token_hash, expires_at, user_id, username, role, source, source_id)
+             VALUES (?1, ?2, 0, 'admin', 'admin', 'passkey', ?3)",
+            params![token_hash, expires_at, id.to_string()],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    fn read_session_meta(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionMeta> {
+        Ok(SessionMeta {
+            expires_at: row.get(0)?,
+            user_id: row.get(1)?,
+            username: row.get(2)?,
+            role: row.get(3)?,
+            allowed_groups: row.get(4)?,
+        })
+    }
+
+    // SQLite is authoritative, including when the emergency reset runs in a
+    // different process. The primary-key lookup does not acquire the writer.
     pub fn session_meta(&self, token_hash: &str) -> Option<SessionMeta> {
-        let now = Utc::now().timestamp();
-        let sessions = self.sessions.read().ok()?;
-        sessions.get(token_hash).filter(|m| m.expires_at > now).cloned()
+        self.auth_reader()
+            .prepare_cached(
+                "SELECT expires_at, user_id, username, role, allowed_groups
+                 FROM session WHERE token_hash = ?1 AND expires_at > ?2 AND source <> ''",
+            )
+            .ok()?
+            .query_row(params![token_hash, Utc::now().timestamp()], Self::read_session_meta)
+            .optional()
+            .ok()
+            .flatten()
     }
 
     pub fn session_valid(&self, token_hash: &str) -> bool {
         self.session_meta(token_hash).is_some()
     }
 
-    /// Live sessions, newest first. Expired rows are filtered here rather than
-    /// left to `expire_sessions`, which sweeps only once an hour.
     pub fn sessions(&self) -> Result<Vec<(String, i64)>> {
-        let now = Utc::now().timestamp();
-        let mut rows: Vec<(String, i64)> = if let Ok(sessions) = self.sessions.read() {
-            sessions
-                .iter()
-                .filter(|(_, m)| m.expires_at > now)
-                .map(|(k, m)| (k.clone(), m.expires_at))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        Ok(rows)
+        let conn = self.auth_reader();
+        let mut stmt = conn.prepare_cached(
+            "SELECT token_hash, expires_at FROM session WHERE expires_at > ?1 AND source <> ''
+             ORDER BY expires_at DESC, token_hash",
+        )?;
+        let rows = stmt.query_map([Utc::now().timestamp()], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn drop_session(&self, token_hash: &str) -> Result<()> {
         self.conn().execute("DELETE FROM session WHERE token_hash=?1", [token_hash])?;
-        if let Ok(mut sessions) = self.sessions.write() {
-            sessions.remove(token_hash);
-        }
-        Ok(())
-    }
-
-    pub fn drop_user_sessions(&self, user_id: i64) -> Result<()> {
-        if user_id <= 0 {
-            return Ok(());
-        }
-        self.conn().execute("DELETE FROM session WHERE user_id = ?1", [user_id])?;
-        if let Ok(mut sessions) = self.sessions.write() {
-            sessions.retain(|_, m| m.user_id != user_id);
-        }
         Ok(())
     }
 
@@ -4502,28 +4904,13 @@ impl Db {
         if let Ok(mut settings) = self.settings.write() {
             settings.insert("admin_password_hash".to_owned(), hash.to_owned());
         }
-        if let Ok(mut sessions) = self.sessions.write() {
-            sessions.clear();
-        }
         Ok(())
     }
 
-    /// Invalidates every login. Used after a restore, which would otherwise
-    /// revive every session the backup holds.
-    pub fn drop_all_sessions(&self) -> Result<()> {
-        self.conn().execute("DELETE FROM session", [])?;
-        if let Ok(mut sessions) = self.sessions.write() {
-            sessions.clear();
-        }
-        Ok(())
-    }
-
+    /// Removes expired login sessions.
     pub fn expire_sessions(&self) -> Result<()> {
         let now = Utc::now().timestamp();
         self.conn().execute("DELETE FROM session WHERE expires_at <= ?1", [now])?;
-        if let Ok(mut sessions) = self.sessions.write() {
-            sessions.retain(|_, m| m.expires_at > now);
-        }
         Ok(())
     }
 }
@@ -5199,7 +5586,8 @@ impl Db {
         Ok(id)
     }
 
-    pub fn touch_passkey(&self, id: i64, sign_count: i64, now: i64) -> Result<()> {
+    #[cfg(test)]
+    fn touch_passkey(&self, id: i64, sign_count: i64, now: i64) -> Result<()> {
         self.conn().execute(
             "UPDATE passkey SET sign_count = ?2, last_used = ?3 WHERE id = ?1",
             params![id, sign_count, now],
@@ -5208,9 +5596,15 @@ impl Db {
     }
 
     pub fn delete_passkey(&self, id: i64) -> Result<bool> {
-        let conn = self.conn();
-        let changed = conn.execute("DELETE FROM passkey WHERE id = ?1", [id])?;
-        let any: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM passkey)", [], |r| r.get(0))?;
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let changed = tx.execute("DELETE FROM passkey WHERE id = ?1", [id])?;
+        tx.execute(
+            "DELETE FROM session WHERE source = 'passkey' AND source_id = ?1",
+            [id.to_string()],
+        )?;
+        let any: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM passkey)", [], |r| r.get(0))?;
+        tx.commit()?;
         self.has_passkeys.store(any, Ordering::Relaxed);
         Ok(changed > 0)
     }
@@ -5320,10 +5714,20 @@ impl Db {
     }
 
     pub fn create_status_page(&self, input: &StatusPageInput) -> Result<i64> {
-        let node_csv = format_id_csv(&input.node_ids);
-        let custom_domain = input.custom_domain.trim().to_ascii_lowercase();
         let mut conn = self.conn();
         let tx = conn.transaction()?;
+        let id = Self::create_status_page_in(&tx, input)?;
+        tx.commit()?;
+        self.settings
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert("status_page_id_issued".to_owned(), id.to_string());
+        Ok(id)
+    }
+
+    pub(crate) fn create_status_page_in(tx: &rusqlite::Transaction<'_>, input: &StatusPageInput) -> Result<i64> {
+        let node_csv = format_id_csv(&input.node_ids);
+        let custom_domain = input.custom_domain.trim().to_ascii_lowercase();
         let count: i64 = tx.query_row("SELECT COUNT(*) FROM status_page", [], |r| r.get(0))?;
         if count >= Self::MAX_STATUS_PAGES {
             refuse!("状态页最多创建 {} 个", Self::MAX_STATUS_PAGES);
@@ -5338,7 +5742,7 @@ impl Db {
                 refuse!("该自定义域名已被其他状态页绑定");
             }
         }
-        let id = next_id(&tx, "status_page")?;
+        let id = next_id(tx, "status_page")?;
         tx.execute(
             "INSERT INTO status_page (id, slug, title, subtitle, logo_url, groups, node_ids,
                                       show_hardware, show_matrix, custom_domain, created_at)
@@ -5363,20 +5767,26 @@ impl Db {
             }
             _ => e.into(),
         })?;
-        tx.commit()?;
-        self.settings
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert("status_page_id_issued".to_owned(), id.to_string());
         Ok(id)
     }
 
     pub fn update_status_page(&self, id: i64, input: &StatusPageInput) -> Result<bool> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let changed = Self::update_status_page_in(&tx, id, input)?;
+        tx.commit()?;
+        Ok(changed)
+    }
+
+    pub(crate) fn update_status_page_in(tx: &Connection, id: i64, input: &StatusPageInput) -> Result<bool> {
         let node_csv = format_id_csv(&input.node_ids);
         let custom_domain = input.custom_domain.trim().to_ascii_lowercase();
-        let conn = self.conn();
+        let previous: Option<String> = tx.query_row(
+            "SELECT slug FROM status_page WHERE id = ?1", [id], |r| r.get(0),
+        ).optional()?;
+        let Some(previous) = previous else { return Ok(false) };
         if !custom_domain.is_empty() {
-            let taken: bool = conn.query_row(
+            let taken: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM status_page WHERE custom_domain = ?1 AND id <> ?2)",
                 params![&custom_domain, id],
                 |r| r.get(0),
@@ -5385,7 +5795,7 @@ impl Db {
                 refuse!("该自定义域名已被其他状态页绑定");
             }
         }
-        let changed = conn
+        let changed = tx
             .execute(
                 "UPDATE status_page
                  SET slug = ?2, title = ?3, subtitle = ?4, logo_url = ?5,
@@ -5411,12 +5821,30 @@ impl Db {
                 }
                 _ => e.into(),
             })?;
+        if previous != input.slug {
+            Self::delete_status_subscriptions(tx, &previous)?;
+        }
         Ok(changed > 0)
     }
 
     pub fn delete_status_page(&self, id: i64) -> Result<bool> {
-        let changed = self.conn().execute("DELETE FROM status_page WHERE id = ?1", [id])?;
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let slug: Option<String> = tx.query_row(
+            "SELECT slug FROM status_page WHERE id = ?1", [id], |r| r.get(0),
+        ).optional()?;
+        let Some(slug) = slug else { return Ok(false) };
+        Self::delete_status_subscriptions(&tx, &slug)?;
+        let changed = tx.execute("DELETE FROM status_page WHERE id = ?1", [id])?;
+        tx.commit()?;
         Ok(changed > 0)
+    }
+
+    fn delete_status_subscriptions(conn: &Connection, slug: &str) -> Result<()> {
+        conn.execute("DELETE FROM status_subscriber WHERE page_slug = ?1", [slug])?;
+        conn.execute("DELETE FROM webpush_subscription WHERE scope = 'status:' || ?1", [slug])?;
+        conn.execute("DELETE FROM webpush_sub WHERE scope = ?1 AND scope <> 'admin'", [slug])?;
+        Ok(())
     }
 
     pub fn incidents(&self) -> Result<Vec<IncidentRow>> {
@@ -5747,17 +6175,6 @@ impl Db {
         }
         tx.commit()?;
         drop(conn);
-        if let Ok(mut sessions) = self.sessions.write() {
-            if replace_pw {
-                sessions.retain(|_, m| m.user_id != id);
-            } else {
-                for m in sessions.values_mut().filter(|m| m.user_id == id) {
-                    m.username = norm.clone();
-                    m.role.clone_from(&input.role);
-                    m.allowed_groups.clone_from(&input.allowed_groups);
-                }
-            }
-        }
         Ok(true)
     }
 
@@ -5776,9 +6193,6 @@ impl Db {
         let changed = tx.execute("DELETE FROM panel_user WHERE id = ?1", [id])?;
         tx.commit()?;
         drop(conn);
-        if let Ok(mut sessions) = self.sessions.write() {
-            sessions.retain(|_, m| m.user_id != id);
-        }
         Ok(changed > 0)
     }
 
@@ -5808,11 +6222,21 @@ impl Db {
     pub fn create_domain_watch(&self, input: &DomainWatchInput) -> Result<i64> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
+        let id = Self::create_domain_watch_in(&tx, input)?;
+        tx.commit()?;
+        self.settings
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert("domain_watch_id_issued".to_owned(), id.to_string());
+        Ok(id)
+    }
+
+    pub(crate) fn create_domain_watch_in(tx: &rusqlite::Transaction<'_>, input: &DomainWatchInput) -> Result<i64> {
         let count: i64 = tx.query_row("SELECT COUNT(*) FROM domain_watch", [], |r| r.get(0))?;
         if count >= Self::MAX_DOMAIN_WATCHES {
             refuse!("域名监控最多创建 {} 个", Self::MAX_DOMAIN_WATCHES);
         }
-        let id = next_id(&tx, "domain_watch")?;
+        let id = next_id(tx, "domain_watch")?;
         tx.execute(
             "INSERT INTO domain_watch
                (id, name, domain, port, expect_dns, interval_secs, alert_days, created_at)
@@ -5828,16 +6252,15 @@ impl Db {
                 Utc::now().timestamp(),
             ],
         )?;
-        tx.commit()?;
-        self.settings
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert("domain_watch_id_issued".to_owned(), id.to_string());
         Ok(id)
     }
 
     pub fn update_domain_watch(&self, id: i64, input: &DomainWatchInput) -> Result<bool> {
-        let changed = self.conn().execute(
+        Self::update_domain_watch_in(&self.conn(), id, input)
+    }
+
+    pub(crate) fn update_domain_watch_in(tx: &Connection, id: i64, input: &DomainWatchInput) -> Result<bool> {
+        let changed = tx.execute(
             "UPDATE domain_watch
              SET domain_days = CASE WHEN domain = ?3 THEN domain_days ELSE NULL END,
                  cert_days = CASE WHEN domain = ?3 AND port = ?4 THEN cert_days ELSE NULL END,
@@ -5911,17 +6334,27 @@ impl Db {
     }
 
     pub fn create_push_monitor(&self, input: &PushMonitorInput) -> Result<(i64, String)> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let (id, token) = self.create_push_monitor_in(&tx, input)?;
+        tx.commit()?;
+        self.settings
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert("push_monitor_id_issued".to_owned(), id.to_string());
+        Ok((id, token))
+    }
+
+    pub(crate) fn create_push_monitor_in(&self, tx: &rusqlite::Transaction<'_>, input: &PushMonitorInput) -> Result<(i64, String)> {
         let raw_bytes = rand::random::<[u8; 20]>();
         let token = format!("pm_{}", hex::encode(raw_bytes));
         let token_hash = sha256_hex(&token);
         let token_enc = self.keyring.seal(&token)?;
-        let mut conn = self.conn();
-        let tx = conn.transaction()?;
         let count: i64 = tx.query_row("SELECT COUNT(*) FROM push_monitor", [], |r| r.get(0))?;
         if count >= Self::MAX_PUSH_MONITORS {
             refuse!("被动心跳监控最多创建 {} 个", Self::MAX_PUSH_MONITORS);
         }
-        let id = next_id(&tx, "push_monitor")?;
+        let id = next_id(tx, "push_monitor")?;
         tx.execute(
             "INSERT INTO push_monitor
                (id, name, token_hash, token_enc, group_name, interval_secs, grace_secs, notify, created_at)
@@ -5938,16 +6371,15 @@ impl Db {
                 Utc::now().timestamp(),
             ],
         )?;
-        tx.commit()?;
-        self.settings
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert("push_monitor_id_issued".to_owned(), id.to_string());
         Ok((id, token))
     }
 
     pub fn update_push_monitor(&self, id: i64, input: &PushMonitorInput) -> Result<bool> {
-        let changed = self.conn().execute(
+        Self::update_push_monitor_in(&self.conn(), id, input)
+    }
+
+    pub(crate) fn update_push_monitor_in(tx: &Connection, id: i64, input: &PushMonitorInput) -> Result<bool> {
+        let changed = tx.execute(
             "UPDATE push_monitor
              SET name = ?2, group_name = ?3, interval_secs = ?4, grace_secs = ?5, notify = ?6
              WHERE id = ?1",
@@ -6240,9 +6672,13 @@ impl Db {
         let conn = self.reader();
         let mut stmt = conn.prepare_cached(
             "SELECT id, scope, endpoint, p256dh, auth, created_at
-             FROM webpush_sub WHERE scope = ?1 ORDER BY id",
+             FROM webpush_subscription w WHERE scope = ?1
+               AND (?1 <> 'admin' OR EXISTS (
+                   SELECT 1 FROM session s WHERE s.token_hash = w.admin_session
+                     AND s.role = 'admin' AND s.expires_at > ?2 AND s.source <> ''
+               )) ORDER BY id",
         )?;
-        let rows = stmt.query_map([scope], |r| {
+        let rows = stmt.query_map(params![scope, Utc::now().timestamp()], |r| {
             let p256dh_enc: String = r.get(3)?;
             let auth_enc: String = r.get(4)?;
             Ok(WebPushSubRow {
@@ -6257,51 +6693,146 @@ impl Db {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    pub fn upsert_webpush_sub(&self, scope: &str, endpoint: &str, p256dh: &str, auth: &str) -> Result<i64> {
+    pub fn upsert_webpush_sub(
+        &self,
+        scope: &str,
+        endpoint: &str,
+        p256dh: &str,
+        auth: &str,
+        session: Option<&str>,
+    ) -> Result<i64> {
         let p256dh_enc = self.keyring.seal(p256dh)?;
         let auth_enc = self.keyring.seal(auth)?;
         let mut conn = self.conn();
-        let tx = conn.transaction()?;
-        if let Some(existing_id) = tx
-            .query_row("SELECT id FROM webpush_sub WHERE endpoint = ?1", [endpoint], |r| r.get::<_, i64>(0))
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let now = Utc::now().timestamp();
+        let is_admin = scope == "admin";
+        if !is_admin {
+            let Some(slug) = scope.strip_prefix("status:") else { refuse!("状态页不存在") };
+            let exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM status_page WHERE slug = ?1)", [slug], |r| r.get(0),
+            )?;
+            if !exists {
+                refuse!("状态页不存在");
+            }
+        }
+        let owner = session.filter(|_| is_admin).unwrap_or_default();
+        if is_admin && !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM session WHERE token_hash = ?1 AND expires_at > ?2
+                AND role = 'admin' AND source <> '')",
+            params![owner, now],
+            |r| r.get::<_, bool>(0),
+        )? {
+            refuse!("订阅管理端告警需要管理员会话");
+        }
+        tx.execute(
+            "DELETE FROM webpush_subscription WHERE scope = 'admin' AND NOT EXISTS (
+                 SELECT 1 FROM session s WHERE s.token_hash = admin_session
+                   AND s.role = 'admin' AND s.expires_at > ?1 AND s.source <> ''
+             )",
+            [now],
+        )?;
+        if let Some((id, stored_auth)) = tx
+            .query_row(
+                "SELECT id, auth FROM webpush_subscription WHERE scope = ?1 AND endpoint = ?2",
+                params![scope, endpoint],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+            )
             .optional()?
         {
+            if !crate::auth::constant_eq(self.keyring.open(&stored_auth).as_bytes(), auth.as_bytes()) {
+                refuse!("订阅密钥与现有端点不符");
+            }
             tx.execute(
-                "UPDATE webpush_sub SET scope = ?2, p256dh = ?3, auth = ?4 WHERE id = ?1",
-                params![existing_id, scope, p256dh_enc, auth_enc],
+                "UPDATE webpush_subscription SET p256dh = ?2, auth = ?3, admin_session = ?4 WHERE id = ?1",
+                params![id, p256dh_enc, auth_enc, owner],
             )?;
             tx.commit()?;
-            return Ok(existing_id);
+            return Ok(id);
         }
-        let count: i64 = tx.query_row("SELECT COUNT(*) FROM webpush_sub", [], |r| r.get(0))?;
-        if count >= Self::MAX_WEBPUSH_SUBS {
-            tx.execute(
-                "DELETE FROM webpush_sub
-                 WHERE id NOT IN (SELECT id FROM webpush_sub ORDER BY id DESC LIMIT ?1)",
-                [Self::MAX_WEBPUSH_SUBS - 1],
-            )?;
+        let count: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM webpush_subscription WHERE (scope = 'admin') = ?1",
+            [is_admin],
+            |r| r.get(0),
+        )?;
+        let scope_count: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM webpush_subscription WHERE scope = ?1",
+            [scope],
+            |r| r.get(0),
+        )?;
+        let total_cap = if is_admin { 32 } else { Self::MAX_WEBPUSH_SUBS };
+        let scope_cap = if is_admin { total_cap } else { 100 };
+        if count >= total_cap || scope_count >= scope_cap {
+            refuse!("该范围的 Web Push 订阅数量已达上限");
         }
-        let id = next_id(&tx, "webpush_sub")?;
+        let id = next_id(&tx, "webpush_subscription")?;
         tx.execute(
-            "INSERT INTO webpush_sub (id, scope, endpoint, p256dh, auth, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![id, scope, endpoint, p256dh_enc, auth_enc, Utc::now().timestamp()],
+            "INSERT INTO webpush_subscription (id, scope, endpoint, p256dh, auth, admin_session, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![id, scope, endpoint, p256dh_enc, auth_enc, owner, now],
         )?;
         tx.commit()?;
-        self.settings
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert("webpush_sub_id_issued".to_owned(), id.to_string());
         Ok(id)
     }
 
-    pub fn delete_webpush_sub_by_endpoint(&self, endpoint: &str) -> Result<bool> {
-        let changed = self.conn().execute("DELETE FROM webpush_sub WHERE endpoint = ?1", [endpoint])?;
-        Ok(changed > 0)
+    pub fn webpush_delivery_allowed(&self, id: i64) -> Result<bool> {
+        Ok(self.reader().query_row(
+            "SELECT EXISTS(
+               SELECT 1 FROM webpush_subscription w WHERE w.id = ?1 AND (
+                   (w.scope LIKE 'status:%' AND EXISTS (SELECT 1 FROM status_page WHERE slug = substr(w.scope, 8)))
+                   OR (w.scope = 'admin' AND EXISTS (
+                       SELECT 1 FROM session s WHERE s.token_hash = w.admin_session
+                         AND s.role = 'admin' AND s.expires_at > ?2 AND s.source <> ''
+                   ))
+               )
+             )",
+            params![id, Utc::now().timestamp()],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub fn webpush_subscription_active(
+        &self,
+        scope: &str,
+        endpoint: &str,
+        session: Option<&str>,
+        current_auth: &str,
+    ) -> Result<bool> {
+        let auth: Option<String> = self.reader().query_row(
+            "SELECT auth FROM webpush_subscription
+             WHERE scope = ?1 AND endpoint = ?2 AND (?1 <> 'admin' OR admin_session = ?3)",
+            params![scope, endpoint, session.unwrap_or_default()],
+            |r| r.get(0),
+        ).optional()?;
+        Ok(auth.is_some_and(|a| crate::auth::constant_eq(self.keyring.open(&a).as_bytes(), current_auth.as_bytes())))
+    }
+
+    pub fn unsubscribe_webpush(
+        &self,
+        scope: &str,
+        endpoint: &str,
+        session: Option<&str>,
+        current_auth: &str,
+    ) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let row = tx.query_row(
+            "SELECT id, auth FROM webpush_subscription
+             WHERE scope = ?1 AND endpoint = ?2 AND (?1 <> 'admin' OR admin_session = ?3)",
+            params![scope, endpoint, session.unwrap_or_default()],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+        ).optional()?;
+        if let Some((id, stored)) = row {
+            if crate::auth::constant_eq(self.keyring.open(&stored).as_bytes(), current_auth.as_bytes()) {
+                tx.execute("DELETE FROM webpush_subscription WHERE id = ?1", [id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn delete_webpush_sub(&self, id: i64) -> Result<bool> {
-        let changed = self.conn().execute("DELETE FROM webpush_sub WHERE id = ?1", [id])?;
+        let changed = self.conn().execute("DELETE FROM webpush_subscription WHERE id = ?1", [id])?;
         Ok(changed > 0)
     }
 }
@@ -6548,7 +7079,7 @@ fn issued(conn: &Connection, table: &str) -> Result<i64> {
 }
 
 /// The tables whose ids [`next_id`] issues.
-pub(crate) const ID_TABLES: [&str; 13] = [
+pub(crate) const ID_TABLES: [&str; 14] = [
     "node",
     "ping_task",
     "notify_channel",
@@ -6562,6 +7093,7 @@ pub(crate) const ID_TABLES: [&str; 13] = [
     "status_subscriber",
     "ddns_rule",
     "webpush_sub",
+    "webpush_subscription",
 ];
 
 fn setting(conn: &Connection, key: &str) -> Result<Option<String>> {
@@ -6705,6 +7237,87 @@ mod tests {
     }
 
     #[test]
+    fn a_password_reset_is_visible_to_a_second_database_instance() {
+        let temp = crate::TempDir::new("external-password-reset");
+        let path = temp.0.join("hub.db");
+        let path = path.to_str().unwrap();
+        let running = Db::open(path).unwrap();
+        running.replace_password("old-hash").unwrap();
+        let expires = Utc::now().timestamp() + 60;
+        assert!(running.create_password_session("old-session", expires, "old-hash").unwrap());
+
+        let reset = Db::open(path).unwrap();
+        reset.replace_password("new-hash").unwrap();
+
+        assert_eq!(running.auth_setting("admin_password_hash").unwrap().as_deref(), Some("new-hash"));
+        assert!(!running.session_valid("old-session"));
+        assert!(!running.create_password_session("late-session", expires, "old-hash").unwrap());
+        assert!(running.create_password_session("new-session", expires, "new-hash").unwrap());
+    }
+
+    #[test]
+    fn new_sessions_reflect_account_changes_and_require_the_current_password() {
+        let db = db();
+        let expires = Utc::now().timestamp() + 60;
+        let id = db.create_panel_user("alex", "old-hash", "operator", "a").unwrap();
+        db.update_panel_user(id, &PanelUserInput {
+            username: "alex".to_owned(), role: "viewer".to_owned(), allowed_groups: "b".to_owned(),
+            password_hash: None,
+        }).unwrap();
+        let meta = db.create_verified_user_session("s1", expires, id, "alex", "old-hash").unwrap().unwrap();
+        assert_eq!((meta.role.as_str(), meta.allowed_groups.as_str()), ("viewer", "b"));
+
+        db.update_panel_user(id, &PanelUserInput {
+            username: "alex".to_owned(), role: "viewer".to_owned(), allowed_groups: "b".to_owned(),
+            password_hash: Some("new-hash".to_owned()),
+        }).unwrap();
+        assert!(!db.session_valid("s1"));
+        assert!(db.create_verified_user_session("s2", expires, id, "alex", "old-hash").unwrap().is_none());
+        db.delete_panel_user(id).unwrap();
+        assert!(db.create_verified_user_session("s3", expires, id, "alex", "new-hash").unwrap().is_none());
+    }
+
+    #[test]
+    fn changing_an_sso_provider_revokes_only_its_sessions_and_pending_signins() {
+        let db = db();
+        let expires = Utc::now().timestamp() + 60;
+        db.set("oidc_admin_subjects", "first").unwrap();
+        let epoch = db.auth_setting("oidc_session_epoch").unwrap().unwrap();
+        assert!(db.create_sso_session("oidc", expires, "oidc", "first", &epoch).unwrap());
+        assert!(db.create_sso_session("github", expires, "github", "123", "").unwrap());
+
+        db.set("oidc_admin_subjects", "second").unwrap();
+        assert!(!db.session_valid("oidc"));
+        assert!(db.session_valid("github"));
+        assert!(!db.create_sso_session("late", expires, "oidc", "first", &epoch).unwrap());
+    }
+
+    #[test]
+    fn browser_push_keeps_each_status_scope_and_rechecks_admin_session() {
+        let db = db();
+        let expires = Utc::now().timestamp() + 60;
+        db.create_session("admin", expires).unwrap();
+        let page = db.create_status_page(&StatusPageInput {
+            slug: "example".to_owned(), title: "Example".to_owned(), ..Default::default()
+        }).unwrap();
+        let endpoint = "https://push.example.com/device";
+        let public = db.upsert_webpush_sub("status:example", endpoint, "p256dh", "auth", None).unwrap();
+        assert!(db.upsert_webpush_sub("admin", endpoint, "p256dh", "auth", None).is_err());
+        let admin = db.upsert_webpush_sub("admin", endpoint, "p256dh", "auth", Some("admin")).unwrap();
+
+        assert_ne!(public, admin);
+        assert!(db.webpush_delivery_allowed(admin).unwrap());
+        assert!(db.webpush_delivery_allowed(public).unwrap());
+        db.drop_session("admin").unwrap();
+        assert!(!db.webpush_delivery_allowed(admin).unwrap());
+        assert!(db.webpush_delivery_allowed(public).unwrap());
+        db.unsubscribe_webpush("status:example", endpoint, None, "unrelated").unwrap();
+        assert!(db.webpush_delivery_allowed(public).unwrap());
+        db.delete_status_page(page).unwrap();
+        assert!(!db.webpush_delivery_allowed(public).unwrap());
+    }
+
+    #[test]
     fn a_node_row_maps_each_column_to_its_own_field() {
         let db = db();
         let id = db.create_node(&Node { name: "n".into(), ..Default::default() }, "t").unwrap();
@@ -6799,31 +7412,26 @@ mod tests {
     fn an_allowed_login_stays_bound_to_the_account_it_first_signed_in_as() {
         let db = db();
         db.set_github_allowed(" Alice, ,bob,").unwrap();
-        assert_eq!(db.bind_github("alice", "1").unwrap().as_deref(), Some("1"), "first sign-in binds");
-        assert_eq!(
-            db.bind_github("alice", "2").unwrap().as_deref(),
-            Some("1"),
-            "another account under the name"
-        );
-        assert_eq!(db.bind_github("bob", "3").unwrap().as_deref(), Some("3"));
-        assert_eq!(db.bind_github("carol", "4").unwrap(), None, "a login the list does not name");
-        db.set_github_allowed("ALICE ").unwrap();
-        assert_eq!(db.get(crate::auth::GITHUB_IDS).as_deref(), Some("alice:1"), "case and spaces keep it");
+        db.set(crate::auth::GITHUB_IDS, "alice:1").unwrap();
+        assert_eq!(db.allowed_github_account("alice", "1").unwrap().as_deref(), Some("1"));
+        assert_eq!(db.allowed_github_account("alice", "2").unwrap().as_deref(), Some("1"));
+        assert_eq!(db.allowed_github_account("bob", "3").unwrap(), None);
+        db.set_github_allowed("ALICE,id:3").unwrap();
+        assert_eq!(db.allowed_github_account("renamed", "3").unwrap().as_deref(), Some("3"));
         db.set_github_allowed("bob").unwrap();
         db.set_github_allowed("alice,bob").unwrap();
-        assert_eq!(
-            db.bind_github("alice", "2").unwrap().as_deref(),
-            Some("2"),
-            "removed and re-added binds afresh"
-        );
+        assert_eq!(db.allowed_github_account("alice", "2").unwrap(), None);
+        db.set_github_allowed("").unwrap();
+        assert_eq!(db.allowed_github_account("alice", "1").unwrap(), None);
     }
 
     /// One worker, as on a one-core hub: a task waiting for the writer must not
-    /// keep it, or the timer below would never fire. Settings and sessions are
-    /// answered straight from memory without touching the writer at all.
+    /// keep it, or the timer below would never fire. Settings are cached and
+    /// session lookups use the production file database's separate reader.
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
     async fn waiting_for_the_writer_leaves_the_runtime_running() {
-        let db = std::sync::Arc::new(db());
+        let scratch = Scratch::new();
+        let db = std::sync::Arc::new(Db::open(&scratch.0).unwrap());
         db.set("site_name", "Lee-probe").unwrap();
         db.create_session("tok", Utc::now().timestamp() + 3600).unwrap();
         let (locked, taken) = std::sync::mpsc::channel();
@@ -6839,7 +7447,7 @@ mod tests {
             assert_eq!(db.get("site_name").as_deref(), Some("Lee-probe"));
             assert!(db.session_valid("tok"));
             let db = db.clone();
-            tokio::spawn(async move { db.nodes() });
+            tokio::spawn(async move { db.set("queued", "ok") });
             let (fired, ticks) = std::sync::mpsc::channel();
             tokio::spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;

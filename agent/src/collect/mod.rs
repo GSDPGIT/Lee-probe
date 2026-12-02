@@ -219,7 +219,7 @@ pub struct Metrics {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ssh_failed: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub ssh_alert_ip: Option<String>,
+    pub ssh_status: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ups: Option<UpsInfo>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -480,7 +480,7 @@ mod tests {
             unlocks: Vec::new(),
             pve: None,
             ssh_failed: None,
-            ssh_alert_ip: None,
+            ssh_status: None,
             ups: None,
             zfs: Vec::new(),
         };
@@ -630,6 +630,14 @@ mod tests {
     #[test]
     fn real_host_collection_is_sane() {
         let mut c = Collector::default();
+        #[cfg(windows)]
+        {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !c.disk_metrics_ready() && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert!(c.disk_metrics_ready(), "Windows disk collector did not produce a snapshot");
+        }
         let f = c.facts();
         assert!(!f.hostname.is_empty() && f.cpu_cores >= 1 && c.capacities()[0].1 > 0);
         assert!(c.facts() == f, "facts collected twice on an idle host differ");

@@ -32,6 +32,7 @@ mod cbor_wire;
 mod crypto;
 mod db;
 mod ddns;
+mod egress;
 mod frontend;
 mod gitops;
 mod netdiag;
@@ -53,6 +54,7 @@ use axum::http::{header, Extensions, HeaderMap, StatusCode, Version};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::Router;
+use base64::Engine;
 use chrono::{DateTime, Months, NaiveDate, Utc};
 #[cfg(unix)]
 use tokio::signal::unix::{signal, SignalKind};
@@ -66,6 +68,7 @@ pub type Shared = Arc<App>;
 
 pub struct App {
     pub db: Db,
+    pub ddns_peers: Mutex<std::collections::HashMap<i64, ddns::ObservedPeer>>,
     /// Every connected agent: its outbound channel, the session that opened it,
     /// and its latest report. A single map, since connectivity and current
     /// figures are one fact about a node rather than two. See `agent_ws`.
@@ -78,6 +81,7 @@ pub struct App {
     /// millisecond it was built. Shared by every browser stream so viewers do
     /// not multiply the query load. See `api::current`.
     pub snapshot: RwLock<[api::Frame; 2]>,
+    pub scoped_frames: RwLock<HashMap<String, api::Frame>>,
     /// 60-second in-memory cache of 30-day SLA percentages and 30-day health bars.
     pub sla_cache: RwLock<api::SlaCache>,
     /// Shared 2-second live broadcast pulse so open WebSockets share one timer.
@@ -90,7 +94,7 @@ pub struct App {
     /// code cannot succeed twice concurrently within the same 30-second window.
     pub totp_step_lock: Mutex<()>,
     /// In-flight zero-trust `ops_exec` calls awaiting `ops_result` from agents.
-    pub ops_waiters: Mutex<HashMap<(i64, String), tokio::sync::oneshot::Sender<agent_ws::OpsReply>>>,
+    pub ops_waiters: Mutex<HashMap<(i64, u64, String), tokio::sync::oneshot::Sender<agent_ws::OpsReply>>>,
     /// Failed agent registrations, counted separately from failed sign-ins: the
     /// two have different threat models, and a batch install run with a stale
     /// key must not lock the operator out of the panel.
@@ -142,9 +146,11 @@ impl App {
             .unwrap_or_else(|_| reqwest::Client::new());
         Self {
             db,
+            ddns_peers: Mutex::default(),
             agents: RwLock::default(),
             readings: Mutex::default(),
             snapshot: RwLock::default(),
+            scoped_frames: RwLock::default(),
             sla_cache: RwLock::default(),
             live_tick,
             live_running: AtomicBool::new(false),
@@ -281,6 +287,32 @@ async fn install_ps1() -> Response {
     ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], include_str!("../../install.ps1")).into_response()
 }
 
+async fn install_shell_signature(State(app): State<Shared>) -> Response {
+    install_signature(&app, "install.sh", include_bytes!("../../install.sh")).await
+}
+
+async fn install_powershell_signature(State(app): State<Shared>) -> Response {
+    install_signature(&app, "install.ps1", include_bytes!("../../install.ps1")).await
+}
+
+async fn install_signature(app: &Shared, asset: &str, script: &[u8]) -> Response {
+    let Ok(Ok(_permit)) = tokio::time::timeout(RELAY_WAIT, RELAY_GATE.acquire()).await else {
+        return api::answer(StatusCode::SERVICE_UNAVAILABLE, "too many downloads in flight, try again");
+    };
+    let repo = agent_repo();
+    let url = proxied(
+        app,
+        format!("https://github.com/{repo}/releases/download/v{}/{asset}.sig", env!("CARGO_PKG_VERSION")),
+    );
+    match fetch_asset(app, &url, "installer signature", 64).await {
+        Ok(signature) if signed(&AGENT_SIGNING_KEY, script, &signature) => {
+            ([(header::CONTENT_TYPE, "application/octet-stream")], signature).into_response()
+        }
+        Ok(_) => api::answer(StatusCode::BAD_GATEWAY, "the installer does not match its release signature"),
+        Err(refusal) => api::answer(StatusCode::BAD_GATEWAY, refusal),
+    }
+}
+
 /// Where the hub fetches an agent release, behind the panel's GitHub proxy when
 /// one is configured. The proxy belongs to the hub rather than to each install
 /// command: a hub that cannot reach github.com cannot relay to any node, so the
@@ -290,14 +322,9 @@ async fn install_ps1() -> Response {
 /// path. It remains within the bounds `agent_binary` already enforces: four
 /// concurrent transfers, a response within [`RELAY_HEAD`], a capped body and a
 /// signature.
-fn release_url(app: &App, arch: &str) -> String {
+fn release_url(app: &App, asset: &str) -> String {
     let repo = agent_repo();
-    proxied(
-        app,
-        format!(
-            "https://github.com/{repo}/releases/latest/download/monitor-agent-{arch}-unknown-linux-musl"
-        ),
-    )
+    proxied(app, format!("https://github.com/{repo}/releases/latest/download/{asset}"))
 }
 
 /// Places the panel's GitHub proxy in front of a github.com URL when one is
@@ -394,8 +421,8 @@ impl<S: futures_core::Stream + Unpin> futures_core::Stream for Metered<S> {
 /// The key the agent's release job signs each binary with (ed25519, the raw 32
 /// bytes). Rotating it takes a hub release.
 const AGENT_SIGNING_KEY: [u8; 32] = [
-    0x9a, 0x7c, 0x5e, 0x29, 0xf8, 0x79, 0x5a, 0x0a, 0x72, 0x12, 0x3e, 0xe1, 0xf0, 0x6a, 0x93, 0x41, 0xf2,
-    0x95, 0x34, 0xdb, 0xc2, 0x85, 0xb9, 0xab, 0xbe, 0xe6, 0xa0, 0x06, 0xdc, 0x65, 0xee, 0xef,
+    0x5c, 0x09, 0x70, 0x7d, 0x14, 0x8f, 0x3c, 0xe0, 0x9a, 0x90, 0xf7, 0xbb, 0x05, 0xfd, 0x2d, 0xcb, 0xf5,
+    0x2c, 0x77, 0x84, 0x70, 0x55, 0xfe, 0x2f, 0x79, 0x2c, 0xfe, 0x14, 0x57, 0xeb, 0x1b, 0xa5,
 ];
 
 /// Far above the 1.8 MB an agent weighs; bounds what a proxy can make the hub
@@ -408,18 +435,79 @@ fn signed(key: &[u8], binary: &[u8], signature: &[u8]) -> bool {
     UnparsedPublicKey::new(&ED25519, key).verify(binary, signature).is_ok()
 }
 
-/// Whether `binary` is an ELF executable for `arch`. A signature covers the
-/// bytes alone, so a mirror could answer one architecture's request with the
-/// other's signed binary, and `install.sh` would replace a running agent with
-/// one that cannot start.
+/// Maps a relay route to its corresponding release asset.
+fn agent_asset(arch: &str) -> Option<&'static str> {
+    Some(match arch {
+        "x86_64" => "monitor-agent-x86_64-unknown-linux-musl",
+        "aarch64" => "monitor-agent-aarch64-unknown-linux-musl",
+        "armv7" => "monitor-agent-armv7-unknown-linux-musleabihf",
+        "darwin-x86_64" => "monitor-agent-x86_64-apple-darwin",
+        "darwin-aarch64" => "monitor-agent-aarch64-apple-darwin",
+        "windows-x86_64" => "monitor-agent-x86_64-pc-windows-msvc.exe",
+        "windows-aarch64" => "monitor-agent-aarch64-pc-windows-msvc.exe",
+        _ => return None,
+    })
+}
+
+/// Checks the executable format and machine recorded in its header.
 fn built_for(binary: &[u8], arch: &str) -> bool {
-    let machine: u16 = if arch == "aarch64" { 183 } else { 62 };
-    binary.get(18..20).is_some_and(|m| u16::from_le_bytes([m[0], m[1]]) == machine)
+    let read_u32 = |offset: usize| -> Option<u32> {
+        Some(u32::from_le_bytes(binary.get(offset..offset.checked_add(4)?)?.try_into().ok()?))
+    };
+    match arch {
+        "x86_64" | "aarch64" | "armv7" => {
+            let (class, machine) = match arch {
+                "x86_64" => (2, 62u16),
+                "aarch64" => (2, 183u16),
+                _ => (1, 40u16),
+            };
+            binary.starts_with(b"\x7fELF")
+                && binary.get(4..6) == Some(&[class, 1])
+                && binary.get(18..20) == Some(&machine.to_le_bytes())
+        }
+        "darwin-x86_64" | "darwin-aarch64" => {
+            let cpu = if arch == "darwin-x86_64" { 0x01000007 } else { 0x0100000c };
+            read_u32(0) == Some(0xfeedfacf) && read_u32(4) == Some(cpu)
+        }
+        "windows-x86_64" | "windows-aarch64" => {
+            let machine = if arch == "windows-x86_64" { 0x8664u16 } else { 0xaa64u16 };
+            binary.starts_with(b"MZ")
+                && read_u32(0x3c).is_some_and(|offset| {
+                    let offset = offset as usize;
+                    read_u32(offset) == Some(0x00004550)
+                        && offset
+                            .checked_add(6)
+                            .is_some_and(|end| binary.get(offset + 4..end) == Some(&machine.to_le_bytes()))
+                })
+        }
+        _ => false,
+    }
 }
 
 /// Whether the hub may hand `binary` to `install.sh` on an `arch` machine.
 fn relayable(key: &[u8], binary: &[u8], signature: &[u8], arch: &str) -> bool {
     signed(key, binary, signature) && built_for(binary, arch)
+}
+
+fn versioned_agent(key: &[u8], binary: &[u8], manifest: &[u8], signature: &[u8], asset: &str) -> bool {
+    use sha2::{Digest, Sha256};
+
+    if !signed(key, manifest, signature) {
+        return false;
+    }
+    let Ok(manifest) = std::str::from_utf8(manifest) else { return false };
+    let mut lines = manifest.lines();
+    let Some(version) = lines.next().and_then(|line| line.strip_prefix('v')) else { return false };
+    let mut parts = version.splitn(3, '.');
+    if !(0..3).all(|_| {
+        parts
+            .next()
+            .is_some_and(|part| part.bytes().all(|byte| byte.is_ascii_digit()) && part.parse::<u32>().is_ok())
+    }) {
+        return false;
+    }
+    let digest = format!("{}  {asset}", hex::encode(Sha256::digest(binary)));
+    lines.next() == Some(digest.as_str()) && lines.next().is_none()
 }
 
 /// One GET of a release asset, whole, refused past `max` bytes.
@@ -472,35 +560,38 @@ impl futures_core::Stream for Once {
 /// can install without reaching GitHub: IPv6-only machines cannot resolve
 /// github.com, and neither can blocked networks.
 ///
-/// `install.sh` executes these bytes as root on every node, and through the
-/// panel's `github_proxy` they come from a mirror the operator does not run. So
-/// the binary is held whole and relayed only under the release job's signature,
-/// fetched from the same place: a mirror can withhold or replace either, but
-/// cannot produce a signature that verifies. The key is the hub's, not the
-/// release's, so an agent release needs no hub release.
+/// A configured GitHub mirror supplies the same published assets as GitHub.
+/// The Hub verifies the binary and its signed version manifest before relaying
+/// it. The pinned public key is embedded in the Hub and the installers.
 async fn agent_binary(State(app): State<Shared>, Path(arch): Path<String>) -> Response {
-    if !matches!(arch.as_str(), "x86_64" | "aarch64") {
+    let Some(asset) = agent_asset(&arch) else {
         return api::answer(StatusCode::NOT_FOUND, "unknown architecture");
-    }
+    };
     let asked = tokio::time::Instant::now();
     let Ok(Ok(permit)) = tokio::time::timeout(RELAY_WAIT, RELAY_GATE.acquire()).await else {
         return api::answer(StatusCode::SERVICE_UNAVAILABLE, "too many downloads in flight, try again");
     };
-    let url = release_url(&app, &arch);
+    let url = release_url(&app, asset);
     let sig = format!("{url}.sig");
+    let manifest_url = format!("{url}.release");
+    let manifest_sig_url = format!("{manifest_url}.sig");
     // English, as `install.sh` prints it after its own English line.
     let fetched = async {
-        let (binary, signature) = tokio::try_join!(
+        let (binary, signature, manifest, manifest_sig) = tokio::try_join!(
             fetch_asset(&app, &url, "agent binary", MAX_AGENT_BINARY),
             fetch_asset(&app, &sig, "agent signature", 64),
+            fetch_asset(&app, &manifest_url, "agent release manifest", 256),
+            fetch_asset(&app, &manifest_sig_url, "agent release manifest signature", 64),
         )?;
-        if !relayable(&AGENT_SIGNING_KEY, &binary, &signature, &arch) {
+        if !relayable(&AGENT_SIGNING_KEY, &binary, &signature, &arch)
+            || !versioned_agent(&AGENT_SIGNING_KEY, &binary, &manifest, &manifest_sig, asset)
+        {
             warn!("{url} does not match its signature or architecture; not relayed");
             return Err(
                 "the agent binary failed its signature check, so the hub refused to relay it".to_owned()
             );
         }
-        Ok(binary)
+        Ok((binary, signature, manifest, manifest_sig))
     };
     let budget = RELAY_HEAD.saturating_sub(asked.elapsed());
     let Ok(fetched) = tokio::time::timeout(budget, fetched).await else {
@@ -511,8 +602,22 @@ async fn agent_binary(State(app): State<Shared>, Path(arch): Path<String>) -> Re
         );
     };
     match fetched {
-        Ok(binary) => (
-            [(header::CONTENT_TYPE, "application/octet-stream")],
+        Ok((binary, signature, manifest, manifest_sig)) => (
+            [
+                (header::CONTENT_TYPE, "application/octet-stream".to_owned()),
+                (
+                    header::HeaderName::from_static("x-lee-probe-signature"),
+                    base64::engine::general_purpose::STANDARD.encode(signature),
+                ),
+                (
+                    header::HeaderName::from_static("x-lee-probe-release"),
+                    base64::engine::general_purpose::STANDARD.encode(manifest),
+                ),
+                (
+                    header::HeaderName::from_static("x-lee-probe-release-signature"),
+                    base64::engine::general_purpose::STANDARD.encode(manifest_sig),
+                ),
+            ],
             axum::body::Body::from_stream(metered(Once(Some(binary.into())), permit)),
         )
             .into_response(),
@@ -524,53 +629,61 @@ async fn agent_binary(State(app): State<Shared>, Path(arch): Path<String>) -> Re
 
 struct Args {
     listen: SocketAddr,
-    /// True when `--listen` was omitted, the only case where a refused v6
-    /// wildcard may fall back to v4 silently: an explicitly named address is
-    /// taken literally.
-    listen_defaulted: bool,
     database: String,
     site: String,
     themes: PathBuf,
+    healthcheck: bool,
+    verify_backup: Option<PathBuf>,
     reset_password: bool,
+    unseal_backup: Option<PathBuf>,
 }
 
-/// The default listen address. A v6 wildcard also accepts IPv4 through
-/// v4-mapped addresses, so one socket serves both -- but only where the kernel
-/// permits it: `bindv6only=1` makes it v6-only and drops every IPv4 node, and a
-/// kernel booted with `ipv6.disable=1` has no `/proc/sys/net/ipv6` and cannot
-/// bind the address at all.
-///
-/// The proc read is justified because the failure is silent at both ends: a
-/// v6-only node has no route to an IPv4 address, so it simply never connects.
 fn default_listen() -> &'static str {
-    match std::fs::read_to_string("/proc/sys/net/ipv6/bindv6only") {
-        Ok(flag) if flag.trim() == "0" => "[::]:28080",
-        _ => "0.0.0.0:28080",
-    }
+    "127.0.0.1:28080"
 }
 
 fn parse_args() -> Result<Args> {
     let mut listen = None;
-    let mut database = "monitor.db".to_owned();
+    let mut database = None;
     let mut site = String::new();
     let mut themes = None;
+    let mut healthcheck = false;
     let mut reset_password = false;
+    let mut unseal_backup = None;
+    let mut verify_backup = None;
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         let mut value = || it.next().unwrap_or_default();
         match arg.as_str() {
             "--listen" => listen = Some(value()),
-            "--db" => database = value(),
+            "--db" => database = Some(value()),
             "--site" => site = value(),
             "--themes" => themes = Some(PathBuf::from(value())),
+            "--healthcheck" => healthcheck = true,
             "--reset-password" => reset_password = true,
+            "--version" => {
+                println!("{}", env!("CARGO_PKG_VERSION"));
+                std::process::exit(0);
+            }
+            "--verify-backup" => {
+                let archive = value();
+                anyhow::ensure!(!archive.is_empty(), "--verify-backup requires an archive path");
+                verify_backup = Some(PathBuf::from(archive));
+            }
+            "--unseal-backup" => {
+                let archive = value();
+                anyhow::ensure!(!archive.is_empty(), "--unseal-backup requires an archive path");
+                unseal_backup = Some(PathBuf::from(archive));
+            }
             "-h" | "--help" => {
                 println!(
                     "monitor-hub {}\n\n\
-                     Usage: monitor-hub [--listen [::]:28080] [--db monitor.db] [--themes themes] [--site https://hub.example.com]\n       \
-                     monitor-hub --db monitor.db --reset-password\n\n\
-                     --listen defaults to [::]:28080, one socket serving IPv6 and IPv4\n\
-                     both; where the kernel has no dual-stack sockets it is 0.0.0.0:28080.\n\
+                     Usage: monitor-hub [--listen 127.0.0.1:28080] [--db monitor.db] [--themes themes] [--site https://hub.example.com]\n       \
+                     monitor-hub --healthcheck [--listen 127.0.0.1:28080]\n\
+                     monitor-hub --db monitor.db --reset-password\n\
+                     monitor-hub --verify-backup ARCHIVE\n\
+                     monitor-hub --unseal-backup ARCHIVE --db NEW_DB\n\n\
+                     --listen defaults to 127.0.0.1:28080 for a local TLS reverse proxy.\n\
                      --themes defaults to a themes/ directory beside the database.\n\
                      --site is the https:// domain agents should use. Left out, the hub\n\
                      answers on whatever ip:port it is asked, and the panel builds install\n\
@@ -592,18 +705,29 @@ fn parse_args() -> Result<Args> {
             other => anyhow::bail!("unknown argument: {other}"),
         }
     }
-    let listen_defaulted = listen.is_none();
     let listen: SocketAddr = listen.unwrap_or_else(|| default_listen().to_owned()).parse()?;
+    let modes = usize::from(reset_password)
+        + usize::from(healthcheck)
+        + usize::from(unseal_backup.is_some())
+        + usize::from(verify_backup.is_some());
+    anyhow::ensure!(modes <= 1, "choose one operational mode");
+    anyhow::ensure!(
+        unseal_backup.is_none() || database.as_ref().is_some_and(|path| !path.is_empty()),
+        "--unseal-backup requires an explicit new --db path"
+    );
+    let database = database.unwrap_or_else(|| "monitor.db".to_owned());
     let themes = themes.unwrap_or_else(|| {
         std::path::Path::new(&database).parent().unwrap_or_else(|| std::path::Path::new(".")).join("themes")
     });
     Ok(Args {
         listen,
-        listen_defaulted,
         database,
         site: site.trim_end_matches('/').to_owned(),
         themes,
+        healthcheck,
+        verify_backup,
         reset_password,
+        unseal_backup,
     })
 }
 
@@ -657,12 +781,42 @@ fn raise_open_files() {}
 /// The heap is too small for huge pages to pay off; a refusal (a seccomp
 /// filter, a kernel before 3.15) leaves the default.
 fn main() -> Result<()> {
+    let args = parse_args()?;
+    if args.healthcheck {
+        return check_readiness(args.listen);
+    }
+    if let Some(archive) = args.verify_backup.as_deref() {
+        return backup_remote::verify_offline(archive);
+    }
     #[cfg(unix)]
     let _ = rustix::thread::disable_transparent_huge_pages(true);
-    tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(run())
+    tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(run(args))
 }
 
-async fn run() -> Result<()> {
+fn check_readiness(mut target: SocketAddr) -> Result<()> {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{Ipv4Addr, Ipv6Addr, TcpStream};
+    use std::time::Duration;
+
+    if target.ip().is_unspecified() {
+        target.set_ip(if target.is_ipv4() { Ipv4Addr::LOCALHOST.into() } else { Ipv6Addr::LOCALHOST.into() });
+    }
+    anyhow::ensure!(target.ip().is_loopback(), "healthcheck requires a loopback address");
+    let timeout = Duration::from_secs(2);
+    let mut stream = TcpStream::connect_timeout(&target, timeout)?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
+    write!(stream, "GET /healthz HTTP/1.1\r\nHost: {target}\r\nConnection: close\r\n\r\n")?;
+    let mut status = String::new();
+    BufReader::new(stream.take(128)).read_line(&mut status)?;
+    anyhow::ensure!(
+        status.split_ascii_whitespace().take(2).eq(["HTTP/1.1", "204"]),
+        "Hub readiness probe failed"
+    );
+    Ok(())
+}
+
+async fn run(args: Args) -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_env("MONITOR_LOG")
@@ -670,10 +824,14 @@ async fn run() -> Result<()> {
         )
         .init();
 
-    let args = parse_args()?;
     // Delivered on the terminal rather than through the service log, which some
     // hosts do not keep. A running hub reads the hash and its sessions from the
     // database on every request, so the change applies without a restart.
+    if let Some(archive) = args.unseal_backup.as_deref() {
+        backup_remote::recover_offline(archive, std::path::Path::new(&args.database))?;
+        println!("Recovered database and key to {} and {}.key", args.database, args.database);
+        return Ok(());
+    }
     if args.reset_password {
         // A mistyped path would otherwise create an empty database and print a
         // password no running hub reads.
@@ -718,7 +876,7 @@ async fn run() -> Result<()> {
     // The warning above derives from --site, the address the operator
     // advertises. This one derives from the socket actually open, and the two
     // diverge in the deployment that needs it most: `--site https://...` with
-    // --listen left at its wildcard default prints nothing while the port answers
+    // --listen configured on a wildcard could otherwise print nothing while the port answers
     // plain HTTP to anyone who finds it.
     else if !args.listen.ip().is_loopback() {
         warn!(
@@ -749,21 +907,13 @@ async fn run() -> Result<()> {
         warn!("clearing a Telegram text stored as the default failed: {e:#}");
     }
     tokio::spawn(housekeeping(app.clone()));
+    tokio::spawn(ddns::reconcile(app.clone()));
+    tokio::spawn(backup_remote::schedule_backups(app.clone()));
     tokio::spawn(commit_batches(app.clone()));
     tokio::spawn(notify::deliver(app.clone(), inbox));
     tokio::spawn(notify::watch(app.clone()));
 
-    let listener = match tokio::net::TcpListener::bind(args.listen).await {
-        Ok(listener) => listener,
-        // A host that refuses the dual-stack wildcard must still start, and on
-        // such a host IPv4 is all there is to serve.
-        Err(e) if args.listen_defaulted && args.listen.is_ipv6() => {
-            let v4 = SocketAddr::from(([0, 0, 0, 0], args.listen.port()));
-            warn!("could not bind {} ({e}); falling back to {v4}", args.listen);
-            tokio::net::TcpListener::bind(v4).await?
-        }
-        Err(e) => return Err(e.into()),
-    };
+    let listener = tokio::net::TcpListener::bind(args.listen).await?;
     info!("listening on {} ({url})", listener.local_addr()?);
     // A hub on UTC by accident -- a container without TZ, a VPS as delivered --
     // starts "today" at the wrong hour without any other sign.
@@ -803,6 +953,7 @@ async fn commit_batches(app: Shared) {
 fn router(app: Shared) -> Router {
     Router::new()
         // Read paths; the public page reaches these unauthenticated.
+        .route("/healthz", get(|| async { ([(header::CACHE_CONTROL, "no-store")], StatusCode::NO_CONTENT) }))
         .route("/api/me", get(api::me))
         .route("/api/nodes", get(api::nodes))
         .route("/api/nodes/{id}/metrics", get(api::metrics))
@@ -814,10 +965,12 @@ fn router(app: Shared) -> Router {
         .route("/api/status-pages/{slug}/subscribe", post(api::subscribe_status_page))
         .route("/api/webpush/vapid-public-key", get(webpush::vapid_public_key))
         .route("/api/webpush/subscribe", post(webpush::subscribe))
+        .route("/api/webpush/subscription", post(webpush::subscription))
         .route("/api/webpush/test", post(webpush::test_webpush))
         .route("/api/v1/scriptable.js", get(webpush::scriptable_widget))
         .route("/api/metrics", get(api::prometheus_metrics))
         .route("/api/v1/fleet", get(api::fleet_overview))
+        .route("/api/v1/widget", get(api::widget_overview))
         .route("/api/badge/summary.svg", get(api::badge_summary))
         .route("/api/badge/node/{tail}", get(api::badge_node))
         .route("/api/ws", get(api::live_ws))
@@ -847,12 +1000,15 @@ fn router(app: Shared) -> Router {
         .route("/api/nodes/batch", put(api::update_nodes).post(api::batch_nodes_as))
         .route("/api/nodes/ops-batch", post(api::exec_batch_ops))
         .route("/api/nodes/{id}", put(api::update_node_as).delete(api::delete_node))
-        .route("/api/nodes/{id}/ops", post(api::exec_node_ops))
+        .route("/api/nodes/{id}/ops", get(api::ops_identity).post(api::exec_node_ops))
         .route("/api/nodes/{id}/rbl-check", post(netdiag::check_node_rbl_now))
         .route("/api/nodes/{id}/token", get(api::node_token).post(api::reset_token))
         .route("/api/nodes/{id}/traffic", put(api::patch_traffic))
         .route("/api/nodes/{id}/ping-tasks", put(api::set_node_ping_tasks))
-        .route("/api/ping-tasks", get(api::ping_tasks_view).post(api::save_ping_task).put(api::save_ping_task))
+        .route(
+            "/api/ping-tasks",
+            get(api::ping_tasks_view).post(api::save_ping_task).put(api::save_ping_task),
+        )
         .route("/api/ping-tasks/order", put(api::reorder_ping_tasks))
         .route("/api/ping-tasks/{id}", put(api::update_ping_task).delete(api::delete_ping_task))
         .route("/api/domain-watches", get(netdiag::list_domain_watches).post(netdiag::create_domain_watch))
@@ -866,7 +1022,10 @@ fn router(app: Shared) -> Router {
         .route("/api/ddns-rules", get(ddns::list_ddns_rules).post(ddns::create_ddns_rule))
         .route("/api/ddns-rules/{id}", put(ddns::update_ddns_rule).delete(ddns::delete_ddns_rule))
         .route("/api/ddns-rules/{id}/sync", post(ddns::sync_ddns_rule_now))
-        .route("/api/admin/status-pages", get(api::admin_list_status_pages).post(api::admin_create_status_page))
+        .route(
+            "/api/admin/status-pages",
+            get(api::admin_list_status_pages).post(api::admin_create_status_page),
+        )
         .route(
             "/api/admin/status-pages/{id}",
             put(api::admin_update_status_page).delete(api::admin_delete_status_page),
@@ -934,6 +1093,8 @@ fn router(app: Shared) -> Router {
                 .route("/api/push/{token}", get(api::push_heartbeat).post(api::push_heartbeat))
                 .route("/install.sh", get(install_script))
                 .route("/install.ps1", get(install_ps1))
+                .route("/install.sh.sig", get(install_shell_signature))
+                .route("/install.ps1.sig", get(install_powershell_signature))
                 .route("/agent/{arch}", get(agent_binary))
                 .layer(tower_http::limit::RequestBodyLimitLayer::new(64 * 1024))
                 .with_state(app.clone()),
@@ -1278,7 +1439,6 @@ async fn housekeeping(app: Shared) {
         }
         netdiag::sweep_domain_watches(&app).await;
         netdiag::sweep_rbl(&app).await;
-        backup_remote::maybe_run_scheduled_backup(&app).await;
         tokio::time::sleep(until_next_quarter(Utc::now())).await;
     }
 }
@@ -1369,6 +1529,7 @@ mod tests {
     #[test]
     fn only_a_binary_signed_with_the_key_is_relayed() {
         use ring::signature::{Ed25519KeyPair, KeyPair};
+        use sha2::{Digest, Sha256};
         let pkcs8 = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
         let pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
         let key = pair.public_key().as_ref();
@@ -1381,6 +1542,7 @@ mod tests {
         assert!(!signed(&AGENT_SIGNING_KEY, &binary, signature.as_ref()), "another key's signature");
         assert!(!signed(key, &binary, &[]), "no signature");
         let mut elf = vec![0u8; 64];
+        elf[..6].copy_from_slice(b"\x7fELF\x02\x01");
         elf[18] = 62;
         assert!(built_for(&elf, "x86_64") && !built_for(&elf, "aarch64"), "the other architecture's binary");
 
@@ -1390,6 +1552,19 @@ mod tests {
         assert!(relayable(key, &elf, elf_signature.as_ref(), "x86_64"));
         assert!(!relayable(key, &elf, elf_signature.as_ref(), "aarch64"));
         assert!(!relayable(key, &elf, signature.as_ref(), "x86_64"));
+
+        let asset = agent_asset("x86_64").unwrap();
+        let digest = hex::encode(Sha256::digest(&elf));
+        let manifest = format!("v5.0.0\n{digest}  {asset}\n");
+        let proof = pair.sign(manifest.as_bytes());
+        assert!(versioned_agent(key, &elf, manifest.as_bytes(), proof.as_ref(), asset));
+        let other_asset = agent_asset("aarch64").unwrap();
+        assert!(!versioned_agent(key, &elf, manifest.as_bytes(), proof.as_ref(), other_asset));
+        assert!(!versioned_agent(key, &binary, manifest.as_bytes(), proof.as_ref(), asset));
+
+        let invalid_manifest = format!("v5.0.+0\n{digest}  {asset}\n");
+        let invalid_proof = pair.sign(invalid_manifest.as_bytes());
+        assert!(!versioned_agent(key, &elf, invalid_manifest.as_bytes(), invalid_proof.as_ref(), asset));
     }
 
     /// The limit only moves up, so raising it here cannot disturb another test.
@@ -1453,7 +1628,13 @@ mod tests {
         );
         assert_eq!(send("GET", "/api/badge/summary.svg", 0, "none").await.0, StatusCode::OK);
         assert_eq!(send("GET", "/api/notify-channels", 0, "same-origin").await.0, StatusCode::UNAUTHORIZED);
-        assert_eq!(send("POST", "/api/auth/passkey/login/start", 0, "same-origin").await.0, StatusCode::OK);
+        assert_eq!(
+            send("POST", "/api/auth/passkey/login/start", 0, "same-origin").await.0,
+            StatusCode::PRECONDITION_FAILED
+        );
+        let ready = routes.clone().oneshot(request("GET", "/healthz", 0, "none")).await.unwrap();
+        assert_eq!(ready.status(), StatusCode::NO_CONTENT);
+        assert_eq!(ready.headers()[header::CACHE_CONTROL], "no-store");
 
         for upload in ["/api/db/restore", "/api/themes"] {
             assert_eq!(
@@ -1541,12 +1722,10 @@ mod tests {
         );
     }
 
-    /// Whichever wildcard this kernel supports must parse and carry the default
-    /// port; a typo here would surface only as a refused bind at startup.
     #[test]
-    fn the_default_listener_is_a_wildcard_on_the_default_port() {
+    fn the_default_listener_is_loopback_on_the_default_port() {
         let addr: SocketAddr = default_listen().parse().expect("the default must parse");
-        assert!(addr.ip().is_unspecified(), "{addr}");
+        assert!(addr.ip().is_loopback(), "{addr}");
         assert_eq!(addr.port(), 28_080);
     }
 
@@ -1806,17 +1985,18 @@ mod tests {
     #[test]
     fn a_github_proxy_prefixes_the_release_url_and_an_empty_one_does_not() {
         let app = app("");
-        let direct = release_url(&app, "x86_64");
+        let asset = agent_asset("x86_64").unwrap();
+        let direct = release_url(&app, asset);
         assert!(direct.starts_with("https://github.com/GSDPGIT/Lee-probe/releases/"), "{direct}");
 
         for set in ["https://ghfast.top", "https://ghfast.top/", "  https://ghfast.top/  "] {
             app.db.set("github_proxy", set).unwrap();
-            assert_eq!(release_url(&app, "x86_64"), format!("https://ghfast.top/{direct}"), "{set:?}");
+            assert_eq!(release_url(&app, asset), format!("https://ghfast.top/{direct}"), "{set:?}");
         }
         // Cleared in the panel, which stores an empty string rather than removing
         // the row.
         app.db.set("github_proxy", "").unwrap();
-        assert_eq!(release_url(&app, "x86_64"), direct);
+        assert_eq!(release_url(&app, asset), direct);
     }
 
     #[test]

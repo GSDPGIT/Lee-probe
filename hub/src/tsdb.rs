@@ -1,10 +1,13 @@
 //! Pure-Rust Gorilla XOR + Delta-of-Delta + ZigZag varint time-series block
-//! encoder/decoder (`LPTS1` magic header) for compact hourly `metric_chunk`
+//! encoder/decoder with a versioned integrity check for compact hourly `metric_chunk`
 //! blobs in SQLite.
 
 use anyhow::{anyhow, bail, Result};
+use sha2::{Digest, Sha256};
 
-pub const CHUNK_MAGIC: &[u8; 5] = b"LPTS1";
+const LEGACY_MAGIC: &[u8; 5] = b"LPTS1";
+const CHUNK_MAGIC: &[u8; 5] = b"LPTS2";
+const CHECKSUM_LEN: usize = 16;
 const MAX_SAMPLES_PER_CHUNK: usize = 4096;
 
 /// One minute-resolution metric row packed into or unpacked from a `metric_chunk`.
@@ -383,7 +386,7 @@ fn decode_ints(r: &mut BitReader<'_>, count: usize) -> Result<Vec<i64>> {
     Ok(out)
 }
 
-/// Encodes up to `MAX_SAMPLES_PER_CHUNK` minute samples into a compact `LPTS1` blob.
+/// Encodes up to `MAX_SAMPLES_PER_CHUNK` minute samples into a checksummed `LPTS2` blob.
 pub fn encode_chunk(samples: &[MetricSample]) -> Result<Vec<u8>> {
     if samples.len() > MAX_SAMPLES_PER_CHUNK {
         bail!("TSDB chunk has {} samples, max is {MAX_SAMPLES_PER_CHUNK}", samples.len());
@@ -397,7 +400,7 @@ pub fn encode_chunk(samples: &[MetricSample]) -> Result<Vec<u8>> {
         writer.write_bits(u64::from(b), 8);
     }
     if samples.is_empty() {
-        return Ok(writer.finish());
+        return Ok(append_checksum(writer.finish()));
     }
 
     encode_timestamps(&mut writer, samples);
@@ -420,17 +423,34 @@ pub fn encode_chunk(samples: &[MetricSample]) -> Result<Vec<u8>> {
     encode_ints(&mut writer, samples, |s| s.disk_read);
     encode_ints(&mut writer, samples, |s| s.disk_write);
 
-    Ok(writer.finish())
+    Ok(append_checksum(writer.finish()))
 }
 
-/// Decodes a `LPTS1` blob back into its exact sequence of `MetricSample`s.
+fn append_checksum(mut data: Vec<u8>) -> Vec<u8> {
+    let digest = Sha256::digest(&data);
+    data.extend_from_slice(&digest[..CHECKSUM_LEN]);
+    data
+}
+
+/// Decodes a `LPTS1` or `LPTS2` blob back into its exact sequence of `MetricSample`s.
 pub fn decode_chunk(blob: &[u8]) -> Result<Vec<MetricSample>> {
     if blob.len() < 7 {
         bail!("TSDB chunk too short ({} bytes)", blob.len());
     }
-    if &blob[..5] != CHUNK_MAGIC {
-        bail!("invalid TSDB chunk magic");
-    }
+    let blob = match &blob[..5] {
+        magic if magic == CHUNK_MAGIC => {
+            let Some(offset) = blob.len().checked_sub(CHECKSUM_LEN).filter(|offset| *offset >= 7) else {
+                bail!("TSDB checksum missing");
+            };
+            let (data, checksum) = blob.split_at(offset);
+            if Sha256::digest(data)[..CHECKSUM_LEN] != *checksum {
+                bail!("TSDB chunk checksum mismatch");
+            }
+            data
+        }
+        magic if magic == LEGACY_MAGIC => blob,
+        _ => bail!("invalid TSDB chunk magic"),
+    };
     let count = usize::from(u16::from_le_bytes([blob[5], blob[6]]));
     if count > MAX_SAMPLES_PER_CHUNK {
         bail!("TSDB chunk sample count {count} exceeds ceiling");

@@ -3,8 +3,9 @@
 //! - `DeviceIoControl` (`IOCTL_STORAGE_QUERY_PROPERTY` + `IOCTL_STORAGE_PREDICT_FAILURE`) + `smartctl` for S.M.A.R.T.
 
 use std::ffi::{c_char, c_uint, c_ulonglong, c_void, CStr};
-use std::os::windows::process::CommandExt;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
+use std::sync::{Arc, Mutex, Weak};
+use tokio::process::Command;
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
@@ -19,7 +20,7 @@ use windows_sys::Win32::System::Ioctl::{
 };
 use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::LibraryLoader::{
-    GetProcAddress, LoadLibraryExW, LoadLibraryW, LOAD_LIBRARY_SEARCH_SYSTEM32,
+    GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
 };
 
 use super::hw_parsers::{parse_nvidia_smi_csv, parse_smartctl_json, MAX_GPUS, MAX_SMART_DISKS};
@@ -83,11 +84,8 @@ impl Drop for WinNvml {
 impl WinNvml {
     fn try_load() -> Option<Self> {
         let wide_name: Vec<u16> = "nvml.dll\0".encode_utf16().collect();
-        let mut lib =
+        let lib =
             unsafe { LoadLibraryExW(wide_name.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
-        if lib.is_null() {
-            lib = unsafe { LoadLibraryW(wide_name.as_ptr()) };
-        }
         if lib.is_null() {
             return None;
         }
@@ -212,7 +210,60 @@ impl WinNvml {
     }
 }
 
-pub(super) struct WinExtCollector {
+#[derive(Default, Clone)]
+pub(super) struct WindowsResources {
+    pub disks: Option<(u64, u64, Vec<super::DiskMount>)>,
+    pub gpus: Vec<GpuInfo>,
+    pub smart: Vec<SmartInfo>,
+    pub temp: Option<f32>,
+}
+
+pub(super) fn collect_in_background() -> Arc<Mutex<WindowsResources>> {
+    let snapshot = Arc::new(Mutex::new(WindowsResources::default()));
+    let sink = Arc::downgrade(&snapshot);
+    let spawned = std::thread::Builder::new().name("windows-metrics".into())
+        .spawn(move || resource_worker(sink));
+    if let Err(err) = spawned {
+        eprintln!("cannot start Windows resource worker: {err}");
+    }
+    let sink = Arc::downgrade(&snapshot);
+    if let Err(err) = std::thread::Builder::new().name("windows-disks".into()).spawn(move || disk_worker(sink)) {
+        eprintln!("cannot start Windows disk worker: {err}");
+    }
+    snapshot
+}
+
+fn disk_worker(sink: Weak<Mutex<WindowsResources>>) {
+    while sink.strong_count() > 0 {
+        let disks = super::windows::scan_fixed_drives();
+        let Some(sink) = sink.upgrade() else { return };
+        if let Ok(mut state) = sink.lock() {
+            state.disks = Some(disks);
+        }
+        drop(sink);
+        std::thread::sleep(Duration::from_secs(30));
+    }
+}
+
+fn resource_worker(sink: Weak<Mutex<WindowsResources>>) {
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
+        return;
+    };
+    let mut sampler = WinExtCollector::new();
+    while sink.strong_count() > 0 {
+        let (gpus, smart, temp) = runtime.block_on(sampler.sample(Instant::now()));
+        let Some(sink) = sink.upgrade() else { return };
+        if let Ok(mut state) = sink.lock() {
+            state.gpus = gpus;
+            state.smart = smart;
+            state.temp = temp;
+        }
+        drop(sink);
+        std::thread::sleep(Duration::from_secs(3));
+    }
+}
+
+struct WinExtCollector {
     nvml: Option<WinNvml>,
     smi_checked: bool,
     smi_available: bool,
@@ -235,15 +286,15 @@ impl WinExtCollector {
         }
     }
 
-    pub(super) fn sample(&mut self, now: Instant) -> (Vec<GpuInfo>, Vec<SmartInfo>, Option<f32>) {
+    async fn sample(&mut self, now: Instant) -> (Vec<GpuInfo>, Vec<SmartInfo>, Option<f32>) {
         let gpu_interval = if self.nvml.is_some() { GPU_CADENCE } else { SMI_CADENCE };
         if self.last_gpu_at.is_none_or(|t| now.saturating_duration_since(t) >= gpu_interval) {
             self.last_gpu_at = Some(now);
-            self.cached_gpus = self.collect_gpus();
+            self.cached_gpus = self.collect_gpus().await;
         }
         if self.last_smart_at.is_none_or(|t| now.saturating_duration_since(t) >= SMART_CADENCE) {
             self.last_smart_at = Some(now);
-            self.cached_smart = collect_windows_smart();
+            self.cached_smart = collect_windows_smart().await;
         }
 
         let max_temp = self
@@ -257,7 +308,7 @@ impl WinExtCollector {
         (self.cached_gpus.clone(), self.cached_smart.clone(), max_temp)
     }
 
-    fn collect_gpus(&mut self) -> Vec<GpuInfo> {
+    async fn collect_gpus(&mut self) -> Vec<GpuInfo> {
         if let Some(nvml) = &self.nvml {
             let list = nvml.query_gpus();
             if !list.is_empty() {
@@ -266,7 +317,7 @@ impl WinExtCollector {
         }
         if !self.smi_checked {
             self.smi_checked = true;
-            if let Some(csv) = query_nvidia_smi() {
+            if let Some(csv) = query_nvidia_smi().await {
                 let parsed = parse_nvidia_smi_csv(&csv);
                 self.smi_available = !parsed.is_empty();
                 return parsed;
@@ -274,7 +325,7 @@ impl WinExtCollector {
             return Vec::new();
         }
         if self.smi_available {
-            if let Some(csv) = query_nvidia_smi() {
+            if let Some(csv) = query_nvidia_smi().await {
                 return parse_nvidia_smi_csv(&csv);
             }
         }
@@ -282,8 +333,9 @@ impl WinExtCollector {
     }
 }
 
-fn query_nvidia_smi() -> Option<String> {
-    let out = Command::new("nvidia-smi")
+async fn query_nvidia_smi() -> Option<String> {
+    let mut command = Command::new("nvidia-smi");
+    command
         .creation_flags(CREATE_NO_WINDOW)
         .args([
             "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw",
@@ -292,16 +344,16 @@ fn query_nvidia_smi() -> Option<String> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .output()
-        .ok()?;
+        .kill_on_drop(true);
+    let out = tokio::time::timeout(Duration::from_secs(5), command.output()).await.ok()?.ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-fn collect_windows_smart() -> Vec<SmartInfo> {
+async fn collect_windows_smart() -> Vec<SmartInfo> {
     let mut out = Vec::new();
     for idx in 0..MAX_SMART_DISKS.min(8) {
         let dev_tag = format!("pd{idx}");
-        if let Some(smart) = query_smartctl_drive(&dev_tag, &format!("/dev/pd{idx}")) {
+        if let Some(smart) = query_smartctl_drive(&dev_tag, &format!("/dev/pd{idx}")).await {
             out.push(smart);
             continue;
         }
@@ -312,15 +364,16 @@ fn collect_windows_smart() -> Vec<SmartInfo> {
     out
 }
 
-fn query_smartctl_drive(label: &str, target: &str) -> Option<SmartInfo> {
-    let out = Command::new("smartctl")
+async fn query_smartctl_drive(label: &str, target: &str) -> Option<SmartInfo> {
+    let mut command = Command::new("smartctl");
+    command
         .creation_flags(CREATE_NO_WINDOW)
         .args(["-j", "-a", "-n", "standby", target])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .output()
-        .ok()?;
+        .kill_on_drop(true);
+    let out = tokio::time::timeout(Duration::from_secs(5), command.output()).await.ok()?.ok()?;
     if out.stdout.is_empty() {
         return None;
     }
@@ -355,7 +408,8 @@ fn query_ioctl_drive(idx: usize) -> Option<SmartInfo> {
     let model = model?;
     let health = match failing {
         Some(true) => "crit",
-        _ => "ok",
+        Some(false) => "ok",
+        None => "unknown",
     };
     Some(SmartInfo {
         device: format!("PhysicalDrive{idx}"),

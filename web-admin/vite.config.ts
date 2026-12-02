@@ -2,6 +2,8 @@ import { defineConfig } from "vite"
 import react from "@vitejs/plugin-react"
 import tailwindcss from "@tailwindcss/vite"
 
+const hub = process.env.MONITOR_HUB || "http://127.0.0.1:28080"
+
 export default defineConfig({
   // Served under /admin/ so its hashed assets cannot collide with a theme's.
   base: "/admin/",
@@ -18,9 +20,9 @@ export default defineConfig({
   },
   server: {
     proxy: {
-      "/api": { target: "http://127.0.0.1:9911", ws: true },
+      "/api": { target: hub, ws: true },
       // The settings page previews the theme's icon, which only the hub serves.
-      "/favicon.svg": "http://127.0.0.1:9911",
+      "/favicon.svg": hub,
     },
   },
 })

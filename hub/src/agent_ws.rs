@@ -90,6 +90,7 @@ pub struct Agent {
     /// `ops_exec`). `None` in synthetic unit-test sessions constructed via
     /// [`Agent::new`].
     pub cmd_tx: Option<mpsc::Sender<String>>,
+    pub ops_identity: Option<OpsIdentity>,
     /// The latest report, or `None` between connecting and the first one.
     pub metrics: Option<Report>,
     pub last_seen: i64,
@@ -122,6 +123,7 @@ impl Agent {
             session,
             tx,
             cmd_tx: None,
+            ops_identity: None,
             metrics: None,
             last_seen: 0,
             last_minute: None,
@@ -202,7 +204,13 @@ pub const MAX_PVE_GUESTS: usize = 64;
 /// Maximum ZFS storage pools accepted per report.
 pub const MAX_ZFS_POOLS: usize = 16;
 
-/// Agent reply payload for `ops_result` matched against `App::ops_waiters`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct OpsIdentity {
+    pub node: String,
+    pub deployment: String,
+}
+
+/// Agent reply payload for ops_result.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct OpsReply {
     #[serde(default)]
@@ -211,6 +219,8 @@ pub struct OpsReply {
     pub ok: bool,
     #[serde(default)]
     pub error: String,
+    #[serde(default)]
+    pub status: String,
     #[serde(default)]
     pub data: serde_json::Value,
 }
@@ -459,6 +469,8 @@ macro_rules! report {
             zfs: Option<Vec<ZfsPool>>,
             #[serde(default, deserialize_with = "ssh_ip_text", skip_serializing)]
             ssh_alert_ip: Option<String>,
+            #[serde(default, deserialize_with = "ssh_status_text", skip_serializing_if = "Option::is_none")]
+            ssh_status: Option<String>,
             $(
                 #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
                 $number: Option<Number>,
@@ -641,6 +653,12 @@ fn ssh_ip_text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>,
 /// Hands a key's value, `null` included, to the field's own type. `Option`'s
 /// impl would read `null` as absent, and a figure sent as `null` would pass
 /// as one left out.
+fn ssh_status_text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(serde_json::Value::deserialize(d)?.as_str()
+        .filter(|s| matches!(*s, "file" | "journal" | "unavailable"))
+        .map(str::to_owned))
+}
+
 fn present<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -757,6 +775,10 @@ impl Report {
         self.pve.as_ref()
     }
 
+    pub(crate) fn ssh_status(&self) -> Option<&str> {
+        self.ssh_status.as_deref()
+    }
+
     /// NUT UPS battery/load summary, if the report carried it.
     pub(crate) fn ups(&self) -> Option<&UpsInfo> {
         self.ups.as_ref()
@@ -786,6 +808,7 @@ impl Report {
             "routes" => self.routes.is_some(),
             "services" => self.services.is_some(),
             "unlocks" => self.unlocks.is_some(),
+            "ssh_status" => self.ssh_status.is_some(),
             "pve" => self.pve.is_some(),
             "ups" => self.ups.is_some(),
             "zfs" => self.zfs.is_some(),
@@ -902,15 +925,15 @@ struct Session {
     window: Option<(Instant, u32)>,
     /// Whether a dropped or unusable frame has been logged; see [`Session::complain`].
     complained: bool,
+    session_tag: Option<u64>,
+    config_ack: String,
+    ssh_ack: Option<String>,
+    last_ssh_event: Option<Instant>,
     /// Probe results as `(task_id, ts, latency)`, filed a minute at a time
     /// because each commit writes at least one page.
     results: Vec<(i64, i64, i64)>,
     /// The last value of each [`STICKY`] field this connection carried.
     sticky: Report,
-    /// Set when a `hello` changes the node's public/interface IP, triggering DDNS.
-    ip_changed: bool,
-    /// Task IDs whose incomplete TLS chain warning was already emitted in this session.
-    chain_warned: std::collections::HashSet<i64>,
 }
 
 impl Session {
@@ -1030,10 +1053,14 @@ pub async fn handler(
         Err(refusal) => return crate::api::answer(StatusCode::UNAUTHORIZED, refusal),
     };
     let ip = node_ip(&app, &headers, peer.ip()).to_string();
+    let observed_peer = crate::ddns::trusted_observed_address(peer.ip(), &headers);
 
     upgrade.read_buffer_size(crate::api::SOCKET_BUFFER).max_message_size(crate::api::MAX_FRAME).on_upgrade(
         move |socket| async move {
-            if let Err(e) = serve(app, node_id, &token, ip, socket).await {
+            if observed_peer.is_some_and(|ip| crate::ddns::observe_peer(&app, node_id, ip)) {
+                crate::ddns::trigger_for_node(app.clone(), node_id);
+            }
+            if let Err(e) = serve(app, node_id, &token, ip, observed_peer, socket).await {
                 debug!("node {node_id} disconnected: {e:#}");
             }
         },
@@ -1067,9 +1094,10 @@ pub async fn echo(
     if public(ip) {
         if let Err(e) = app.db.set_ip_other(node_id, &ip.to_string()) {
             warn!("node {node_id}: storing the address seen in the other family failed: {e:#}");
-        } else {
-            crate::ddns::trigger_for_node(app.clone(), node_id);
         }
+    }
+    if crate::ddns::trusted_observed_address(peer.ip(), &headers).is_some_and(|ip| crate::ddns::observe_peer(&app, node_id, ip)) {
+        crate::ddns::trigger_for_node(app.clone(), node_id);
     }
     upgrade.on_upgrade(|_| async {})
 }
@@ -1079,7 +1107,7 @@ pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
     headers.get("authorization")?.to_str().ok()?.strip_prefix("Bearer ").filter(|t| !t.is_empty())
 }
 
-async fn serve(app: Shared, node_id: i64, token: &str, ip: String, mut socket: WebSocket) -> Result<()> {
+async fn serve(app: Shared, node_id: i64, token: &str, ip: String, observed_peer: Option<IpAddr>, mut socket: WebSocket) -> Result<()> {
     // One slot: a resend already queued reads the list as it is when it runs.
     let (tx, mut rx) = mpsc::channel::<()>(1);
     let (cmd_tx, mut cmd_rx) = mpsc::channel::<String>(32);
@@ -1091,7 +1119,7 @@ async fn serve(app: Shared, node_id: i64, token: &str, ip: String, mut socket: W
     };
     info!("node {node_id} connected from {ip}");
 
-    let mut session = Session::default();
+    let mut session = Session { session_tag: Some(tag), ..Session::default() };
     // Every exit, an error included, passes through `release` and `close` below.
     // One returning past them would leave the node listed online with its
     // metrics frozen until the agent reconnected, and never if it does not.
@@ -1110,7 +1138,7 @@ async fn serve(app: Shared, node_id: i64, token: &str, ip: String, mut socket: W
         // whatever the agent has learnt by then.
         socket.send(Message::Text(capabilities_message().into())).await?;
         send_tasks(&app, node_id, &mut socket, &mut tasks_failing).await?;
-        send_node_config(&app, node_id, &mut socket).await?;
+        send_node_config(&app, node_id, &mut socket, "").await?;
 
         loop {
             tokio::select! {
@@ -1120,7 +1148,11 @@ async fn serve(app: Shared, node_id: i64, token: &str, ip: String, mut socket: W
                 },
                 outbound = cmd_rx.recv() => {
                     if let Some(frame) = outbound {
-                        socket.send(Message::Text(frame.into())).await?;
+                        if frame == NODE_CONFIG_CHANGED {
+                            send_node_config(&app, node_id, &mut socket, &session.config_ack).await?;
+                        } else {
+                            socket.send(Message::Text(frame.into())).await?;
+                        }
                     }
                 },
                 // A machine that leaves the network without closing its socket would
@@ -1134,17 +1166,14 @@ async fn serve(app: Shared, node_id: i64, token: &str, ip: String, mut socket: W
                         break Err(anyhow::anyhow!("silent for {}s", quiet.as_secs()));
                     }
                     if let Some(facts) = session.held_hello_due(Instant::now()) {
-                        let mut changed = false;
                         match tokio::task::block_in_place(|| {
-                            save_facts(&app, node_id, &ip, &facts, &mut changed)
+                            save_facts(&app, node_id, &ip, &facts)
                         }) {
                             Ok(Some(source)) => owed = Some(source),
                             Ok(None) => {}
                             Err(e) => session.complain(node_id, format_args!("storing held facts failed: {e:#}")),
                         }
-                        if changed {
-                            crate::ddns::trigger_for_node(app.clone(), node_id);
-                        }
+
                     }
                     if let Some(source) = &owed {
                         match tokio::task::block_in_place(|| app.db.country_owed(node_id, source)) {
@@ -1155,6 +1184,10 @@ async fn serve(app: Shared, node_id: i64, token: &str, ip: String, mut socket: W
                     }
                     if tasks_failing {
                         send_tasks(&app, node_id, &mut socket, &mut tasks_failing).await?;
+                    }
+                    send_node_config(&app, node_id, &mut socket, &session.config_ack).await?;
+                    if let Some(peer) = observed_peer {
+                        crate::ddns::observe_peer(&app, node_id, peer);
                     }
                     socket.send(Message::Ping(Vec::new().into())).await?;
                 }
@@ -1173,9 +1206,7 @@ async fn serve(app: Shared, node_id: i64, token: &str, ip: String, mut socket: W
                             Ok(None) => {}
                             Err(e) => session.complain(node_id, format_args!("unusable message: {e:#}")),
                         }
-                        if std::mem::take(&mut session.ip_changed) {
-                            crate::ddns::trigger_for_node(app.clone(), node_id);
-                        }
+
                     }
                     Some(Ok(Message::Binary(bin))) => {
                         if bin.len() > crate::api::MAX_FRAME {
@@ -1192,9 +1223,7 @@ async fn serve(app: Shared, node_id: i64, token: &str, ip: String, mut socket: W
                                 Ok(None) => {}
                                 Err(e) => session.complain(node_id, format_args!("unusable CBOR message: {e:#}")),
                             }
-                            if std::mem::take(&mut session.ip_changed) {
-                                crate::ddns::trigger_for_node(app.clone(), node_id);
-                            }
+
                         }
                     }
                     Some(Ok(Message::Close(_))) | None => break Ok(()),
@@ -1202,6 +1231,10 @@ async fn serve(app: Shared, node_id: i64, token: &str, ip: String, mut socket: W
                     Some(Err(e)) => break Err(e.into()),
                     }
                 }
+            }
+            if let Some(id) = session.ssh_ack.take() {
+                let ack = json!({"method": "ssh_event_ack", "params": {"id": id}});
+                socket.send(Message::Text(ack.to_string().into())).await?;
             }
         }
     }
@@ -1274,11 +1307,10 @@ fn release(app: &App, node_id: i64, tag: u64) -> Option<Agent> {
 /// panel ended, by deleting the node, reissuing its token or restoring the
 /// database, files nothing.
 fn close(app: &App, node_id: i64, ended: Option<&Agent>, session: &mut Session) {
-    if ended.is_some() {
-        crate::db::lock(&app.ops_waiters).retain(|(nid, _), _| *nid != node_id);
+    if let Some(tag) = session.session_tag {
+        crate::db::lock(&app.ops_waiters).retain(|(nid, sid, _), _| (*nid, *sid) != (node_id, tag));
     }
     if ended.is_none() && !app.agents.read().unwrap_or_else(|e| e.into_inner()).contains_key(&node_id) {
-        crate::db::lock(&app.ops_waiters).retain(|(nid, _), _| *nid != node_id);
         return;
     }
     if let Err(e) = session.file_results(app, node_id) {
@@ -1350,7 +1382,7 @@ fn dispatch(
         "hello" => {
             session.held_hello = None;
             let facts = value()?;
-            return blocking(|| save_facts(app, node_id, ip, &facts, &mut session.ip_changed));
+            return blocking(|| save_facts(app, node_id, ip, &facts));
         }
         // Dropped quietly: two reports the network bunched are how an honest
         // agent trips this.
@@ -1398,33 +1430,71 @@ fn dispatch(
                         session.complain(node_id, format_args!("updating probe metadata failed: {e:#}"));
                     }
                 }
-                if chain_ok == Some(false) && session.chain_warned.insert(task_id) {
-                    blocking(|| {
-                        if let Ok(Some(n)) = app.db.node(node_id) {
-                            if n.mute_until <= arrival.at.timestamp() {
+                if let Some(chain_ok) = chain_ok {
+                    blocking(|| -> Result<()> {
+                        if app.db.apply_chain_alert(node_id, task_id, chain_ok, arrival.at.timestamp())? {
+                            if let Some(n) = app.db.node(node_id)? {
                                 crate::notify::emit(
                                     app,
                                     "cert",
                                     &n.name,
                                     &n.group,
-                                    format!("⚠️ TLS 证书链不完整：{}", n.name),
-                                    format!(
-                                        "节点「{}」执行的 HTTP 探测任务 #{task_id} 检测到目标缺少中间证书或证书链校验失败",
-                                        n.name
-                                    ),
+                                    format!("TLS 证书链不完整：{}", n.name),
+                                    format!("节点「{}」的 HTTP 拨测任务 #{task_id} 未通过 TLS 证书链校验", n.name),
                                 );
                             }
                         }
-                    });
+                        Ok(())
+                    })?;
+                }
+            }
+        }
+        "ssh_event" => {
+            if !spaced(&mut session.last_ssh_event, arrival.tick, Duration::from_millis(500)) {
+                return Ok(None);
+            }
+            let event = value()?;
+            if let (Some(id), Some(ip)) = (
+                event["id"].as_str().filter(|id| {
+                    id.len() == 22 && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+                }),
+                event["ip"].as_str().and_then(|ip| ip.parse::<IpAddr>().ok()),
+            ) {
+                let ip = ip.to_string();
+                let stored = blocking(|| app.db.record_ssh_event(node_id, id, &ip, arrival.at.timestamp()))?;
+                if stored {
+                    blocking(|| emit_root_login(app, node_id, &ip, arrival.at.timestamp()));
+                }
+                session.ssh_ack = Some(id.to_owned());
+            }
+        }
+        "node_config_ack" => {
+            let ack = value()?;
+            if let Some(revision) = ack.get("revision").and_then(|v| v.as_str())
+                .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            {
+                session.config_ack = revision.to_owned();
+            }
+        }
+        "ops_identity" => {
+            let identity: OpsIdentity = serde_json::from_str(params)?;
+            let valid = |s: &str| s.len() == 43
+                && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+            if valid(&identity.node) && valid(&identity.deployment) {
+                let mut agents = app.agents.write().unwrap_or_else(|e| e.into_inner());
+                if let Some(agent) = agents.get_mut(&node_id).filter(|a| Some(a.session) == session.session_tag) {
+                    agent.ops_identity = Some(identity);
                 }
             }
         }
         "ops_result" => {
             let reply: OpsReply = serde_json::from_str(params)?;
-            if !reply.req_id.is_empty() && reply.req_id.len() <= 128 {
-                let waiter = crate::db::lock(&app.ops_waiters).remove(&(node_id, reply.req_id.clone()));
-                if let Some(tx) = waiter {
-                    let _ = tx.send(reply);
+            if !reply.req_id.is_empty() && reply.req_id.len() <= 64 {
+                if let Some(tag) = session.session_tag {
+                    let waiter = crate::db::lock(&app.ops_waiters).remove(&(node_id, tag, reply.req_id.clone()));
+                    if let Some(tx) = waiter {
+                        let _ = tx.send(reply);
+                    }
                 }
             }
         }
@@ -1442,16 +1512,10 @@ fn save_facts(
     node_id: i64,
     ip: &str,
     facts: &serde_json::Value,
-    ip_changed: &mut bool,
 ) -> Result<Option<String>> {
     let field = |k: &str| facts.get(k).and_then(|v| v.as_str()).unwrap_or("");
     let next_v4 = crate::db::reported_text(field("ipv4"), 128);
     let next_v6 = crate::db::reported_text(field("ipv6"), 128);
-    if let Ok(Some(prev)) = app.db.node(node_id) {
-        if prev.ip != ip || prev.ipv4 != next_v4 || prev.ipv6 != next_v6 {
-            *ip_changed = true;
-        }
-    }
     let source = country_source(ip, &next_v4, &next_v6).map_or_else(String::new, |a| a.to_string());
     Ok(app.db.save_facts(node_id, facts, ip, &source)?.then_some(source))
 }
@@ -1587,7 +1651,7 @@ fn report_fields() -> impl Iterator<Item = &'static str> {
 /// Sensor/platform-dependent fields in `PUBLIC_METRICS` that an agent may
 /// legitimately omit (e.g. without thermal zones, block stats, or virtualisation
 /// steal counters).
-const OPTIONAL_REPORT_FIELDS: [&str; 20] = [
+const OPTIONAL_REPORT_FIELDS: [&str; 21] = [
     "containers",
     "containers_running",
     "containers_total",
@@ -1604,6 +1668,7 @@ const OPTIONAL_REPORT_FIELDS: [&str; 20] = [
     "services",
     "smart",
     "ssh_failed",
+    "ssh_status",
     "temp",
     "unlocks",
     "ups",
@@ -1783,10 +1848,6 @@ pub fn book_held(app: &App, node: Option<i64>) {
 
 fn report(app: &App, node_id: i64, mut metrics: Report, arrival: Arrival) -> Result<()> {
     let ssh_alert_ip = metrics.ssh_alert_ip.take().unwrap_or_default();
-    let ssh_failed_count = metrics
-        .figure("ssh_failed")
-        .and_then(Number::as_u64)
-        .unwrap_or(0);
     // Missing fields remain compatible with older agents, while malformed values
     // must not become a live frame that can crash a browser. Counter validation
     // is separate: a missing or null kernel reading must not alter its
@@ -1883,26 +1944,28 @@ fn report(app: &App, node_id: i64, mut metrics: Report, arrival: Arrival) -> Res
     if let Some(seen) = &seen {
         blocking(|| app.db.touch_seen(node_id, arrival.at.timestamp(), seen))?;
     }
-    if !ssh_alert_ip.is_empty() && app.db.get("notify_ssh").as_deref() != Some("off") {
-        blocking(|| {
-            if let Ok(Some(n)) = app.db.node(node_id) {
-                if n.mute_until <= arrival.at.timestamp() {
-                    crate::notify::emit(
-                        app,
-                        "ssh",
-                        &n.name,
-                        &n.group,
-                        format!("🛡️ SSH 暴力破解告警：{}", n.name),
-                        format!(
-                            "节点「{}」检测到高频 SSH 登录失败攻击（攻击源 IP：{ssh_alert_ip}，近期累计失败：{ssh_failed_count} 次）",
-                            n.name
-                        ),
-                    );
-                }
-            }
-        });
+    if !ssh_alert_ip.is_empty() {
+        blocking(|| emit_root_login(app, node_id, &ssh_alert_ip, arrival.at.timestamp()));
     }
     Ok(())
+}
+
+fn emit_root_login(app: &App, node_id: i64, ip: &str, now: i64) {
+    if app.db.get("notify_ssh").as_deref() == Some("off") {
+        return;
+    }
+    if let Ok(Some(n)) = app.db.node(node_id) {
+        if n.probe_extra & 4 != 0 && n.mute_until <= now {
+            crate::notify::emit(
+                app,
+                "ssh",
+                &n.name,
+                &n.group,
+                format!("SSH root 登录：{}", n.name),
+                format!("节点「{}」观察到 root 账号成功通过 SSH 登录，来源 IP {ip}", n.name),
+            );
+        }
+    }
 }
 
 fn ping_tasks_message(app: &App, node_id: i64) -> Result<String> {
@@ -1979,26 +2042,26 @@ pub fn node_config_message(app: &App, node_id: i64) -> Result<Option<String>> {
     let enable_unlock_check = (node.probe_extra & 2) != 0;
     let enable_ssh_audit = (node.probe_extra & 4) != 0;
     let enable_homelab = (node.probe_extra & 8) != 0;
-    Ok(Some(
-        json!({
-            "jsonrpc": "2.0",
-            "method": "node_config",
-            "params": {
-                "watch_targets": watch_targets,
-                "enable_route_check": enable_route_check,
-                "enable_unlock_check": enable_unlock_check,
-                "enable_ssh_audit": enable_ssh_audit,
-                "enable_homelab": enable_homelab,
-            }
-        })
-        .to_string(),
-    ))
+    let mut params = json!({
+        "watch_targets": watch_targets,
+        "enable_route_check": enable_route_check,
+        "enable_unlock_check": enable_unlock_check,
+        "enable_ssh_audit": enable_ssh_audit,
+        "enable_homelab": enable_homelab,
+    });
+    let revision = crate::auth::sha256(&params.to_string());
+    params["revision"] = json!(revision);
+    Ok(Some(json!({"jsonrpc": "2.0", "method": "node_config", "params": params}).to_string()))
 }
 
-async fn send_node_config(app: &App, node_id: i64, socket: &mut WebSocket) -> Result<()> {
+async fn send_node_config(app: &App, node_id: i64, socket: &mut WebSocket, ack: &str) -> Result<()> {
     match tokio::task::block_in_place(|| node_config_message(app, node_id)) {
-        Ok(Some(text)) => socket.send(Message::Text(text.into())).await?,
-        Ok(None) => {}
+        Ok(Some(text)) => {
+            let revision = serde_json::from_str::<serde_json::Value>(&text)?;
+            if revision["params"]["revision"].as_str() != Some(ack) {
+                socket.send(Message::Text(text.into())).await?;
+            }
+        }        Ok(None) => {}
         Err(e) => warn!("node {node_id}: reading node_config failed: {e:#}"),
     }
     Ok(())
@@ -2007,22 +2070,17 @@ async fn send_node_config(app: &App, node_id: i64, socket: &mut WebSocket) -> Re
 /// Pushes updated `node_config` frames to the given connected nodes after an
 /// edit to `watch_targets` or `probe_extra`.
 pub fn push_node_config(app: &App, ids: &[i64]) {
-    let mut frames = Vec::with_capacity(ids.len());
-    for &id in ids {
-        if let Ok(Some(frame)) = node_config_message(app, id) {
-            frames.push((id, frame));
-        }
-    }
-    if frames.is_empty() {
-        return;
-    }
     let agents = app.agents.read().unwrap_or_else(|e| e.into_inner());
-    for (id, frame) in frames {
-        if let Some(cmd_tx) = agents.get(&id).and_then(|a| a.cmd_tx.as_ref()) {
-            let _ = cmd_tx.try_send(frame);
+    for id in ids {
+        if let Some(cmd_tx) = agents.get(id).and_then(|a| a.cmd_tx.as_ref()) {
+            // The session reads the newest configuration on this signal.
+            // A full queue is recovered by the heartbeat's revision check.
+            let _ = cmd_tx.try_send(NODE_CONFIG_CHANGED.to_owned());
         }
     }
 }
+
+const NODE_CONFIG_CHANGED: &str = "node_config_changed";
 
 /// Queues a signed `ops_exec` JSON-RPC frame onto the connected agent's
 /// outbound channel. Returns `false` if the node is offline or lacks a live
@@ -2030,6 +2088,7 @@ pub fn push_node_config(app: &App, ids: &[i64]) {
 pub fn send_ops_exec(
     app: &App,
     node_id: i64,
+    session: u64,
     payload_b64: &str,
     sig_b64: &str,
     pubkey_b64: &str,
@@ -2047,6 +2106,7 @@ pub fn send_ops_exec(
     let agents = app.agents.read().unwrap_or_else(|e| e.into_inner());
     agents
         .get(&node_id)
+        .filter(|a| a.session == session)
         .and_then(|a| a.cmd_tx.as_ref())
         .is_some_and(|tx| tx.try_send(frame).is_ok())
 }
@@ -3245,6 +3305,26 @@ mod tests {
     }
 
     #[test]
+    fn cert_alerts_require_http_assignment_and_deduplicate_across_sessions() {
+        let app = app();
+        let assigned = node(&app);
+        let other = node(&app);
+        let task = app.db.save_ping_task(&crate::db::PingTask {
+            name: "HTTPS fixture".into(),
+            target: "https://example.com".into(),
+            interval: 60,
+            nodes: vec![assigned],
+            kind: "http".into(),
+            ..Default::default()
+        }).unwrap();
+        assert!(!app.db.apply_chain_alert(other, task, false, 100).unwrap());
+        assert!(app.db.apply_chain_alert(assigned, task, false, 100).unwrap());
+        assert!(!app.db.apply_chain_alert(assigned, task, false, 120).unwrap());
+        assert!(!app.db.apply_chain_alert(assigned, task, true, 130).unwrap());
+        assert!(app.db.apply_chain_alert(assigned, task, false, 140).unwrap());
+    }
+
+    #[test]
     fn v18_routes_services_unlocks_oom_node_config_and_ops_channel_work() {
         let app = app();
         let id = node(&app);
@@ -3264,7 +3344,8 @@ mod tests {
         app.agents.write().unwrap().insert(id, Agent::with_cmd(1, tx, cmd_tx));
 
         push_node_config(&app, &[id]);
-        let cfg: serde_json::Value = serde_json::from_str(&cmd_rx.try_recv().unwrap()).unwrap();
+        assert_eq!(cmd_rx.try_recv().unwrap(), NODE_CONFIG_CHANGED);
+        let cfg: serde_json::Value = serde_json::from_str(&node_config_message(&app, id).unwrap().unwrap()).unwrap();
         assert_eq!(cfg["method"], "node_config");
         assert_eq!(cfg["params"]["watch_targets"], json!(["systemd:nginx", "port:443"]));
         assert_eq!(cfg["params"]["enable_route_check"], true);
@@ -3293,8 +3374,9 @@ mod tests {
         assert_eq!(live["unlocks"][0]["service"], "Netflix");
 
         let (wait_tx, mut wait_rx) = tokio::sync::oneshot::channel();
-        app.ops_waiters.lock().unwrap().insert((id, "req-1".into()), wait_tx);
-        assert!(send_ops_exec(&app, id, "payload", "sig", "pub"));
+        session.session_tag = Some(1);
+        app.ops_waiters.lock().unwrap().insert((id, 1, "req-1".into()), wait_tx);
+        assert!(send_ops_exec(&app, id, 1, "payload", "sig", "pub"));
         let exec_frame: serde_json::Value = serde_json::from_str(&cmd_rx.try_recv().unwrap()).unwrap();
         assert_eq!(exec_frame["method"], "ops_exec");
         assert_eq!(exec_frame["params"]["payload_b64"], "payload");
@@ -3334,6 +3416,8 @@ mod tests {
         assert_eq!(cfg["params"]["enable_unlock_check"], true);
         assert_eq!(cfg["params"]["enable_ssh_audit"], true);
         assert_eq!(cfg["params"]["enable_homelab"], true);
+        let revision = cfg["params"]["revision"].as_str().unwrap();
+        assert_eq!(revision.len(), 64);
 
         let cbor_frame = crate::cbor_wire::encode(&json!({
             "jsonrpc": "2.0",
@@ -3377,5 +3461,17 @@ mod tests {
         assert_eq!(live["pve"]["qemu_running"], 2);
         assert_eq!(live["zfs"][0]["name"], "tank");
         assert_eq!(live["ups"]["status"], "OL");
+
+        let ack = json!({"method": "node_config_ack", "params": {"revision": revision}});
+        send(&app, id, &mut session, 2, &ack.to_string()).unwrap();
+        assert_eq!(session.config_ack, revision);
+
+        let event = json!({"method": "ssh_event", "params": {"id": "aaaaaaaaaaaaaaaaaaaaaa", "ip": "198.51.100.200"}});
+        send(&app, id, &mut session, 2, &event.to_string()).unwrap();
+        assert_eq!(session.ssh_ack.take().as_deref(), Some("aaaaaaaaaaaaaaaaaaaaaa"));
+        let mut reconnected = Session::default();
+        send(&app, id, &mut reconnected, 3, &event.to_string()).unwrap();
+        assert_eq!(reconnected.ssh_ack.as_deref(), Some("aaaaaaaaaaaaaaaaaaaaaa"));
+        assert!(!app.db.record_ssh_event(id, "aaaaaaaaaaaaaaaaaaaaaa", "198.51.100.200", at(4).at.timestamp()).unwrap());
     }
 }

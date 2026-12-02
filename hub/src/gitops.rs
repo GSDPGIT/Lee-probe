@@ -16,9 +16,7 @@ use serde_json::{Map, Value};
 
 use crate::api::{answer, err, BodyResult, Shared};
 use crate::auth::Admin;
-use crate::db::{
-    DomainWatchInput, Node, NodePatch, PingTask, PushMonitorInput, StatusPageInput,
-};
+use crate::db::{Db, DomainWatchInput, Node, NodePatch, PingTask, PushMonitorInput, StatusPageInput};
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 pub struct GitOpsConfig {
@@ -84,8 +82,8 @@ pub struct GitOpsNode {
     pub name: String,
     #[serde(default)]
     pub group: String,
-    #[serde(default = "yes")]
-    pub public: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public: Option<bool>,
     #[serde(default)]
     pub price: f64,
     #[serde(default = "default_currency")]
@@ -199,8 +197,24 @@ fn needs_yaml_quotes(s: &str) -> bool {
         c.is_control()
             || matches!(
                 c,
-                ':' | '#' | '"' | '\'' | '[' | ']' | '{' | '}' | ',' | '&' | '*' | '!' | '|'
-                    | '>' | '%' | '@' | '`' | '-' | '?'
+                ':' | '#'
+                    | '"'
+                    | '\''
+                    | '['
+                    | ']'
+                    | '{'
+                    | '}'
+                    | ','
+                    | '&'
+                    | '*'
+                    | '!'
+                    | '|'
+                    | '>'
+                    | '%'
+                    | '@'
+                    | '`'
+                    | '-'
+                    | '?'
             )
     })
 }
@@ -364,9 +378,7 @@ fn strip_yaml_comment(raw: &str) -> String {
             out.push(ch);
             continue;
         }
-        if ch == '#' && !in_single && !in_double
-            && (idx == 0 || raw[..idx].ends_with(char::is_whitespace))
-        {
+        if ch == '#' && !in_single && !in_double && (idx == 0 || raw[..idx].ends_with(char::is_whitespace)) {
             break;
         }
         out.push(ch);
@@ -392,10 +404,7 @@ fn preprocess_yaml(input: &str) -> Result<Vec<YamlLine>> {
                 break;
             }
         }
-        lines.push(YamlLine {
-            indent,
-            text: cleaned[indent..].to_owned(),
-        });
+        lines.push(YamlLine { indent, text: cleaned[indent..].to_owned() });
     }
     Ok(lines)
 }
@@ -418,9 +427,7 @@ fn split_key_value(line: &str) -> Option<(&str, &str)> {
             in_single = !in_single;
         } else if ch == '"' && !in_single {
             in_double = !in_double;
-        } else if ch == ':' && !in_single && !in_double
-            && (i + 1 == bytes.len() || bytes[i + 1] == b' ')
-        {
+        } else if ch == ':' && !in_single && !in_double && (i + 1 == bytes.len() || bytes[i + 1] == b' ') {
             let key = line[..i].trim();
             let val = line[i + 1..].trim();
             if !key.is_empty() {
@@ -602,8 +609,7 @@ pub fn parse_yaml_or_json(format_hint: &str, content: &str) -> Result<GitOpsConf
         bail!("配置内容不能为空");
     }
     if format_hint.eq_ignore_ascii_case("json") || trimmed.starts_with('{') {
-        let cfg: GitOpsConfig =
-            serde_json::from_str(trimmed).map_err(|e| anyhow!("JSON 解析失败: {e}"))?;
+        let cfg: GitOpsConfig = serde_json::from_str(trimmed).map_err(|e| anyhow!("JSON 解析失败: {e}"))?;
         return Ok(cfg);
     }
     let lines = preprocess_yaml(trimmed)?;
@@ -626,7 +632,7 @@ pub fn build_export_config(app: &Shared) -> Result<GitOpsConfig> {
         .map(|n| GitOpsNode {
             name: n.name.clone(),
             group: n.group.clone(),
-            public: n.public,
+            public: Some(n.public),
             price: n.price,
             currency: n.currency.clone(),
             billing_cycle: n.billing_cycle.clone(),
@@ -654,11 +660,7 @@ pub fn build_export_config(app: &Shared) -> Result<GitOpsConfig> {
             auto_join: t.auto_join,
             expect_code: t.expect_code,
             expect_keyword: t.expect_keyword,
-            nodes: t
-                .nodes
-                .into_iter()
-                .filter_map(|nid| id_to_name.get(&nid).cloned())
-                .collect(),
+            nodes: t.nodes.into_iter().filter_map(|nid| id_to_name.get(&nid).cloned()).collect(),
         })
         .collect();
 
@@ -699,11 +701,7 @@ pub fn build_export_config(app: &Shared) -> Result<GitOpsConfig> {
             subtitle: sp.subtitle,
             logo_url: sp.logo_url,
             groups: sp.groups,
-            nodes: sp
-                .node_ids
-                .into_iter()
-                .filter_map(|nid| id_to_name.get(&nid).cloned())
-                .collect(),
+            nodes: sp.node_ids.into_iter().filter_map(|nid| id_to_name.get(&nid).cloned()).collect(),
             show_hardware: sp.show_hardware,
             show_matrix: sp.show_matrix,
             custom_domain: sp.custom_domain,
@@ -730,27 +728,40 @@ pub fn apply_gitops_config(app: &Shared, cfg: GitOpsConfig) -> Result<serde_json
         bail!("GitOps 配置条目数量超出安全上限");
     }
 
-    let existing_nodes = app.db.nodes()?;
-    let mut name_to_node_id: HashMap<String, i64> =
-        existing_nodes.into_iter().map(|n| (n.name, n.id)).collect();
+    let has_ping_tasks = !cfg.ping_tasks.is_empty();
+    let mut changed_nodes = Vec::new();
+    let result = app.db.apply_configuration(|tx| {
+        let mut name_to_node_id = config_ids(tx, "node", "name")?;
 
-    let mut applied_nodes = 0usize;
-    for gn in cfg.nodes {
-        let name = gn.name.trim().to_owned();
-        if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
-            bail!("节点名称不合法: {name}");
-        }
-        if !(0..=15).contains(&gn.probe_extra) {
-            bail!("节点 {name} 的 probe_extra 必须在 0-15 之间");
-        }
-        let base = if gn.traffic_base == 1000 { 1000 } else { 1024 };
-        let reset_day = gn.traffic_reset_day.clamp(1, 31);
-        if let Some(&id) = name_to_node_id.get(&name) {
-            app.db.update_node(
-                id,
+        let mut applied_nodes = 0usize;
+        for gn in cfg.nodes {
+            let name = gn.name.trim().to_owned();
+            if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
+                bail!("节点名称不合法: {name}");
+            }
+            if !(0..=15).contains(&gn.probe_extra) {
+                bail!("节点 {name} 的 probe_extra 必须在 0-15 之间");
+            }
+            let base = if gn.traffic_base == 1000 { 1000 } else { 1024 };
+            let reset_day = gn.traffic_reset_day.clamp(1, 31);
+            let id = if let Some(&id) = name_to_node_id.get(&name) {
+                id
+            } else {
+                let tok = crate::auth::random_token();
+                let id = app.db.insert_node(
+                    tx,
+                    &Node { name: name.clone(), public: false, ..Default::default() },
+                    &tok,
+                )?;
+                name_to_node_id.insert(name.clone(), id);
+                id
+            };
+            if !Db::update_nodes_in(
+                tx,
+                &[id],
                 &NodePatch {
-                    name: Some(name.clone()),
-                    public: Some(gn.public),
+                    name: Some(name),
+                    public: gn.public,
                     price: Some(gn.price.max(0.0)),
                     currency: Some(gn.currency),
                     billing_cycle: Some(gn.billing_cycle),
@@ -766,184 +777,167 @@ pub fn apply_gitops_config(app: &Shared, cfg: GitOpsConfig) -> Result<serde_json
                     probe_extra: Some(gn.probe_extra),
                     ..Default::default()
                 },
-            )?;
-            crate::agent_ws::push_node_config(app, &[id]);
-        } else {
-            let tok = crate::auth::random_token();
-            let id = app.db.create_node(
-                &Node {
+            )? {
+                bail!("GitOps 节点更新失败");
+            }
+            changed_nodes.push(id);
+            applied_nodes += 1;
+        }
+
+        let mut existing_tasks = config_ids(tx, "ping_task", "name")?;
+        let mut applied_pings = 0usize;
+        for pt in cfg.ping_tasks {
+            let name = pt.name.trim().to_owned();
+            if name.is_empty() || name.chars().count() > 64 {
+                bail!("探测任务名称不合法");
+            }
+            let kind = pt.kind.trim().to_ascii_lowercase();
+            if !matches!(kind.as_str(), "tcp" | "icmp" | "http") {
+                bail!("探测任务 {name} 类型不合法: {kind}");
+            }
+            if !crate::api::valid_probe_target(&kind, pt.target.trim()) {
+                bail!("探测任务 {name} 目标地址不合法或指向非公网地址: {}", pt.target);
+            }
+            let interval = pt.interval.clamp(5, 3600);
+            let node_ids: Vec<i64> = pt
+                .nodes
+                .iter()
+                .map(|n| name_to_node_id.get(n.trim()).copied().ok_or_else(|| anyhow!("未知节点：{n}")))
+                .collect::<Result<_>>()?;
+            let existing_id = existing_tasks.get(&name).copied().unwrap_or(0);
+            let assigned = Db::save_ping_task_in(
+                tx,
+                &PingTask {
+                    id: existing_id,
                     name: name.clone(),
-                    group: gn.group,
-                    public: gn.public,
-                    price: gn.price.max(0.0),
-                    currency: gn.currency,
-                    billing_cycle: gn.billing_cycle,
-                    expires_at: gn.expires_at,
-                    public_remark: gn.public_remark,
-                    traffic_limit: gn.traffic_limit.max(0),
-                    traffic_base: base,
-                    traffic_mode: gn.traffic_mode,
-                    traffic_reset_day: reset_day,
-                    notify: gn.notify,
-                    watch_targets: gn.watch_targets,
-                    probe_extra: gn.probe_extra,
+                    target: pt.target.trim().to_owned(),
+                    interval,
+                    nodes: node_ids,
+                    auto_join: pt.auto_join,
+                    kind,
+                    expect_code: pt.expect_code.clamp(0, 599),
+                    expect_keyword: pt.expect_keyword,
                     ..Default::default()
                 },
-                &tok,
             )?;
-            name_to_node_id.insert(name, id);
+            existing_tasks.insert(name, assigned);
+            applied_pings += 1;
         }
-        applied_nodes += 1;
-    }
 
-    let existing_tasks: HashMap<String, i64> = app
-        .db
-        .ping_tasks()?
-        .into_iter()
-        .map(|t| (t.name, t.id))
-        .collect();
-    let mut applied_pings = 0usize;
-    for pt in cfg.ping_tasks {
-        let name = pt.name.trim().to_owned();
-        if name.is_empty() || name.chars().count() > 64 {
-            bail!("探测任务名称不合法");
+        let mut existing_watches = config_ids(tx, "domain_watch", "name")?;
+        let mut applied_watches = 0usize;
+        for dw in cfg.domain_watches {
+            let name = dw.name.trim().to_owned();
+            let domain = crate::netdiag::validate_watch_domain(&dw.domain)?;
+            let input = DomainWatchInput {
+                name: name.clone(),
+                domain,
+                port: if dw.port == 0 { 443 } else { dw.port },
+                expect_dns: dw.expect_dns.trim().to_owned(),
+                interval_secs: dw.interval_secs.clamp(60, 86_400),
+                alert_days: dw.alert_days.clamp(0, 365),
+            };
+            if let Some(&id) = existing_watches.get(&name) {
+                Db::update_domain_watch_in(tx, id, &input)?;
+            } else {
+                let id = Db::create_domain_watch_in(tx, &input)?;
+                existing_watches.insert(name, id);
+            }
+            applied_watches += 1;
         }
-        let kind = pt.kind.trim().to_ascii_lowercase();
-        if !matches!(kind.as_str(), "tcp" | "icmp" | "http") {
-            bail!("探测任务 {name} 类型不合法: {kind}");
+
+        let mut existing_pms = config_ids(tx, "push_monitor", "name")?;
+        let mut applied_pms = 0usize;
+        for pm in cfg.push_monitors {
+            let name = pm.name.trim().to_owned();
+            if name.is_empty() || name.chars().count() > 64 {
+                bail!("被动心跳监控名称不合法");
+            }
+            let input = PushMonitorInput {
+                name: name.clone(),
+                group_name: pm.group_name.trim().to_owned(),
+                interval_secs: pm.interval_secs.clamp(15, 86_400),
+                grace_secs: pm.grace_secs.clamp(5, 86_400),
+                notify: pm.notify,
+            };
+            if let Some(&id) = existing_pms.get(&name) {
+                Db::update_push_monitor_in(tx, id, &input)?;
+            } else {
+                let id = app.db.create_push_monitor_in(tx, &input)?.0;
+                existing_pms.insert(name, id);
+            }
+            applied_pms += 1;
         }
-        if !crate::api::valid_probe_target(&kind, pt.target.trim()) {
-            bail!("探测任务 {name} 目标地址不合法或指向非公网地址: {}", pt.target);
+
+        let mut existing_sps = config_ids(tx, "status_page", "slug")?;
+        let mut applied_sps = 0usize;
+        for sp in cfg.status_pages {
+            let slug = sp.slug.trim().to_ascii_lowercase();
+            if slug.is_empty()
+                || slug.len() > 48
+                || !slug.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            {
+                bail!("状态页 slug 不合法: {slug}");
+            }
+            let custom_domain = sp.custom_domain.trim().to_ascii_lowercase();
+            if !custom_domain.is_empty() {
+                crate::netdiag::validate_watch_domain(&custom_domain)?;
+            }
+            let node_ids: Vec<i64> = sp
+                .nodes
+                .iter()
+                .map(|n| name_to_node_id.get(n.trim()).copied().ok_or_else(|| anyhow!("未知节点：{n}")))
+                .collect::<Result<_>>()?;
+            let input = StatusPageInput {
+                slug: slug.clone(),
+                title: sp.title.trim().to_owned(),
+                subtitle: sp.subtitle.trim().to_owned(),
+                logo_url: sp.logo_url.trim().to_owned(),
+                groups: sp.groups.trim().to_owned(),
+                node_ids,
+                show_hardware: sp.show_hardware,
+                show_matrix: sp.show_matrix,
+                custom_domain,
+            };
+            if let Some(&id) = existing_sps.get(&slug) {
+                Db::update_status_page_in(tx, id, &input)?;
+            } else {
+                let id = Db::create_status_page_in(tx, &input)?;
+                existing_sps.insert(slug, id);
+            }
+            applied_sps += 1;
         }
-        let interval = pt.interval.clamp(5, 3600);
-        let node_ids: Vec<i64> = pt
-            .nodes
-            .iter()
-            .filter_map(|n| name_to_node_id.get(n.trim()).copied())
-            .collect();
-        let existing_id = existing_tasks.get(&name).copied().unwrap_or(0);
-        app.db.save_ping_task(&PingTask {
-            id: existing_id,
-            name,
-            target: pt.target.trim().to_owned(),
-            interval,
-            nodes: node_ids,
-            auto_join: pt.auto_join,
-            kind,
-            expect_code: pt.expect_code.clamp(0, 599),
-            expect_keyword: pt.expect_keyword,
-            ..Default::default()
-        })?;
-        applied_pings += 1;
+
+        Ok(serde_json::json!({
+            "nodes": applied_nodes,
+            "ping_tasks": applied_pings,
+            "domain_watches": applied_watches,
+            "push_monitors": applied_pms,
+            "status_pages": applied_sps,
+        }))
+    })?;
+    if !changed_nodes.is_empty() {
+        crate::agent_ws::push_node_config(app, &changed_nodes);
     }
-    if applied_pings > 0 {
+    if has_ping_tasks {
         crate::agent_ws::push_ping_tasks(app, None);
     }
-
-    let existing_watches: HashMap<String, i64> = app
-        .db
-        .domain_watches()?
-        .into_iter()
-        .map(|w| (w.name, w.id))
-        .collect();
-    let mut applied_watches = 0usize;
-    for dw in cfg.domain_watches {
-        let name = dw.name.trim().to_owned();
-        let domain = crate::netdiag::validate_watch_domain(&dw.domain)?;
-        let input = DomainWatchInput {
-            name: name.clone(),
-            domain,
-            port: if dw.port == 0 { 443 } else { dw.port },
-            expect_dns: dw.expect_dns.trim().to_owned(),
-            interval_secs: dw.interval_secs.clamp(60, 86_400),
-            alert_days: dw.alert_days.clamp(0, 365),
-        };
-        if let Some(&id) = existing_watches.get(&name) {
-            app.db.update_domain_watch(id, &input)?;
-        } else {
-            app.db.create_domain_watch(&input)?;
-        }
-        applied_watches += 1;
-    }
-
-    let existing_pms: HashMap<String, i64> = app
-        .db
-        .push_monitors(false)?
-        .into_iter()
-        .map(|p| (p.name, p.id))
-        .collect();
-    let mut applied_pms = 0usize;
-    for pm in cfg.push_monitors {
-        let name = pm.name.trim().to_owned();
-        if name.is_empty() || name.chars().count() > 64 {
-            bail!("被动心跳监控名称不合法");
-        }
-        let input = PushMonitorInput {
-            name: name.clone(),
-            group_name: pm.group_name.trim().to_owned(),
-            interval_secs: pm.interval_secs.clamp(15, 86_400),
-            grace_secs: pm.grace_secs.clamp(5, 86_400),
-            notify: pm.notify,
-        };
-        if let Some(&id) = existing_pms.get(&name) {
-            app.db.update_push_monitor(id, &input)?;
-        } else {
-            app.db.create_push_monitor(&input)?;
-        }
-        applied_pms += 1;
-    }
-
-    let existing_sps: HashMap<String, i64> = app
-        .db
-        .status_pages()?
-        .into_iter()
-        .map(|s| (s.slug, s.id))
-        .collect();
-    let mut applied_sps = 0usize;
-    for sp in cfg.status_pages {
-        let slug = sp.slug.trim().to_ascii_lowercase();
-        if slug.is_empty()
-            || slug.len() > 48
-            || !slug.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        {
-            bail!("状态页 slug 不合法: {slug}");
-        }
-        let custom_domain = sp.custom_domain.trim().to_ascii_lowercase();
-        if !custom_domain.is_empty() {
-            crate::netdiag::validate_watch_domain(&custom_domain)?;
-        }
-        let node_ids: Vec<i64> = sp
-            .nodes
-            .iter()
-            .filter_map(|n| name_to_node_id.get(n.trim()).copied())
-            .collect();
-        let input = StatusPageInput {
-            slug: slug.clone(),
-            title: sp.title.trim().to_owned(),
-            subtitle: sp.subtitle.trim().to_owned(),
-            logo_url: sp.logo_url.trim().to_owned(),
-            groups: sp.groups.trim().to_owned(),
-            node_ids,
-            show_hardware: sp.show_hardware,
-            show_matrix: sp.show_matrix,
-            custom_domain,
-        };
-        if let Some(&id) = existing_sps.get(&slug) {
-            app.db.update_status_page(id, &input)?;
-        } else {
-            app.db.create_status_page(&input)?;
-        }
-        applied_sps += 1;
-    }
-
     app.bust_snapshot();
-    Ok(serde_json::json!({
-        "nodes": applied_nodes,
-        "ping_tasks": applied_pings,
-        "domain_watches": applied_watches,
-        "push_monitors": applied_pms,
-        "status_pages": applied_sps,
-    }))
+    Ok(result)
+}
+
+fn config_ids(tx: &rusqlite::Transaction<'_>, table: &str, key: &str) -> Result<HashMap<String, i64>> {
+    // Table and key are constants chosen by the importer.
+    let mut query = tx.prepare(&format!("SELECT {key}, id FROM {table} ORDER BY id"))?;
+    let rows = query.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))?;
+    let mut ids = HashMap::new();
+    for row in rows {
+        let (name, id) = row?;
+        if ids.insert(name.clone(), id).is_some() {
+            bail!("现有配置名称不唯一，无法安全匹配 {table}：{name}");
+        }
+    }
+    Ok(ids)
 }
 
 // ---- HTTP Handlers ----
@@ -954,11 +948,7 @@ pub struct ExportQuery {
     pub format: String,
 }
 
-pub async fn export_gitops(
-    _: Admin,
-    State(app): State<Shared>,
-    Query(q): Query<ExportQuery>,
-) -> Response {
+pub async fn export_gitops(_: Admin, State(app): State<Shared>, Query(q): Query<ExportQuery>) -> Response {
     let cfg = match build_export_config(&app) {
         Ok(c) => c,
         Err(e) => return err(e),
@@ -968,10 +958,7 @@ pub async fn export_gitops(
         (
             [
                 (header::CONTENT_TYPE, "application/json; charset=utf-8"),
-                (
-                    header::CONTENT_DISPOSITION,
-                    "attachment; filename=\"leeprobe-gitops.json\"",
-                ),
+                (header::CONTENT_DISPOSITION, "attachment; filename=\"leeprobe-gitops.json\""),
             ],
             body,
         )
@@ -981,10 +968,7 @@ pub async fn export_gitops(
             Ok(yaml) => (
                 [
                     (header::CONTENT_TYPE, "text/yaml; charset=utf-8"),
-                    (
-                        header::CONTENT_DISPOSITION,
-                        "attachment; filename=\"leeprobe-gitops.yaml\"",
-                    ),
+                    (header::CONTENT_DISPOSITION, "attachment; filename=\"leeprobe-gitops.yaml\""),
                 ],
                 yaml,
             )
@@ -1028,13 +1012,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn failed_import_leaves_existing_privacy_and_nodes_intact() {
+        let db = Db::open(":memory:").unwrap();
+        let app = std::sync::Arc::new(crate::App::for_test(db));
+        let existing = app
+            .db
+            .create_node(&Node { name: "private".into(), public: false, ..Default::default() }, "token")
+            .unwrap();
+        let cfg: GitOpsConfig = serde_json::from_value(serde_json::json!({
+            "nodes": [{"name":"private"}, {"name":"second"}],
+            "domain_watches": [{"name":"invalid", "domain":"localhost"}]
+        }))
+        .unwrap();
+        assert!(apply_gitops_config(&app, cfg).is_err());
+        assert_eq!(app.db.nodes().unwrap().len(), 1);
+        assert!(!app.db.node(existing).unwrap().unwrap().public);
+        let cfg: GitOpsConfig =
+            serde_json::from_value(serde_json::json!({ "nodes": [{"name":"private"}, {"name":"second"}] }))
+                .unwrap();
+        apply_gitops_config(&app, cfg).unwrap();
+        assert!(app.db.nodes().unwrap().iter().all(|node| !node.public));
+    }
+
+    #[test]
     fn pure_rust_yaml_round_trips_declarative_gitops_config() {
         let sample = GitOpsConfig {
             version: "5.0".into(),
             nodes: vec![GitOpsNode {
                 name: "HK-Edge-01".into(),
                 group: "APAC: Prime".into(),
-                public: true,
+                public: Some(true),
                 price: 9.9,
                 currency: "USD".into(),
                 billing_cycle: "monthly".into(),

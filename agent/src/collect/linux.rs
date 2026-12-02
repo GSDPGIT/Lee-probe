@@ -121,7 +121,7 @@ impl Collector {
         let mounts = if read_into("/proc/self/mounts", &mut buf) { buf.as_str() } else { "" };
         let cont = container(Path::new("/"), mounts);
         let in_container = cont.is_some();
-        let virt = cont.or_else(|| hypervisor().map(Into::into)).unwrap_or_else(|| "none".into());
+        let virt = describe_virtualization(cont, &kernel);
         let (cpu_name, host_cores) = cpuinfo(&mut buf);
         let mut cpu_cores = host_cores;
         if let Some(cg_dir) = in_container.then(container_cgroup_dir).flatten() {
@@ -260,7 +260,7 @@ impl Collector {
             (bid, 0, 0, 0, 0)
         };
 
-        let (tcp, udp) = self.conn_counts_buffered();
+        let (tcp, udp) = read_sockstat_counts().unwrap_or_else(fallback_proc_net_counts);
         let uptime_secs = uptime();
         let load = loadavg();
         let (cpu, cpu_iowait, cpu_steal) = self.cpu_metrics();
@@ -309,7 +309,7 @@ impl Collector {
             unlocks: Vec::new(),
             pve: None,
             ssh_failed: None,
-            ssh_alert_ip: None,
+            ssh_status: None,
             ups: None,
             zfs: Vec::new(),
         }
@@ -385,13 +385,6 @@ impl Collector {
         };
         self.prev_disk_at = Some(now);
         out
-    }
-
-    fn conn_counts_buffered(&mut self) -> (u32, u32) {
-        if let Some(counts) = read_sockstat_counts() {
-            return counts;
-        }
-        fallback_proc_net_counts(&mut self.buf)
     }
 }
 
@@ -1242,37 +1235,61 @@ pub(super) fn read_sockstat_counts() -> Option<(u32, u32)> {
     parse_sockstat(v4, v6)
 }
 
-fn count_proc_net_table_lines(text: &str, exclude_time_wait: bool) -> u32 {
+// Only the slot and TCP state determine the count. Keep a short prefix of
+// each row and never grow the collector buffer to the size of a socket table.
+fn count_proc_net_table(mut reader: impl Read, exclude_time_wait: bool) -> std::io::Result<u32> {
+    let mut chunk = [0u8; READ_BUF_CAP];
+    let mut prefix = [0u8; 128];
+    let mut prefix_len = 0;
+    let mut header = true;
     let mut count = 0u32;
-    for line in text.lines().skip(1) {
-        let mut cols = line.split_ascii_whitespace();
-        let Some(_slot) = cols.next() else { continue };
-        if exclude_time_wait {
-            let _local = cols.next();
-            let _rem = cols.next();
-            if cols.next() == Some("06") {
-                continue;
+    let count_row = |count: &mut u32, bytes: &[u8]| {
+        let mut fields = bytes.split(u8::is_ascii_whitespace).filter(|field| !field.is_empty());
+        if fields.next().is_some() && (!exclude_time_wait || fields.nth(2) != Some(b"06")) {
+            *count = count.saturating_add(1);
+        }
+    };
+    loop {
+        let size = match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(size) => size,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        for part in chunk[..size].split_inclusive(|byte| *byte == b'\n') {
+            if !header {
+                let copy = part.len().min(prefix.len() - prefix_len);
+                prefix[prefix_len..prefix_len + copy].copy_from_slice(&part[..copy]);
+                prefix_len += copy;
+            }
+            if part.ends_with(b"\n") {
+                if !header {
+                    count_row(&mut count, &prefix[..prefix_len]);
+                }
+                prefix_len = 0;
+                header = false;
             }
         }
-        count = count.saturating_add(1);
     }
-    count
+    if !header && prefix_len != 0 {
+        count_row(&mut count, &prefix[..prefix_len]);
+    }
+    Ok(count)
 }
 
-fn fallback_proc_net_counts(buf: &mut String) -> (u32, u32) {
-    let mut tcp = 0u32;
-    for path in ["/proc/net/tcp", "/proc/net/tcp6"] {
-        if read_into(path, buf) {
-            tcp = tcp.saturating_add(count_proc_net_table_lines(buf, true));
-        }
-    }
-    let mut udp = 0u32;
-    for path in ["/proc/net/udp", "/proc/net/udp6", "/proc/net/udplite", "/proc/net/udplite6"] {
-        if read_into(path, buf) {
-            udp = udp.saturating_add(count_proc_net_table_lines(buf, false));
-        }
-    }
-    (tcp, udp)
+fn fallback_proc_net_counts() -> (u32, u32) {
+    let count = |paths: &[&str], exclude_time_wait| {
+        paths.iter().fold(0u32, |sum, path| {
+            let sockets = fs::File::open(path)
+                .and_then(|file| count_proc_net_table(file, exclude_time_wait))
+                .unwrap_or(0);
+            sum.saturating_add(sockets)
+        })
+    };
+    (
+        count(&["/proc/net/tcp", "/proc/net/tcp6"], true),
+        count(&["/proc/net/udp", "/proc/net/udp6", "/proc/net/udplite", "/proc/net/udplite6"], false),
+    )
 }
 
 fn proc_count() -> u32 {
@@ -1492,9 +1509,19 @@ fn os_pretty_name() -> String {
 #[cfg(test)]
 fn virtualization() -> String {
     let mounts = fs::read_to_string("/proc/self/mounts").unwrap_or_default();
-    container(Path::new("/"), &mounts)
-        .or_else(|| hypervisor().map(Into::into))
-        .unwrap_or_else(|| "none".into())
+    let kernel = read_trim("/proc/sys/kernel/osrelease").unwrap_or_default();
+    describe_virtualization(container(Path::new("/"), &mounts), &kernel)
+}
+
+fn describe_virtualization(container: Option<String>, kernel: &str) -> String {
+    container.or_else(|| {
+        let kernel = kernel.to_ascii_lowercase();
+        if kernel.ends_with("-microsoft") || kernel.contains("microsoft-standard") || kernel.contains("wsl") {
+            Some("wsl".into())
+        } else {
+            hypervisor().map(Into::into)
+        }
+    }).unwrap_or_else(|| "none".into())
 }
 
 fn container(root: &Path, mounts: &str) -> Option<String> {
@@ -1847,8 +1874,20 @@ tank@snap /tank/.zfs/snapshot/snap zfs ro 0 0\n";
                            0: 0100007F:1F90 00000000:0000 0A 00000000:00000000\n\
                            1: 0100007F:1F90 0100007F:C350 01 00000000:00000000\n\
                            2: 0100007F:1F90 0100007F:C351 06 00000000:00000000\n";
-        assert_eq!(count_proc_net_table_lines(tcp_table, true), 2);
-        assert_eq!(count_proc_net_table_lines(tcp_table, false), 3);
+        assert_eq!(count_proc_net_table(tcp_table.as_bytes(), true).unwrap(), 2);
+        assert_eq!(count_proc_net_table(tcp_table.as_bytes(), false).unwrap(), 3);
+    }
+
+    #[test]
+    fn the_socket_table_fallback_reads_rows_across_chunks_without_retaining_the_table() {
+        let header = b" sl local_address rem_address st\n";
+        let waiting = b" 00: 00000000:0000 00000000:0000 06 ";
+        let long_tail = vec![b'x'; READ_BUF_CAP * 3];
+        let active = b"\n 01: 00000000:0000 00000000:0000 01";
+        let table = std::io::Cursor::new(header).chain(waiting.as_slice()).chain(long_tail.as_slice());
+        assert_eq!(count_proc_net_table(table.chain(active.as_slice()), true).unwrap(), 1);
+        let table = std::io::Cursor::new(header).chain(waiting.as_slice()).chain(long_tail.as_slice());
+        assert_eq!(count_proc_net_table(table.chain(active.as_slice()), false).unwrap(), 2);
     }
 
     #[test]
@@ -1989,6 +2028,16 @@ tank@snap /tank/.zfs/snapshot/snap zfs ro 0 0\n";
             }
             assert_eq!(container(&root, mounts).as_deref(), expected, "{files:?} {mounts:?}");
         }
+    }
+
+    #[test]
+    fn wsl_is_distinguished_from_the_hypervisor_beneath_it() {
+        assert_eq!(describe_virtualization(None, "6.6.87.2-microsoft-standard-WSL2"), "wsl");
+        assert_eq!(describe_virtualization(None, "4.4.0-19041-Microsoft"), "wsl");
+        assert_eq!(
+            describe_virtualization(Some("docker".into()), "6.6.87.2-microsoft-standard-WSL2"),
+            "docker"
+        );
     }
 
     #[test]

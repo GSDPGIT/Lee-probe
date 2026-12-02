@@ -15,6 +15,8 @@ use std::path::Path;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use std::path::PathBuf;
+use serde::{Deserialize, Serialize};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -34,7 +36,7 @@ const ZPOOL_CMD_TIMEOUT: Duration = Duration::from_secs(2);
 #[cfg(unix)]
 const SSH_TAIL_BYTES: u64 = 64 * 1024;
 #[cfg(unix)]
-const MAX_SSH_ALERT_QUEUE: usize = 8;
+const MAX_SSH_ALERT_QUEUE: usize = 128;
 
 #[cfg(any(unix, test))]
 const BTMP_RECORD_SIZE_64: u64 = 384;
@@ -50,9 +52,11 @@ const APCUPSD_PATHS: &[&str] = &[r"C:\apcupsd\etc\apcupsd\apcupsd.status"];
 
 #[derive(Default)]
 pub struct HomelabState {
+    ssh_queue_path: Option<PathBuf>,
+    pub ssh_status: Option<&'static str>,
     pub pve: Option<PveInfo>,
     pub ssh_failed: Option<u64>,
-    pub ssh_alert_queue: VecDeque<String>,
+    ssh_alert_queue: VecDeque<SshEvent>,
     pub ups: Option<UpsInfo>,
     pub zfs: Vec<ZfsPool>,
 }
@@ -61,27 +65,63 @@ pub struct HomelabState {
 pub struct HomelabReport {
     pub pve: Option<PveInfo>,
     pub ssh_failed: Option<u64>,
-    pub ssh_alert_ip: Option<String>,
+    pub ssh_status: Option<&'static str>,
     pub ups: Option<UpsInfo>,
     pub zfs: Vec<ZfsPool>,
 }
 
 pub type SharedHomelab = Arc<Mutex<HomelabState>>;
 
-pub fn new_shared_homelab() -> SharedHomelab {
-    Arc::new(Mutex::new(HomelabState::default()))
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct SshEvent {
+    pub id: String,
+    pub ip: String,
 }
 
-/// Reads the latest cached Homelab & SSH audit telemetry and pops at most one
-/// pending `ssh_alert_ip` so each newly observed root SSH login emits once.
+pub fn new_shared_homelab(state_dir: Option<&std::path::Path>) -> SharedHomelab {
+    let ssh_queue_path = state_dir.filter(|p| p.is_absolute() && p.is_dir()).map(|p| p.join("ssh-events.json"));
+    let ssh_alert_queue = ssh_queue_path.as_ref()
+        .and_then(|p| fs::File::open(p).ok())
+        .and_then(|file| serde_json::from_reader(file).ok())
+        .unwrap_or_default();
+    Arc::new(Mutex::new(HomelabState { ssh_queue_path, ssh_alert_queue, ..Default::default() }))
+}
+
+pub fn pending_ssh_event(shared: &SharedHomelab) -> Option<SshEvent> {
+    shared.lock().ok()?.ssh_alert_queue.front().cloned()
+}
+
+pub fn acknowledge_ssh_event(shared: &SharedHomelab, id: &str) {
+    if let Ok(mut state) = shared.lock() {
+        if state.ssh_alert_queue.front().is_some_and(|event| event.id == id) {
+            let mut queue = state.ssh_alert_queue.clone();
+            queue.pop_front();
+            if persist_ssh_queue(&state, &queue) {
+                state.ssh_alert_queue = queue;
+            }
+        }
+    }
+}
+
+fn persist_ssh_queue(state: &HomelabState, queue: &VecDeque<SshEvent>) -> bool {
+    if let Some(path) = &state.ssh_queue_path {
+        if let Err(err) = crate::ops::write_state(path, queue) {
+            eprintln!("cannot persist SSH events: {err}");
+            return false;
+        }
+    }
+    true
+}
+
+/// Reads the cached Homelab and SSH audit telemetry.
 pub fn take_snapshot(shared: &SharedHomelab) -> HomelabReport {
-    let Ok(mut g) = shared.lock() else {
+    let Ok(g) = shared.lock() else {
         return HomelabReport::default();
     };
     HomelabReport {
         pve: g.pve.clone(),
         ssh_failed: g.ssh_failed,
-        ssh_alert_ip: g.ssh_alert_queue.pop_front(),
+        ssh_status: g.ssh_status,
         ups: g.ups.clone(),
         zfs: g.zfs.clone(),
     }
@@ -101,7 +141,7 @@ pub fn respawn_homelab(
     if !enable_ssh_audit {
         if let Ok(mut g) = shared.lock() {
             g.ssh_failed = None;
-            g.ssh_alert_queue.clear();
+            g.ssh_status = None;
         }
     }
     if !enable_homelab {
@@ -121,15 +161,30 @@ pub fn respawn_homelab(
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 ticker.tick().await;
-                let (failed, alerts) = tracker.sample_host();
+                let (failed, alerts, status) = tracker.sample_host().await;
                 if let Ok(mut g) = state.lock() {
                     g.ssh_failed = failed;
+                    g.ssh_status = Some(status);
+                    let mut queue = g.ssh_alert_queue.clone();
+                    let before = queue.len();
                     for ip in alerts {
-                        if !g.ssh_alert_queue.contains(&ip)
-                            && g.ssh_alert_queue.len() < MAX_SSH_ALERT_QUEUE
-                        {
-                            g.ssh_alert_queue.push_back(ip);
+                        if queue.len() >= MAX_SSH_ALERT_QUEUE {
+                            eprintln!("SSH audit event queue is full");
+                            break;
                         }
+                        use ring::rand::{SecureRandom, SystemRandom};
+                        use base64::Engine as _;
+                        let mut id = [0u8; 16];
+                        if SystemRandom::new().fill(&mut id).is_ok() {
+                            queue.push_back(SshEvent {
+                                id: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(id),
+                                ip,
+                            });
+                        }
+                    }
+                    if queue.len() != before {
+                        let _ = persist_ssh_queue(&g, &queue);
+                        g.ssh_alert_queue = queue;
                     }
                 }
             }
@@ -137,7 +192,11 @@ pub fn respawn_homelab(
     }
 
     #[cfg(not(unix))]
-    let _ = enable_ssh_audit;
+    if enable_ssh_audit {
+        if let Ok(mut state) = shared.lock() {
+            state.ssh_status = Some("unavailable");
+        }
+    }
 
     if enable_homelab {
         let state = Arc::clone(shared);
@@ -290,6 +349,10 @@ pub struct SshLogTracker {
     last_path: String,
     last_id: u64,
     last_len: u64,
+    #[cfg(target_os = "linux")]
+    journal_since: Option<u64>,
+    #[cfg(target_os = "linux")]
+    journal_cursor: Option<String>,
 }
 
 #[cfg(any(unix, test))]
@@ -336,7 +399,7 @@ impl SshLogTracker {
     }
 
     #[cfg(unix)]
-    fn sample_host(&mut self) -> (Option<u64>, Vec<String>) {
+    async fn sample_host(&mut self) -> (Option<u64>, Vec<String>, &'static str) {
         let btmp_bytes = fs::metadata("/var/log/btmp").ok().map(|m| m.len());
 
         for candidate in ["/var/log/auth.log", "/var/log/secure"] {
@@ -365,7 +428,7 @@ impl SshLogTracker {
                 read_file_range(candidate, 0, len.min(SSH_TAIL_BYTES), false)
             };
 
-            return self.process_log_state(
+            let (failed, alerts) = self.process_log_state(
                 candidate,
                 ino,
                 len,
@@ -373,9 +436,42 @@ impl SshLogTracker {
                 delta_text.as_deref(),
                 btmp_bytes,
             );
+            return (failed, alerts, "file");
         }
 
-        self.process_log_state("", 0, 0, "", None, btmp_bytes)
+        #[cfg(target_os = "linux")]
+        if let Some((failed, alerts)) = self.sample_journal().await {
+            return (Some(failed), alerts, "journal");
+        }
+        let (failed, _) = self.process_log_state("", 0, 0, "", None, btmp_bytes);
+        (failed, Vec::new(), "unavailable")
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn sample_journal(&mut self) -> Option<(u64, Vec<String>)> {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+        let previous = self.journal_since.unwrap_or(now).min(now);
+        let mut cmd = Command::new("journalctl");
+        cmd.args(["--no-pager", "--show-cursor", "-o", "cat", "-n", "2000", "-t", "sshd", "-t", "sshd-session"]);
+        if let Some(cursor) = &self.journal_cursor {
+            cmd.arg(format!("--after-cursor={cursor}"));
+        } else {
+            cmd.arg(format!("--since=@{previous}"));
+        }
+        cmd.stdin(Stdio::null()).kill_on_drop(true);
+        let out = tokio::time::timeout(Duration::from_secs(3), cmd.output()).await.ok()?.ok()?;
+        if !out.status.success() || String::from_utf8_lossy(&out.stderr).contains("not seeing messages") {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        if let Some(cursor) = text.lines().last().and_then(|line| line.strip_prefix("-- cursor: ")) {
+            self.journal_cursor = Some(cursor.to_owned());
+        }
+        let alerts = self.journal_since.map(|_| {
+            text.lines().filter_map(extract_accepted_root_ssh_ip).collect()
+        }).unwrap_or_default();
+        self.journal_since.get_or_insert(now);
+        Some((count_ssh_failed_lines(&text), alerts))
     }
 }
 
@@ -1119,19 +1215,21 @@ backup\t2199023255552\t549755813888\tDEGRADED\n";
     }
 
     #[test]
-    fn shared_snapshot_emits_each_ssh_alert_ip_exactly_once() {
-        let shared = new_shared_homelab();
+    fn ssh_event_remains_durable_until_matching_acknowledgment() {
+        let dir = TempDir::new("ssh-events");
+        let shared = new_shared_homelab(Some(&dir.0));
         {
             let mut g = shared.lock().unwrap();
             g.ssh_failed = Some(14);
-            g.ssh_alert_queue.push_back("203.0.113.44".into());
+            g.ssh_alert_queue.push_back(SshEvent { id: "fixture".into(), ip: "203.0.113.44".into() });
+            assert!(persist_ssh_queue(&g, &g.ssh_alert_queue));
         }
-        let first = take_snapshot(&shared);
-        assert_eq!(first.ssh_failed, Some(14));
-        assert_eq!(first.ssh_alert_ip.as_deref(), Some("203.0.113.44"));
-
-        let second = take_snapshot(&shared);
-        assert_eq!(second.ssh_failed, Some(14));
-        assert_eq!(second.ssh_alert_ip, None, "ssh_alert_ip must fire once and clear");
+        assert_eq!(take_snapshot(&shared).ssh_failed, Some(14));
+        assert_eq!(pending_ssh_event(&shared).unwrap().ip, "203.0.113.44");
+        acknowledge_ssh_event(&shared, "wrong-id");
+        let restarted = new_shared_homelab(Some(&dir.0));
+        assert_eq!(pending_ssh_event(&restarted).unwrap().id, "fixture");
+        acknowledge_ssh_event(&restarted, "fixture");
+        assert!(pending_ssh_event(&new_shared_homelab(Some(&dir.0))).is_none());
     }
 }

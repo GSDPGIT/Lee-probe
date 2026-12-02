@@ -1301,7 +1301,7 @@ export function Ping({
         </Card>
       )}
 
-      <DomainWatchesFold isAdmin={isAdmin} />
+      {isAdmin && <DomainWatchesFold isAdmin />}
       <PushMonitorsFold site={site} isAdmin={isAdmin} />
 
       {isAdmin && editing && <PingForm task={editing} nodes={nodes} onClose={() => setEditing(null)} onSaved={load} />}

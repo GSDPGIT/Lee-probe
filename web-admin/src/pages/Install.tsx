@@ -19,8 +19,8 @@ const PLATFORM_TABS: { key: CommandPlatform; label: string }[] = [
 ]
 
 const PLATFORM_HINT: Record<CommandPlatform, string> = {
-  unix: "自动适配 Linux (systemd / Alpine OpenRC / OpenWrt procd)、macOS (launchd) 与 FreeBSD (rc.d)，以 root 执行",
-  windows: "在管理员权限的 PowerShell 中执行，自动下载安装并注册 Windows 系统服务",
+  unix: "以 root 执行，需 OpenSSL 3。FreeBSD 需手动提供自建 Agent。",
+  windows: "在管理员 PowerShell 中执行，需 OpenSSL 3。",
 }
 
 // The window lives on the hub; this reads it back and counts down, which is also
@@ -304,7 +304,7 @@ function usePubkeyOption() {
     setValue: setCustom,
     configured,
     valid,
-    flag: on && valid && value ? value : undefined,
+    flag: override === false ? "" : on && valid && value ? value : undefined,
   }
 }
 
@@ -317,8 +317,8 @@ function PubkeyOption({ option }: { option: ReturnType<typeof usePubkeyOption> }
         on
           ? configured
             ? "已自动带入「设置」页配置的 Ed25519 公钥，装好即可使用进程巡检与服务重启"
-            : "填入 64 位 Hex 或 Base64URL 公钥（也可先去「设置」页一键生成密钥对）"
-          : "关闭时不启用远程轻运维；Agent 默认拒绝任何未签名的运维指令"
+            : "填入 64 位十六进制或 Base64URL 公钥"
+          : "手动关闭会清除 Agent 上的运维公钥；未设置时沿用原有公钥"
       }
       toggle
       below={

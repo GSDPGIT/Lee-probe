@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Result};
-use axum::extract::{Query, State};
+use axum::extract::{ConnectInfo, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -19,7 +19,7 @@ use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
 use serde::Deserialize;
 
 use crate::api::{answer, err, BodyResult, Shared};
-use crate::auth::{Admin, ViewerUser};
+use crate::auth::{self, Admin};
 use crate::db::{Db, WebPushSubRow};
 
 const WEBPUSH_TIMEOUT: Duration = Duration::from_secs(8);
@@ -220,9 +220,11 @@ async fn send_single_webpush(
     sub: &WebPushSubRow,
     payload_bytes: &[u8],
 ) -> Result<()> {
-    if !crate::notify::valid_public_https_url(&sub.endpoint) {
-        bail!("rejected non-public Web Push endpoint");
+    if !app.db.webpush_delivery_allowed(sub.id)? {
+        bail!("Web Push subscription was revoked");
     }
+    let endpoint = crate::egress::public_https_url(&sub.endpoint)
+        .ok_or_else(|| anyhow!("rejected non-public Web Push endpoint"))?;
     let ua_pub = decode_b64_flexible(&sub.p256dh)?;
     let auth_sec = decode_b64_flexible(&sub.auth)?;
     let body = encrypt_rfc8291_aes128gcm(&ua_pub, &auth_sec, payload_bytes)?;
@@ -230,8 +232,8 @@ async fn send_single_webpush(
 
     let resp = tokio::time::timeout(
         WEBPUSH_TIMEOUT,
-        app.http
-            .post(&sub.endpoint)
+        crate::egress::public_client()?
+            .post(endpoint)
             .header(header::AUTHORIZATION, auth_hdr)
             .header(header::CONTENT_TYPE, "application/octet-stream")
             .header(header::CONTENT_ENCODING, "aes128gcm")
@@ -245,7 +247,7 @@ async fn send_single_webpush(
 
     let code = resp.status().as_u16();
     if code == 404 || code == 410 {
-        let _ = app.db.delete_webpush_sub_by_endpoint(&sub.endpoint);
+        let _ = app.db.delete_webpush_sub(sub.id);
         bail!("subscription expired (HTTP {code})");
     }
     if !(200..300).contains(&code) {
@@ -280,13 +282,24 @@ pub async fn broadcast_scope(app: &Shared, scope: &str, title: &str, body: &str,
         })
         .to_string();
     }
+    const FANOUT_PARALLELISM: usize = 8;
+    static DELIVERY: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
     let mut sent = 0usize;
-    for sub in subs {
-        if send_single_webpush(app, &pkcs8_der, &site_url, &sub, payload_str.as_bytes())
-            .await
-            .is_ok()
-        {
-            sent += 1;
+    let mut remaining = subs.into_iter();
+    let mut running = tokio::task::JoinSet::new();
+    loop {
+        while running.len() < FANOUT_PARALLELISM {
+            let Some(sub) = remaining.next() else { break };
+            let (app, key, from, payload) = (app.clone(), pkcs8_der.clone(), site_url.clone(), payload_str.clone());
+            running.spawn(async move {
+                let Ok(_permit) = DELIVERY.acquire().await else { return false };
+                send_single_webpush(&app, &key, &from, &sub, payload.as_bytes()).await.is_ok()
+            });
+        }
+        match running.join_next().await {
+            Some(Ok(true)) => sent += 1,
+            Some(_) => {}
+            None => break,
         }
     }
     sent
@@ -319,8 +332,31 @@ fn default_admin_scope() -> String {
     "admin".into()
 }
 
+fn status_push_scope(scope: &str) -> String {
+    let scope = scope.trim().to_ascii_lowercase();
+    if scope == "admin" || scope.starts_with("status:") {
+        scope
+    } else {
+        format!("status:{scope}")
+    }
+}
+
+fn subscription_scope(app: &Shared, scope: &str, headers: &HeaderMap) -> Result<Option<Option<String>>> {
+    if scope == "admin" {
+        return Ok(auth::current_session(headers)
+            .filter(|_| auth::authed(app, headers))
+            .map(Some));
+    }
+    let Some(slug) = scope.strip_prefix("status:") else { return Ok(None) };
+    if slug.is_empty() || slug.len() > 48 || app.db.status_page_by_slug(slug)?.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(None))
+}
+
 pub async fn subscribe(
     State(app): State<Shared>,
+    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
     headers: HeaderMap,
     body: BodyResult<SubscribeBody>,
 ) -> Response {
@@ -328,23 +364,24 @@ pub async fn subscribe(
         Ok(v) => v,
         Err(e) => return answer(StatusCode::BAD_REQUEST, e.body_text()),
     };
-    let scope = b.scope.trim().to_ascii_lowercase();
-    if scope.is_empty() || scope.len() > 48 {
-        return answer(StatusCode::BAD_REQUEST, "订阅范围不合法");
-    }
-    if scope == "admin" {
-        if ViewerUser::from_headers(&app, &headers).is_none() {
-            return answer(StatusCode::UNAUTHORIZED, "订阅管理端告警需先登录面板");
+    let scope = status_push_scope(&b.scope);
+    let session = match subscription_scope(&app, &scope, &headers) {
+        Ok(Some(session)) => session,
+        Ok(None) if scope == "admin" => return answer(StatusCode::FORBIDDEN, "订阅管理端告警需要管理员权限"),
+        Ok(None) => return answer(StatusCode::NOT_FOUND, "状态页不存在"),
+        Err(e) => return err(e),
+    };
+    if session.is_none() {
+        static PUBLIC_SUBS: std::sync::OnceLock<auth::Throttle> = std::sync::OnceLock::new();
+        let attempts = PUBLIC_SUBS.get_or_init(Default::default);
+        let ip = auth::client_ip(&app, &headers, peer.ip());
+        if attempts.locked(ip) {
+            return answer(StatusCode::TOO_MANY_REQUESTS, "订阅次数过多，请稍后再试");
         }
-    } else {
-        match app.db.status_page_by_slug(&scope) {
-            Ok(Some(_)) => {}
-            Ok(None) => return answer(StatusCode::NOT_FOUND, "状态页不存在"),
-            Err(e) => return err(e),
-        }
+        attempts.record_failure(ip);
     }
     let endpoint = b.endpoint.trim();
-    if endpoint.len() > 1024 || !crate::notify::valid_public_https_url(endpoint) {
+    if endpoint.len() > 1024 || crate::egress::public_https_url(endpoint).is_none() {
         return answer(StatusCode::BAD_REQUEST, "Web Push Endpoint 必须为合法的公网 HTTPS 地址");
     }
     let Ok(ua_pub) = decode_b64_flexible(&b.keys.p256dh) else {
@@ -361,8 +398,51 @@ pub async fn subscribe(
         endpoint,
         &B64_URL.encode(&ua_pub),
         &B64_URL.encode(&auth_sec),
+        session.as_deref(),
     ) {
         Ok(id) => Json(serde_json::json!({ "ok": true, "id": id })).into_response(),
+        Err(e) => err(e),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct SubscriptionRequest {
+    scope: String,
+    endpoint: String,
+    auth: String,
+    #[serde(default)]
+    cancel: bool,
+}
+
+pub async fn subscription(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(req): Json<SubscriptionRequest>,
+) -> Response {
+    let scope = status_push_scope(&req.scope);
+    let session = match subscription_scope(&app, &scope, &headers) {
+        Ok(Some(session)) => session,
+        Ok(None) if scope == "admin" => return answer(StatusCode::FORBIDDEN, "管理端告警需要管理员权限"),
+        Ok(None) => return answer(StatusCode::NOT_FOUND, "状态页不存在"),
+        Err(e) => return err(e),
+    };
+    if req.endpoint.len() > 1024 {
+        return answer(StatusCode::BAD_REQUEST, "订阅地址过长");
+    }
+    let Ok(auth) = decode_b64_flexible(&req.auth) else {
+        return answer(StatusCode::BAD_REQUEST, "订阅认证值无效");
+    };
+    if auth.len() != 16 {
+        return answer(StatusCode::BAD_REQUEST, "订阅认证值无效");
+    }
+    let auth = B64_URL.encode(auth);
+    let result = if req.cancel {
+        app.db.unsubscribe_webpush(&scope, &req.endpoint, session.as_deref(), &auth).map(|()| false)
+    } else {
+        app.db.webpush_subscription_active(&scope, &req.endpoint, session.as_deref(), &auth)
+    };
+    match result {
+        Ok(active) => Json(serde_json::json!({ "active": active })).into_response(),
         Err(e) => err(e),
     }
 }
@@ -391,16 +471,9 @@ pub async fn test_webpush(_: Admin, State(app): State<Shared>) -> Response {
 
 // ---- iOS Scriptable Desktop Widget Generator ----
 
-#[derive(Deserialize, Default)]
-pub struct ScriptableQuery {
-    #[serde(default)]
-    pub key: String,
-}
-
 pub async fn scriptable_widget(
     State(app): State<Shared>,
     headers: HeaderMap,
-    Query(q): Query<ScriptableQuery>,
 ) -> Response {
     let site_title = app
         .db
@@ -420,15 +493,8 @@ pub async fn scriptable_widget(
         })
         .unwrap_or_else(|| "https://probe.example.com".into());
 
-    let api_key = if q.key.starts_with("lp_") && q.key.len() <= 80 {
-        q.key
-    } else {
-        "PASTE_YOUR_LP_READ_KEY".into()
-    };
-
-    let safe_title = site_title.replace('\\', "\\\\").replace('"', "\\\"");
-    let safe_base = base_url.replace('\\', "\\\\").replace('"', "\\\"");
-    let safe_key = api_key.replace('\\', "\\\\").replace('"', "\\\"");
+    let safe_title = serde_json::Value::String(site_title);
+    let safe_base = serde_json::Value::String(base_url);
 
     let script = format!(
         r##"// Variables used by Scriptable.
@@ -436,12 +502,12 @@ pub async fn scriptable_widget(
 // icon-color: deep-blue; icon-glyph: server;
 
 // Lee-Probe v5.0 iOS Scriptable Fleet Widget
-const HUB_URL = "{safe_base}";
-const API_KEY = "{safe_key}";
-const TITLE = "{safe_title}";
+const HUB_URL = {safe_base};
+const API_KEY = "PASTE_YOUR_LP_WIDGET_KEY";
+const TITLE = {safe_title};
 
 async function fetchFleet() {{
-  const req = new Request(`${{HUB_URL}}/api/v1/fleet`);
+  const req = new Request(`${{HUB_URL}}/api/v1/widget`);
   req.headers = {{ "Authorization": `Bearer ${{API_KEY}}` }};
   req.timeoutInterval = 8;
   return await req.loadJSON();

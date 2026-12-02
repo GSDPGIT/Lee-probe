@@ -33,6 +33,7 @@ export function StatusSubscribeModal({
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [copied, setCopied] = useState(false)
+  const [pushActive, setPushActive] = useState(false)
 
   const fullRssUrl = `${location.origin}${rssUrl}`
   const pushSupported =
@@ -48,6 +49,24 @@ export function StatusSubscribeModal({
     addEventListener("keydown", onKey)
     return () => removeEventListener("keydown", onKey)
   }, [onClose])
+
+  useEffect(() => {
+    if (!pushSupported || tab !== "webpush") return
+    let cancelled = false
+    setPushActive(false)
+    navigator.serviceWorker.getRegistration()
+      .then((reg) => reg?.pushManager.getSubscription())
+      .then(async (sub) => {
+        const auth = sub?.toJSON().keys?.auth
+        if (!sub || !auth) return
+        const { active } = await apiPost<{ active: boolean }>("/webpush/subscription", {
+          scope: "status:" + slug, endpoint: sub.endpoint, auth,
+        })
+        if (!cancelled) setPushActive(active)
+      })
+      .catch(() => {})
+    return () => { cancelled = true }
+  }, [pushSupported, slug, tab])
 
   const submitWebhook = async (e: Event) => {
     e.preventDefault()
@@ -104,16 +123,35 @@ export function StatusSubscribeModal({
         }))
       const raw = sub.toJSON()
       await apiPost("/webpush/subscribe", {
-        scope: slug,
+        scope: "status:" + slug,
         endpoint: raw.endpoint ?? sub.endpoint,
         keys: {
           p256dh: raw.keys?.p256dh ?? "",
           auth: raw.keys?.auth ?? "",
         },
       })
+      setPushActive(true)
       setMsg({ ok: true, text: "浏览器锁屏推送已成功开启！发生服务事件时将第一时间提醒。" })
     } catch (err) {
       setMsg({ ok: false, text: (err as Error).message || "开启 Web Push 失败" })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const cancelWebPush = async () => {
+    setBusy(true)
+    setMsg(null)
+    try {
+      const reg = await navigator.serviceWorker.getRegistration()
+      const sub = await reg?.pushManager.getSubscription()
+      const auth = sub?.toJSON().keys?.auth
+      if (sub && auth) {
+        await apiPost("/webpush/subscription", { scope: "status:" + slug, endpoint: sub.endpoint, auth, cancel: true })
+      }
+      setPushActive(false)
+    } catch (err) {
+      setMsg({ ok: false, text: (err as Error).message || "取消订阅失败" })
     } finally {
       setBusy(false)
     }
@@ -213,11 +251,11 @@ export function StatusSubscribeModal({
             <button
               type="button"
               disabled={busy}
-              onClick={() => void enableWebPush()}
+              onClick={() => void (pushActive ? cancelWebPush() : enableWebPush())}
               className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-brand py-2 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50"
             >
               <IconBell className="size-3.5" />
-              {busy ? "正在注册推送通道…" : "开启当前设备浏览器推送"}
+              {busy ? "正在处理订阅…" : pushActive ? "取消此状态页推送" : "开启当前设备浏览器推送"}
             </button>
           </div>
         )}

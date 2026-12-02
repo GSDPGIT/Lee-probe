@@ -442,8 +442,10 @@ function SmartSection({ smart }: { smart?: SmartInfo[] }) {
               ? "border-over/40 bg-over/10 text-over"
               : s.health === "warn"
                 ? "border-near/40 bg-near/10 text-near"
-                : "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-          const healthLabel = s.health === "crit" ? "危险" : s.health === "warn" ? "预警" : "健康"
+                : s.health === "ok"
+                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                  : "text-muted-foreground"
+          const healthLabel = s.health === "crit" ? "危险" : s.health === "warn" ? "预警" : s.health === "ok" ? "健康" : "未知"
           const lifeLeft = s.wear_pct !== undefined ? Math.max(0, 100 - s.wear_pct) : null
           return (
             <div key={s.device} className="space-y-1.5 rounded-lg border bg-muted/20 px-3 py-2.5 text-xs">
@@ -729,14 +731,16 @@ function SecurityPostureSection({
   netDiag,
   rblHits,
   sshFailed,
+  sshStatus,
 }: {
   netDiag?: string
   rblHits?: string[]
   sshFailed?: number | null
+  sshStatus?: "file" | "journal" | "unavailable"
 }) {
   const hasDiag = Boolean(netDiag && netDiag !== "ok")
   const hasRbl = Boolean(rblHits && rblHits.length > 0)
-  const hasSsh = typeof sshFailed === "number" && sshFailed > 0
+  const hasSsh = Boolean(sshStatus) || (typeof sshFailed === "number" && sshFailed > 0)
   if (!hasDiag && !hasRbl && !hasSsh) return null
 
   const diagLabel =
@@ -761,7 +765,8 @@ function SecurityPostureSection({
         )}
         {hasSsh && (
           <Badge variant="outline" className="tnum font-normal">
-            SSH 累计失败拦截：{sshFailed!.toLocaleString()} 次
+            {sshStatus === "unavailable" ? "SSH 日志读取不可用" :
+              "SSH 日志中观察到的失败登录：" + (sshFailed ?? 0).toLocaleString() + " 次"}
           </Badge>
         )}
         {hasRbl &&
@@ -1153,6 +1158,7 @@ export function NodeMonitorDrawer({
               netDiag={node.net_diag}
               rblHits={node.rbl_hits}
               sshFailed={m?.ssh_failed}
+              sshStatus={m?.ssh_status}
             />
 
             <HomelabSection pve={m?.pve} zfs={m?.zfs} ups={m?.ups} />

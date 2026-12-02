@@ -467,7 +467,8 @@ pub(super) fn parse_smartctl_json(device: &str, json_bytes: &[u8]) -> Option<Sma
         .map(|m| m.trim().to_owned())
         .filter(|m| !m.is_empty())?;
 
-    let mut is_crit = doc.smart_status.as_ref().and_then(|s| s.passed) == Some(false);
+    let smart_passed = doc.smart_status.as_ref().and_then(|s| s.passed);
+    let mut is_crit = smart_passed == Some(false);
     let mut is_warn = false;
     let mut temp = doc
         .temperature
@@ -534,8 +535,10 @@ pub(super) fn parse_smartctl_json(device: &str, json_bytes: &[u8]) -> Option<Sma
         "crit"
     } else if is_warn {
         "warn"
-    } else {
+    } else if smart_passed == Some(true) {
         "ok"
+    } else {
+        "unknown"
     };
 
     Some(SmartInfo {

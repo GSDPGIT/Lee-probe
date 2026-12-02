@@ -1,4 +1,4 @@
-# Lee-probe v5.0
+# Lee-probe v5.1
 
 <p align="center">
   <strong>极致轻量 · 殿堂级颜值 · 零信任轻运维 · 全平台全维观测与企业编排的终极 Rust 探针</strong>
@@ -10,12 +10,7 @@
 
 ---
 
-> **致谢与渊源声明**  
-> 本项目基于开源项目 **[monitor-probe](https://github.com/monitor-probe)**（`monitor` / `agent` / 官方主题体系，MIT License）进行全量逐行安全审计、内核级零分配与 CBOR/Delta 流压榨、Gorilla 时序块压缩、全平台宿主机深采、零信任 Ed25519 轻运维升级，以及新一代 **Apple / Linear 级超轻量五视图 + 自定义域名公开状态页旗舰主题**重构。
-
----
-
-## 核心特性矩阵（v5.0 终极完全体）
+## 核心特性
 
 ### 1. 物理极限压榨：内核快路 · CBOR 二进制帧 · Gorilla 块压缩 · Worker 渲染
 - **公开页首屏主包仅 ~29.8 KiB Gzip**：采用 **Preact + Web Worker 独立流解码管线 + `OffscreenCanvas` 120Hz 飞线渲染**，多语言包（`zh-CN / en-US / ja-JP`）、状态页订阅器与详情视图全部按需懒加载。
@@ -30,7 +25,7 @@
 - **域名 RDAP 到期 · DNS 防劫持断言 · 完整证书链检测 · Push 看门狗**：内置无依赖 RDAP 域名到期天数巡检、UDP DNS 解析一致性校验、TLS 中间证书链完整性检测，以及监控备份/Cron 定时任务的被动心跳 `/api/push/{token}`。
 
 ### 3. 零信任 Ed25519 轻运维 & 企业级编排与异地灾备
-- **零信任 Ed25519 浏览器签名轻运维（零 WebShell 后门）**：私钥留存浏览器 WebCrypto，Agent 锁定 `--admin-pubkey` 独立验签防重放，安全执行 **Top 15 进程/端口快照、指定容器/服务重启、单机/批量签名自升级**。
+- **Ed25519 签名轻运维**：使用管理员电脑上的本地签名器。Hub 接收签名请求，锁定公钥的 Agent 校验节点和部署标识，持久化任务记录，并按节点白名单执行进程快照或指定服务重启。
 - **多用户 RBAC 分权 · 原生 DDNS · GitOps YAML · 加密异地灾备**：支持 `Admin / Operator / Viewer` 子账号与节点分组隔离；节点公网 IP 变更秒级同步 **Cloudflare / DNSPod / 阿里云 DDNS**；支持 **YAML / JSON 声明式配置导入导出**，以及每日自动 `VACUUM INTO` + `ChaCha20-Poly1305` 加密流式备份至 **S3 / Cloudflare R2 / WebDAV / Telegram**。
 
 ### 4. 五视图旗舰主题、CNAME 独立状态页、PWA Web Push & iOS 小组件
@@ -41,34 +36,101 @@
 ## 快速安装部署
 
 ### 1. 部署 Hub 服务端（Linux）
+
+准备 systemd、curl、OpenSSL 3、coreutils 和 util-linux。从可信项目源取得下列发行公钥，保存为 `leep-release.pem`。将 `VERSION` 换成 GitHub Releases 上实际存在的签名版本。
+
 ```bash
-curl -fsSL https://raw.githubusercontent.com/GSDPGIT/Lee-probe/main/install-hub.sh | sudo sh -s -- --site https://status.example.com
+VERSION=v5.1.0
+BASE="https://github.com/GSDPGIT/Lee-probe/releases/download/$VERSION"
+cat >leep-release.pem <<'PEM'
+-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAXAlwfRSPPOCakPe7Bf0ty/Usd4RwVf4veSz+FFfrG6U=
+-----END PUBLIC KEY-----
+PEM
+curl -fSL --proto '=https' --proto-redir '=https' "$BASE/install-hub.sh" -o install-hub.sh &&
+curl -fSL --proto '=https' --proto-redir '=https' "$BASE/install-hub.sh.sig" -o install-hub.sh.sig &&
+openssl pkeyutl -verify -rawin -pubin -inkey leep-release.pem -in install-hub.sh -sigfile install-hub.sh.sig &&
+sudo sh ./install-hub.sh --version "$VERSION" --yes --site https://status.example.com
 ```
 
-### 2. 接入被控端 Agent
+Hub 默认监听 `127.0.0.1:28080`。先为面板域名配置 DNS 指向服务器，再用支持 WebSocket 的反向代理提供公网 HTTPS。下例为 Caddyfile。
 
-**Linux (`systemd` / `OpenRC` / `OpenWrt procd`) / macOS (`launchd`) / FreeBSD (`rc.d`)**：
+```caddyfile
+status.example.com {
+    reverse_proxy 127.0.0.1:28080
+}
+```
+
+#### Docker Compose
+
+下载对应发行标签中的 [compose.yaml](./compose.yaml)，在文件所在目录执行下面的命令。命名卷 `hub-data` 保存 SQLite 数据、密钥和主题。宿主机上的反向代理连接回环端口 `127.0.0.1:28080`。
+
 ```bash
-curl -fsSL https://status.example.com/install.sh | sudo sh -s -- \
-  --server https://status.example.com \
-  --register <YOUR_BATCH_KEY> \
-  --admin-pubkey <OPTIONAL_ED25519_PUBKEY>
+LEE_PROBE_SITE=https://status.example.com docker compose up -d --wait
+docker compose ps
+docker compose logs hub
 ```
 
-**Windows (管理员 PowerShell — 原生注册 Windows SCM 服务)**：
-```powershell
-& ([scriptblock]::Create((irm https://status.example.com/install.ps1))) -Server "https://status.example.com" -Register "<YOUR_BATCH_KEY>" -AdminPubkey "<OPTIONAL_ED25519_PUBKEY>"
-```
+首次启动时从日志读取初始密码。升级前先备份数据和密钥，再将 `LEE_PROBE_IMAGE` 固定到目标版本并重新执行 `docker compose up -d --wait`。容器回滚时恢复与旧版相配的卷数据，然后切回旧镜像。更改宿主机监听端口可设置 `LEE_PROBE_PORT`。
 
----
+#### systemd 升级与回滚
+
+先验证目标版本的安装脚本，再执行 `sudo sh ./install-hub.sh --version "$VERSION" --yes`。已有的端口和站点配置会沿用，新版本通过就绪检查后才确认升级。离线安装时，将目标架构的 Hub 制品和 `sha256sums.txt`、`sha256sums.txt.sig`、`release-version.txt` 放入同一个目录，传入 `--bundle /path/to/release`。
+
+启动失败会自动恢复程序、服务定义、数据库和密钥。升级成功后保留一个升级前的检查点，可执行 `sudo sh ./install-hub.sh --rollback --yes` 恢复。**回滚会将数据库恢复到检查点时刻。** 当前版本及数据会成为新的检查点。检查运行状态可用 `systemctl status monitor-hub` 和 `/opt/monitor/monitor-hub --healthcheck`，非默认端口用 `--listen 127.0.0.1:端口` 指定。
+
+### 2. 接入或升级 Agent
+
+在面板「节点」里生成有时限的安装命令，在目标机器以 root 或在管理员 PowerShell 中执行。命令会先下载并验签安装脚本，脚本再校验所下载二进制的签名、版本、SHA-256 和平台。使用受信任安装源提供的 OpenSSL 3。升级可在「版本更新」获取命令，并在节点本地执行。
+
+| 平台 | 官方发行架构 |
+| --- | --- |
+| Linux（systemd、OpenRC、OpenWrt procd） | x86-64、ARM64、ARMv7 硬浮点 |
+| macOS（launchd） | x86-64、ARM64 |
+| Windows（SCM） | x86-64、ARM64 |
+| FreeBSD（rc.d） | 自行构建 Agent，再通过 `sudo sh install.sh --binary FILE ...` 安装 |
+
+Unix 支持用 `--bundle DIR` 导入官方离线制品。目录中提供目标 Agent 二进制及其 `.sig`、`.release`、`.release.sig` 三个配套文件。升级使用 `sudo sh install.sh --upgrade --bundle DIR`，沿用节点凭据并检查 Agent 认证回连。自行构建的 Agent 可通过 `--binary FILE` 导入。FreeBSD 请自行构建并核对目标架构。
+
+Unix 使用 `--admin-pubkey ''` 清除已保存的运维公钥，Windows 使用 `-AdminPubkey ''`。安装时省略该参数会沿用现有公钥。Unix 用 `--secure` 清除此前显式开启的明文传输设置，Windows 使用 `-Insecure:$false`。额外允许重启的服务由节点管理员在本机配置 `MONITOR_OPS_RESTART_ALLOWLIST`。
+
+### 使用本地签名器
+
+在受信任的管理员电脑使用已验签的 Agent 二进制生成密钥：
+
+    monitor-agent ops-keygen ops-key.pem
+
+把公钥填入 Hub 的运维设置和节点的 Agent 配置。私钥请保存在只有自己能访问的目录。Agent 本地用配置文件或服务环境一同设置：
+
+- MONITOR_ADMIN_PUBKEY 为管理员公钥。
+- MONITOR_OPS_STATE_DIR 为 Agent 独占的可写目录，安装器会设置。
+- MONITOR_OPS_RESTART_ALLOWLIST 为以逗号分隔的目标，例如 systemd:nginx.service,docker:nginx-proxy。空名单不授权重启。
+
+在节点用相同启动配置执行 ops-identity，并通过可信渠道将输出保存为管理员电脑上的 trusted-node-identity.json。以 systemd 安装为例，执行 sudo /opt/monitor/monitor-agent ops-identity --env-file /opt/monitor/agent.env。核对面板中的节点和部署标识后，在管理员电脑运行 ops-sign，以此文件和本机私钥签署所需动作，再将 JSON 签名结果提交到面板。结果未知时保留原请求并重查。已接受的请求可在一天内重查；未接受的签名请求通常两分钟后过期。远程自动升级关闭，请在每个节点安装已验证签名的发布制品。
+
+### 3. 恢复异地备份
+
+下载归档并通过本机环境提供 `MONITOR_BACKUP_PASSPHRASE`，先运行 `monitor-hub --verify-backup ARCHIVE`。确认校验输出的 SHA-256 与上传回执一致后，用 `monitor-hub --unseal-backup ARCHIVE --db NEW_DB` 恢复到新路径。恢复会生成数据库和配套密钥。旧版备份额外需要通过 `MONITOR_BACKUP_KEY_FILE` 指定原 Hub 的数据库密钥文件。演练、正式切换与回滚步骤见[异地备份和恢复](docs/recovery.md)。
+
+### 4. 安全配置 DDNS 地址来源
+
+DDNS 优先使用管理员明确填写的固定公网 IP。没有固定地址时，Hub 采用通过 Agent 认证的 WebSocket 连接所观察到的公网对端地址。
+
+使用反向代理时，请在 Hub 服务环境设置 `MONITOR_DDNS_PROXY_IPS`，以逗号分隔 Hub 在入站连接中看到的代理对端 IP。让这些代理从自己验证过的客户端地址生成单一的 `X-Lee-Probe-Client-IP` 值，并覆盖请求携带的同名头。代理直接面向 Agent 时可以使用连接对端地址。多级代理应在可信边界解析客户端地址，并拒绝来源不受信任的转发信息。Hub 仅接受来自显式配置的代理的单值公网 IP。
 
 ## 本地全栈编译
+
+使用 Node.js 22.12 或更高的 22.x 版本，Rust 工具链由 `rust-toolchain.toml` 固定。Vite 默认连接 `http://127.0.0.1:28080`，可通过 `MONITOR_HUB` 覆盖。
 
 ```bash
 cd web-theme && npm ci && npm run build && cd ..
 cd web-admin && npm ci && npm run build && cd ..
-cargo build --release --workspace
+cargo build --release --locked --workspace
 ```
+
+### 发行签名
+
+GitHub 环境 `release-signing` 需要配置 `RELEASE_ED25519_PRIVATE_KEY_PEM`，内容为与内置发行公钥匹配的 Ed25519 PKCS#8 PEM 私钥。为每个已复审的版本添加精确标签规则（例如 `v5.1.0`）。工作流在密钥缺失或与固定公钥不符时会停止，发行密钥由维护者在仓库外保管。
 
 ---
 

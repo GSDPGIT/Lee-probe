@@ -3,13 +3,16 @@
 //! a first-class Windows Service (`LeeProbeAgent`) with graceful stop/shutdown support.
 
 use std::ffi::c_void;
-use std::sync::OnceLock;
+use std::sync::{atomic::{AtomicIsize, Ordering}, OnceLock};
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Result};
 use tokio::sync::watch;
 use windows_sys::Win32::Foundation::{ERROR_CALL_NOT_IMPLEMENTED, NO_ERROR};
 use windows_sys::Win32::System::Services::{
-    RegisterServiceCtrlHandlerExW, SetServiceStatus, StartServiceCtrlDispatcherW,
+    CloseServiceHandle, ControlService, OpenSCManagerW, OpenServiceW, QueryServiceStatus,
+    RegisterServiceCtrlHandlerExW, SetServiceStatus, StartServiceCtrlDispatcherW, StartServiceW,
+    SC_HANDLE, SC_MANAGER_CONNECT, SERVICE_QUERY_STATUS, SERVICE_START, SERVICE_STOP,
     SERVICE_ACCEPT_SHUTDOWN, SERVICE_ACCEPT_STOP, SERVICE_CONTROL_INTERROGATE,
     SERVICE_CONTROL_SHUTDOWN, SERVICE_CONTROL_STOP, SERVICE_RUNNING, SERVICE_START_PENDING,
     SERVICE_STATUS, SERVICE_STATUS_HANDLE, SERVICE_STOPPED, SERVICE_STOP_PENDING,
@@ -18,6 +21,7 @@ use windows_sys::Win32::System::Services::{
 
 struct SvcContext {
     stop_tx: watch::Sender<bool>,
+    status_handle: AtomicIsize,
     work: std::sync::Mutex<Option<Box<dyn FnOnce(watch::Receiver<bool>) + Send>>>,
 }
 
@@ -30,6 +34,7 @@ where
     let (stop_tx, _stop_rx) = watch::channel(false);
     let _ = SVC_CTX.set(SvcContext {
         stop_tx,
+        status_handle: AtomicIsize::new(0),
         work: std::sync::Mutex::new(Some(Box::new(run_fn))),
     });
 
@@ -62,10 +67,10 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut *mut u16) {
     }
 
     report_status(handle, SERVICE_START_PENDING, 0, 3000);
-    report_status(handle, SERVICE_RUNNING, SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN, 0);
-
     if let Some(ctx) = SVC_CTX.get() {
+        ctx.status_handle.store(handle as isize, Ordering::Release);
         let stop_rx = ctx.stop_tx.subscribe();
+        report_status(handle, SERVICE_RUNNING, SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN, 0);
         let job = ctx.work.lock().ok().and_then(|mut g| g.take());
         if let Some(f) = job {
             f(stop_rx);
@@ -84,13 +89,73 @@ unsafe extern "system" fn service_ctrl_handler(
     match control {
         SERVICE_CONTROL_STOP | SERVICE_CONTROL_SHUTDOWN => {
             if let Some(ctx) = SVC_CTX.get() {
-                let _ = ctx.stop_tx.send(true);
+                let handle = ctx.status_handle.load(Ordering::Acquire) as SERVICE_STATUS_HANDLE;
+                if !handle.is_null() {
+                    report_status(handle, SERVICE_STOP_PENDING, 0, 5000);
+                }
+                ctx.stop_tx.send_replace(true);
             }
             NO_ERROR
         }
         SERVICE_CONTROL_INTERROGATE => NO_ERROR,
         _ => ERROR_CALL_NOT_IMPLEMENTED,
     }
+}
+
+pub fn restart(name: &str) -> Result<()> {
+    struct Handle(SC_HANDLE);
+    impl Drop for Handle {
+        fn drop(&mut self) {
+            unsafe { CloseServiceHandle(self.0); }
+        }
+    }
+    let raw = unsafe { OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_CONNECT) };
+    if raw.is_null() {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    let manager = Handle(raw);
+    let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    let raw = unsafe { OpenServiceW(manager.0, name.as_ptr(), SERVICE_QUERY_STATUS | SERVICE_START | SERVICE_STOP) };
+    if raw.is_null() {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    let service = Handle(raw);
+    let query = || -> Result<SERVICE_STATUS> {
+        let mut status: SERVICE_STATUS = unsafe { std::mem::zeroed() };
+        if unsafe { QueryServiceStatus(service.0, &mut status) } == 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        Ok(status)
+    };
+    let deadline = Instant::now() + Duration::from_secs(45);
+    let wait = |desired| -> Result<()> {
+        loop {
+            if query()?.dwCurrentState == desired {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(anyhow!("timed out waiting for Windows service state {desired}"));
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    };
+    let mut status = query()?;
+    if status.dwCurrentState == SERVICE_START_PENDING {
+        wait(SERVICE_RUNNING)?;
+        status = query()?;
+    }
+    if status.dwCurrentState != SERVICE_STOPPED {
+        if status.dwCurrentState != SERVICE_STOP_PENDING
+            && unsafe { ControlService(service.0, SERVICE_CONTROL_STOP, &mut status) } == 0
+        {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        wait(SERVICE_STOPPED)?;
+    }
+    if unsafe { StartServiceW(service.0, 0, std::ptr::null()) } == 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    wait(SERVICE_RUNNING)
 }
 
 fn report_status(handle: SERVICE_STATUS_HANDLE, state: u32, controls_accepted: u32, wait_hint_ms: u32) {

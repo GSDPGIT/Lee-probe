@@ -1,4 +1,4 @@
-import { applyWsFrame, frameText, type Incident, type Node } from "./wsMerge"
+import { applyWsFrame, frameText, isStreamFrame, type Incident, type Node } from "./wsMerge"
 
 export type WorkerCmd =
   | { cmd: "connect"; url: string }
@@ -6,17 +6,27 @@ export type WorkerCmd =
   | { cmd: "seed"; frame: unknown }
   | { cmd: "ingest"; data: string | Blob | ArrayBuffer }
 
-export type WorkerMsg =
-  | { type: "frame"; nodes: Node[]; incidents?: Incident[] }
+type WorkerEvent =
+  | { type: "frame"; source: "stream" | "seed"; nodes: Node[]; incidents?: Incident[] }
   | { type: "silent" }
   | { type: "close"; everOpened: boolean }
+export type WorkerMsg = WorkerEvent & { epoch: number }
 
 let socket: WebSocket | null = null
 let silentTimer: ReturnType<typeof setTimeout> | null = null
 let currentNodes: Node[] | null = null
 let queue = Promise.resolve()
+let streamCurrent = false
+let generation = 0
+let epoch = 0
+
+function post(msg: WorkerEvent) {
+  self.postMessage({ ...msg, epoch } satisfies WorkerMsg)
+}
 
 function closeSocket() {
+  generation++
+  streamCurrent = false
   if (silentTimer) {
     clearTimeout(silentTimer)
     silentTimer = null
@@ -31,32 +41,37 @@ function closeSocket() {
   }
 }
 
-function emitMerged(rawFrame: unknown) {
+function emitMerged(rawFrame: unknown, source: "stream" | "seed") {
+  if (source === "seed" ? streamCurrent : !isStreamFrame(rawFrame, streamCurrent)) return false
   const merged = applyWsFrame(currentNodes, rawFrame)
   currentNodes = merged.nodes
-  const msg: WorkerMsg = { type: "frame", nodes: merged.nodes, incidents: merged.incidents }
-  self.postMessage(msg)
+  if (source === "stream") streamCurrent = true
+  post({ type: "frame", source, nodes: merged.nodes, incidents: merged.incidents })
+  return true
 }
 
-self.onmessage = (e: MessageEvent<WorkerCmd>) => {
+self.onmessage = (e: MessageEvent<WorkerCmd & { epoch: number }>) => {
   const msg = e.data
   if (!msg || typeof msg !== "object") return
 
   if (msg.cmd === "disconnect") {
     closeSocket()
+    epoch = msg.epoch
     return
   }
+  if (msg.epoch !== epoch) return
 
   if (msg.cmd === "seed") {
-    emitMerged(msg.frame)
+    emitMerged(msg.frame, "seed")
     return
   }
 
   if (msg.cmd === "ingest") {
+    const staged = generation
     queue = queue
       .then(async () => {
         const parsed = JSON.parse(await frameText(msg.data))
-        emitMerged(parsed)
+        if (staged === generation) emitMerged(parsed, "stream")
       })
       .catch(() => {})
     return
@@ -69,7 +84,7 @@ self.onmessage = (e: MessageEvent<WorkerCmd>) => {
     try {
       opened = new WebSocket(msg.url)
     } catch {
-      self.postMessage({ type: "close", everOpened: false } satisfies WorkerMsg)
+      post({ type: "close", everOpened: false })
       return
     }
     socket = opened
@@ -77,7 +92,7 @@ self.onmessage = (e: MessageEvent<WorkerCmd>) => {
     const watch = () => {
       if (silentTimer) clearTimeout(silentTimer)
       silentTimer = setTimeout(() => {
-        self.postMessage({ type: "silent" } satisfies WorkerMsg)
+        post({ type: "silent" })
       }, 10_000)
     }
     watch()
@@ -90,20 +105,19 @@ self.onmessage = (e: MessageEvent<WorkerCmd>) => {
       queue = queue
         .then(async () => {
           const parsed = JSON.parse(await frameText(ev.data))
-          if (opened.readyState !== WebSocket.OPEN) return
-          watch()
-          emitMerged(parsed)
+          if (socket === opened && opened.readyState === WebSocket.OPEN && emitMerged(parsed, "stream")) watch()
         })
         .catch(() => {})
     }
     opened.onerror = () => opened.close()
     opened.onclose = () => {
+      streamCurrent = false
       if (silentTimer) {
         clearTimeout(silentTimer)
         silentTimer = null
       }
       if (socket === opened) socket = null
-      self.postMessage({ type: "close", everOpened } satisfies WorkerMsg)
+      post({ type: "close", everOpened })
     }
   }
 }

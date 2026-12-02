@@ -28,7 +28,6 @@ import {
   deleteStatusSubscriber,
   deleteUser,
   exportGitops,
-  fetchScriptableWidget,
   fits,
   gbOf,
   getVapidPublicKey,
@@ -65,7 +64,6 @@ import {
   upload,
 } from "./api.ts"
 import { addMonths, bytes, clockSeconds, clockTime, cycleLabel, estimateMonthlySpend, hubZoneName, rate, utcOffset, zoneOffset } from "./format.ts"
-import { installCommand, registerCommand, uninstallCommand, upgradeCommand } from "./commands.ts"
 import { encodeQr, qrSvgPath } from "./qr.ts"
 import { NOTIFY_BASE_RULES, NOTIFY_RESOURCE_RULES, normalizeNotifyPatch } from "./settings.ts"
 import { fromBase64Url, toBase64Url } from "./webauthn.ts"
@@ -417,19 +415,6 @@ assert.equal(cycleLabel("6m"), "6月")
   })
 }
 
-// Install, register, upgrade and uninstall shell command builders.
-assert.equal(
-  installCommand("https://probe.example.com", "tok123", 2, "eth0,-docker0"),
-  "curl -fsSL https://probe.example.com/install.sh | sh -s -- --server https://probe.example.com --token tok123 --interval 2 --iface eth0,-docker0",
-)
-assert.equal(
-  registerCommand("https://probe.example.com", "reg456", undefined, ""),
-  "curl -fsSL https://probe.example.com/install.sh | sh -s -- --server https://probe.example.com --register reg456 --iface ''",
-)
-assert.equal(upgradeCommand("https://probe.example.com"), "curl -fsSL https://probe.example.com/install.sh | sh -s -- --upgrade")
-assert.equal(uninstallCommand("https://probe.example.com"), "curl -fsSL https://probe.example.com/install.sh | sh -s -- --uninstall")
-assert.equal(installCommand("http://127.0.0.1:9911", "tok123", undefined, undefined), "")
-
 // v3.0 & v4.0: Cross-platform command & Ed25519 zero-trust unit suites.
 await import("./commands.test.ts")
 await import("./ed25519.test.ts")
@@ -530,13 +515,13 @@ for (const sample of [
     'curl -fsS "https://probe.example.com/api/push/tok99?status=ok"',
   )
   assert.equal(
-    scriptableEndpoint("https://probe.example.com/", "lp_read123"),
-    "https://probe.example.com/api/v1/scriptable.js?key=lp_read123",
+    scriptableEndpoint("https://probe.example.com/"),
+    "https://probe.example.com/api/v1/scriptable.js",
   )
   const widgetCode = buildScriptableWidget("https://probe.example.com/", "lp_secret")
   assert.ok(widgetCode.includes('const HUB_URL = "https://probe.example.com";'))
   assert.ok(widgetCode.includes('const API_KEY = "lp_secret";'))
-  assert.ok(widgetCode.includes("/api/v1/fleet"))
+  assert.ok(widgetCode.includes("/api/v1/widget"))
 
   const logCalls: { url: string; method: string; body: unknown }[] = []
   globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -597,9 +582,6 @@ for (const sample of [
       return new Response(JSON.stringify({ public_key: "BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFg" }), {
         headers: { "content-type": "application/json" },
       })
-    }
-    if (url.startsWith("/api/v1/scriptable.js")) {
-      return new Response("// remote scriptable", { headers: { "content-type": "application/javascript" } })
     }
     if (url === "/api/db/backup-remote") {
       return new Response(JSON.stringify({ ok: true, bytes: 4096, target: "s3" }), {
@@ -662,9 +644,6 @@ for (const sample of [
   assert.ok(vapid.public_key.startsWith("BEl62"))
   await subscribeWebPush({ endpoint: "https://fcm.googleapis.com/fcm/send/1", keys: { p256dh: "k1", auth: "a1" } })
   await testWebPush()
-
-  const remoteScript = await fetchScriptableWidget("lp_abc")
-  assert.equal(remoteScript, "// remote scriptable")
 
   const backupRes = await triggerRemoteBackup()
   assert.equal(backupRes.ok, true)

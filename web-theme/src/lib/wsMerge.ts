@@ -226,6 +226,13 @@ export type WsFrame =
   | { type: "delta"; ts: number; upserts?: NodeDelta[]; removed?: number[]; incidents?: Incident[] }
   | { type?: undefined; nodes: Node[]; incidents?: Incident[] }
 
+export function isStreamFrame(raw: unknown, hasBaseline: boolean): raw is WsFrame {
+  if (!raw || typeof raw !== "object") return false
+  const frame = raw as Record<string, unknown>
+  if (frame.type === "delta") return hasBaseline && Number.isFinite(frame.ts)
+  return (frame.type === "snapshot" || frame.type === undefined) && Array.isArray(frame.nodes)
+}
+
 export const WS_QUERY = typeof DecompressionStream === "function" ? "?delta=1&gzip=1" : "?delta=1"
 
 export const frameText = (data: string | Blob | ArrayBuffer): Promise<string> => {

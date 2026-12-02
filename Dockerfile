@@ -1,13 +1,15 @@
 # Packages the pre-built static musl `monitor-hub` binary from the Lee-probe
 # monorepo (`hub/`, `agent/`, `web-admin/`, `web-theme/`).
 #
-# Why pre-built rather than multi-stage cargo + bun inside Docker:
+# Release packaging:
 #   CI (`release.yml`) already builds `web-admin`, packages `web-theme`, and
 #   compiles static musl binaries for both amd64 and arm64. Packaging those
 #   exact artifacts avoids drift between release binaries and container images.
 #
 # Manual local build from the monorepo root:
-#   cargo build --release -p monitor-hub --target x86_64-unknown-linux-musl
+#   (cd web-theme && npm ci && npm run build)
+#   (cd web-admin && npm ci && npm run build)
+#   cargo build --release --locked -p monitor-hub --target x86_64-unknown-linux-musl
 #   cp target/x86_64-unknown-linux-musl/release/monitor-hub ./monitor-hub-amd64
 #   docker build -t ghcr.io/gsdpgit/lee-probe:latest .
 # (Or place binaries in a subdirectory and pass `--build-arg BIN_DIR=dist`.)
@@ -15,7 +17,7 @@
 
 # Pinned to the build platform because zoneinfo is arch-independent data, which
 # keeps a multi-platform build from needing QEMU emulation.
-FROM --platform=$BUILDPLATFORM alpine:3 AS base
+FROM --platform=$BUILDPLATFORM alpine:3@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS base
 RUN apk add --no-cache tzdata && mkdir /data
 
 FROM scratch
@@ -35,4 +37,6 @@ COPY --chmod=0755 --chown=65534:65534 ${BIN_DIR}/monitor-hub-${TARGETARCH} /moni
 USER 65534:65534
 
 EXPOSE 28080
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 CMD ["/monitor-hub", "--healthcheck"]
 ENTRYPOINT ["/monitor-hub", "--db", "/data/monitor.db"]
+CMD ["--listen", "0.0.0.0:28080"]

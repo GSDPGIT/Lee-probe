@@ -51,7 +51,7 @@ export async function loginWithPasskey(): Promise<void> {
         challenge: fromBase64Url(start.challenge),
         rpId: start.rp_id,
         ...(allowCredentials.length ? { allowCredentials } : {}),
-        userVerification: "preferred",
+        userVerification: "required",
         timeout: 60_000,
       },
     })
@@ -115,7 +115,7 @@ export async function registerDevicePasskey(name: string): Promise<void> {
         ...(excludeCredentials.length ? { excludeCredentials } : {}),
         authenticatorSelection: {
           residentKey: "preferred",
-          userVerification: "preferred",
+          userVerification: "required",
         },
         attestation: "none",
         timeout: 60_000,

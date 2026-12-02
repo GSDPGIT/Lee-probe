@@ -3,6 +3,7 @@
 
 use std::ffi::c_void;
 use std::net::IpAddr;
+use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use windows_sys::Win32::Foundation::{ERROR_SUCCESS, FILETIME};
@@ -24,7 +25,7 @@ use windows_sys::Win32::System::SystemInformation::{
 };
 use windows_sys::Win32::System::Threading::GetSystemTimes;
 
-use super::windows_ext::WinExtCollector;
+use super::windows_ext::{collect_in_background, WindowsResources};
 use super::{
     epoch, pick, totals, DiskMount, Facts, Ifaces, Metrics, NetRateTracker, MAX_DISK_MOUNTS,
     MIN_DISK_MOUNT_BYTES,
@@ -59,7 +60,7 @@ pub struct Collector {
     cpu_cores: u32,
     prev_cpu: Option<WinCpuSample>,
     net_tracker: NetRateTracker,
-    ext: WinExtCollector,
+    resources: Arc<Mutex<WindowsResources>>,
 }
 
 impl Default for Collector {
@@ -86,7 +87,7 @@ impl Collector {
             cpu_cores,
             prev_cpu: None,
             net_tracker: NetRateTracker::default(),
-            ext: WinExtCollector::new(),
+            resources: collect_in_background(),
         }
     }
 
@@ -96,8 +97,14 @@ impl Collector {
 
     pub fn capacities(&self) -> [(&'static str, u64); 3] {
         let (mem_total, _, _, swap_total, _, _) = memory_and_procs();
-        let (disk_total, _, _) = scan_fixed_drives();
+        let disk_total = self.resources.lock().ok()
+            .and_then(|r| r.disks.as_ref().map(|(total, _, _)| *total))
+            .unwrap_or(0);
         [("mem_total", mem_total), ("swap_total", swap_total), ("disk_total", disk_total)]
+    }
+
+    pub fn disk_metrics_ready(&self) -> bool {
+        self.resources.lock().is_ok_and(|r| r.disks.is_some())
     }
 
     pub fn facts(&self) -> Facts {
@@ -120,7 +127,8 @@ impl Collector {
         let now = Instant::now();
         let cpu = self.cpu_percent();
         let (mem_total, mem_used, mem_cached, swap_total, swap_used, procs) = memory_and_procs();
-        let (disk_total, disk_used, disks) = scan_fixed_drives();
+        let resources = self.resources.lock().map(|r| r.clone()).unwrap_or_default();
+        let (disk_total, disk_used, disks) = resources.disks.unwrap_or_default();
 
         let iface_rows = query_net_interfaces(&self.ifaces);
         let borrowed: Vec<(&str, u64, u64)> =
@@ -132,7 +140,7 @@ impl Collector {
         let (tcp, udp) = socket_counts();
         // `GetTickCount64` returns milliseconds since boot; clamp at 1s once booted.
         let uptime = (unsafe { GetTickCount64() } / 1000).max(1);
-        let (gpus, smart, temp) = self.ext.sample(now);
+        let WindowsResources { gpus, smart, temp, .. } = resources;
 
         Metrics {
             boot_id,
@@ -171,7 +179,7 @@ impl Collector {
             unlocks: Vec::new(),
             pve: None,
             ssh_failed: None,
-            ssh_alert_ip: None,
+            ssh_status: None,
             ups: None,
             zfs: Vec::new(),
         }
@@ -247,7 +255,7 @@ fn memory_and_procs() -> (u64, u64, Option<u64>, u64, u64, u32) {
     (mem_total, mem_used, mem_cached, swap_total, swap_used, procs)
 }
 
-fn scan_fixed_drives() -> (u64, u64, Vec<DiskMount>) {
+pub(super) fn scan_fixed_drives() -> (u64, u64, Vec<DiskMount>) {
     let mask = unsafe { GetLogicalDrives() };
     if mask == 0 {
         return (0, 0, Vec::new());
@@ -530,6 +538,31 @@ fn native_cpu_cores() -> u32 {
 }
 
 fn compute_boot_id() -> String {
+    // SystemBootEnvironmentInformation exposes the boot identifier written by the kernel.
+    #[repr(C)]
+    struct BootEnvironment {
+        boot_id: [u32; 4],
+        firmware_type: u32,
+        boot_flags: u64,
+    }
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtQuerySystemInformation(class: u32, out: *mut c_void, len: u32, written: *mut u32) -> i32;
+    }
+    const SYSTEM_BOOT_ENVIRONMENT_INFORMATION: u32 = 90;
+    let mut boot: BootEnvironment = unsafe { std::mem::zeroed() };
+    let status = unsafe {
+        NtQuerySystemInformation(
+            SYSTEM_BOOT_ENVIRONMENT_INFORMATION,
+            (&raw mut boot).cast(),
+            std::mem::size_of::<BootEnvironment>() as u32,
+            std::ptr::null_mut(),
+        )
+    };
+    if status >= 0 && boot.boot_id != [0; 4] {
+        let [a, b, c, d] = boot.boot_id;
+        return format!("win-{a:08x}{b:08x}{c:08x}{d:08x}");
+    }
     let now_secs = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let up_secs = unsafe { GetTickCount64() } / 1000;
     let boot_epoch = now_secs.saturating_sub(up_secs);
@@ -676,4 +709,18 @@ fn read_reg_dword(subkey: &str, value_name: &str) -> Option<u32> {
 fn utf16_z(slice: &[u16]) -> String {
     let end = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
     String::from_utf16_lossy(&slice[..end]).trim().to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_boot_id_comes_from_the_kernel() {
+        let first = compute_boot_id();
+        let guid = first.strip_prefix("win-").unwrap();
+        assert_eq!(guid.len(), 32);
+        assert!(guid.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(compute_boot_id(), first);
+    }
 }

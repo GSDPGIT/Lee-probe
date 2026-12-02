@@ -5,7 +5,7 @@
 //! Webhooks whenever an agent connects or changes exit/interface IP.
 
 use std::collections::BTreeMap;
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Result};
@@ -26,26 +26,75 @@ use crate::netdiag::{is_public_ip, is_public_ipv4};
 
 const DDNS_TIMEOUT: Duration = Duration::from_secs(10);
 
-fn node_ddns_ipv4(node: &Node) -> Option<Ipv4Addr> {
-    for cand in [&node.ipv4_pin, &node.ipv4, &node.ip, &node.ip_other] {
-        if let Ok(v4) = cand.trim().parse::<Ipv4Addr>() {
-            if is_public_ipv4(v4) {
-                return Some(v4);
-            }
-        }
-    }
-    None
+const RECONCILE_SECS: i64 = 300;
+const PEER_TTL: Duration = Duration::from_secs(86_400);
+static DNS_UPDATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
+pub struct ObservedPeer {
+    v4: Option<(Ipv4Addr, std::time::Instant)>,
+    v6: Option<(Ipv6Addr, std::time::Instant)>,
 }
 
-fn node_ddns_ipv6(node: &Node) -> Option<Ipv6Addr> {
-    for cand in [&node.ipv6_pin, &node.ipv6, &node.ip, &node.ip_other] {
-        if let Ok(v6) = cand.trim().parse::<Ipv6Addr>() {
-            if is_public_ip(std::net::IpAddr::V6(v6)) {
-                return Some(v6);
-            }
-        }
+pub fn trusted_observed_address(peer: IpAddr, headers: &axum::http::HeaderMap) -> Option<IpAddr> {
+    use std::sync::OnceLock;
+
+    static TRUSTED: OnceLock<Vec<IpAddr>> = OnceLock::new();
+    let trusted = TRUSTED.get_or_init(|| {
+        std::env::var("MONITOR_DDNS_PROXY_IPS")
+            .unwrap_or_default()
+            .split(',')
+            .filter_map(|address| address.trim().parse::<IpAddr>().ok())
+            .map(|address| address.to_canonical())
+            .collect()
+    });
+    let peer = peer.to_canonical();
+    if !trusted.contains(&peer) {
+        return is_public_ip(peer).then_some(peer);
     }
-    None
+    // The explicitly trusted proxy must replace this header, not append to it.
+    let mut values = headers.get_all("x-lee-probe-client-ip").iter();
+    let observed = values.next()?.to_str().ok()?.trim().parse::<IpAddr>().ok()?.to_canonical();
+    (values.next().is_none() && is_public_ip(observed)).then_some(observed)
+}
+
+pub fn observe_peer(app: &App, id: i64, ip: IpAddr) -> bool {
+    let ip = ip.to_canonical();
+    if !is_public_ip(ip) {
+        return false;
+    }
+    let mut peers = app.ddns_peers.lock().unwrap_or_else(|e| e.into_inner());
+    let peer = peers.entry(id).or_insert(ObservedPeer { v4: None, v6: None });
+    let now = std::time::Instant::now();
+    match ip {
+        IpAddr::V4(ip) => remember_peer(&mut peer.v4, ip, now),
+        IpAddr::V6(ip) => remember_peer(&mut peer.v6, ip, now),
+    }
+}
+
+fn remember_peer<T: Copy + Eq>(
+    slot: &mut Option<(T, std::time::Instant)>,
+    ip: T,
+    now: std::time::Instant,
+) -> bool {
+    let changed = slot.is_none_or(|(last, at)| last != ip || now.duration_since(at) >= PEER_TTL);
+    *slot = Some((ip, now));
+    changed
+}
+
+fn dns_addresses(app: &App, node: &Node) -> (Option<Ipv4Addr>, Option<Ipv6Addr>) {
+    let peers = app.ddns_peers.lock().unwrap_or_else(|e| e.into_inner());
+    let peer = peers.get(&node.id);
+    let ipv4 = if node.ipv4_pin.trim().is_empty() {
+        peer.and_then(|p| p.v4).filter(|(_, at)| at.elapsed() < PEER_TTL).map(|(ip, _)| ip)
+    } else {
+        node.ipv4_pin.trim().parse().ok().filter(|ip| is_public_ipv4(*ip))
+    };
+    let ipv6 = if node.ipv6_pin.trim().is_empty() {
+        peer.and_then(|p| p.v6).filter(|(_, at)| at.elapsed() < PEER_TTL).map(|(ip, _)| ip)
+    } else {
+        node.ipv6_pin.trim().parse().ok().filter(|ip| is_public_ip(IpAddr::V6(*ip)))
+    };
+    (ipv4, ipv6)
 }
 
 /// RFC 3986 percent-encoding required by Aliyun OpenAPI RPC signatures.
@@ -102,8 +151,10 @@ fn split_sub_and_root<'a>(fqdn: &'a str, explicit_root: &'a str) -> Result<(&'a 
             return Ok(("@", root));
         }
         let suffix = format!(".{root}");
-        if fqdn.len() > suffix.len() && fqdn[fqdn.len() - suffix.len()..].eq_ignore_ascii_case(&suffix) {
-            return Ok((&fqdn[..fqdn.len() - suffix.len()], root));
+        if let Some(split) = fqdn.len().checked_sub(suffix.len()).filter(|&split| split > 0) {
+            if fqdn.get(split..).is_some_and(|tail| tail.eq_ignore_ascii_case(&suffix)) {
+                return Ok((&fqdn[..split], root));
+            }
         }
         return Ok((fqdn, root));
     }
@@ -114,11 +165,7 @@ fn split_sub_and_root<'a>(fqdn: &'a str, explicit_root: &'a str) -> Result<(&'a 
     if parts.len() == 2 {
         return Ok(("@", fqdn));
     }
-    let root_start = fqdn
-        .rmatch_indices('.')
-        .nth(1)
-        .map(|(idx, _)| idx + 1)
-        .unwrap_or(0);
+    let root_start = fqdn.rmatch_indices('.').nth(1).map(|(idx, _)| idx + 1).unwrap_or(0);
     let sub = fqdn[..root_start.saturating_sub(1)].trim();
     Ok((if sub.is_empty() { "@" } else { sub }, &fqdn[root_start..]))
 }
@@ -140,29 +187,22 @@ async fn sync_cloudflare(
         rfc3986_encode(rtype),
         rfc3986_encode(record_name.trim())
     );
-    let list_resp: serde_json::Value = tokio::time::timeout(
-        DDNS_TIMEOUT,
-        http.get(&list_url).bearer_auth(token.trim()).send(),
-    )
-    .await
-    .map_err(|_| anyhow!("Cloudflare API timeout"))??
-    .json()
-    .await?;
+    let list_resp: serde_json::Value =
+        tokio::time::timeout(DDNS_TIMEOUT, http.get(&list_url).bearer_auth(token.trim()).send())
+            .await
+            .map_err(|_| anyhow!("Cloudflare API timeout"))??
+            .json()
+            .await?;
 
     if list_resp.get("success").and_then(|v| v.as_bool()) != Some(true) {
         bail!("Cloudflare 查询记录失败");
     }
 
-    let existing = list_resp
-        .get("result")
-        .and_then(|v| v.as_array())
-        .and_then(|arr| arr.first());
+    let existing = list_resp.get("result").and_then(|v| v.as_array()).and_then(|arr| arr.first());
 
     if let Some(rec) = existing {
-        let rec_id = rec
-            .get("id")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| anyhow!("Cloudflare record missing id"))?;
+        let rec_id =
+            rec.get("id").and_then(|v| v.as_str()).ok_or_else(|| anyhow!("Cloudflare record missing id"))?;
         if rec.get("content").and_then(|v| v.as_str()) == Some(ip) {
             return Ok(());
         }
@@ -243,10 +283,7 @@ async fn sync_dnspod(
     .json()
     .await?;
 
-    let existing = list_resp
-        .get("records")
-        .and_then(|v| v.as_array())
-        .and_then(|arr| arr.first());
+    let existing = list_resp.get("records").and_then(|v| v.as_array()).and_then(|arr| arr.first());
 
     if let Some(rec) = existing {
         if rec.get("value").and_then(|v| v.as_str()) == Some(ip) {
@@ -321,11 +358,7 @@ async fn sync_aliyun(
     let query1 = build_aliyun_signed_query(
         ak_id,
         ak_secret,
-        &[
-            ("Action", "DescribeSubDomainRecords"),
-            ("SubDomain", record_name.trim()),
-            ("Type", rtype),
-        ],
+        &[("Action", "DescribeSubDomainRecords"), ("SubDomain", record_name.trim()), ("Type", rtype)],
         &ts,
         &nonce1,
     );
@@ -340,20 +373,16 @@ async fn sync_aliyun(
         bail!("阿里云查询失败: {code}");
     }
 
-    let existing = desc
-        .pointer("/DomainRecords/Record")
-        .and_then(|v| v.as_array())
-        .and_then(|arr| arr.first());
+    let existing =
+        desc.pointer("/DomainRecords/Record").and_then(|v| v.as_array()).and_then(|arr| arr.first());
 
     let nonce2 = hex::encode(rand::random::<[u8; 8]>());
     let query2 = if let Some(rec) = existing {
         if rec.get("Value").and_then(|v| v.as_str()) == Some(ip) {
             return Ok(());
         }
-        let rec_id = rec
-            .get("RecordId")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| anyhow!("Aliyun RecordId missing"))?;
+        let rec_id =
+            rec.get("RecordId").and_then(|v| v.as_str()).ok_or_else(|| anyhow!("Aliyun RecordId missing"))?;
         let rr = rec.get("RR").and_then(|v| v.as_str()).unwrap_or("@");
         build_aliyun_signed_query(
             ak_id,
@@ -398,7 +427,6 @@ async fn sync_aliyun(
 
 #[allow(clippy::too_many_arguments)]
 async fn sync_webhook(
-    http: &reqwest::Client,
     zone_id: &str,
     record_name: &str,
     token: &str,
@@ -414,11 +442,11 @@ async fn sync_webhook(
         .replace("{{ipv6}}", &rfc3986_encode(ipv6_str))
         .replace("{{domain}}", &rfc3986_encode(record_name.trim()))
         .replace("{{type}}", rtype);
-    if !crate::notify::valid_public_https_url(&rendered) {
-        bail!("Webhook DDNS 仅允许公网 HTTPS 地址");
-    }
+    let endpoint = crate::egress::public_https_url(&rendered)
+        .ok_or_else(|| anyhow!("Webhook DDNS 仅允许公网 HTTPS 地址"))?;
+    let http = crate::egress::public_client()?;
     let resp = if raw_tpl.contains("{{ip}}") || raw_tpl.contains("{{ipv4}}") || raw_tpl.contains("{{ipv6}}") {
-        tokio::time::timeout(DDNS_TIMEOUT, http.get(&rendered).send())
+        tokio::time::timeout(DDNS_TIMEOUT, http.get(endpoint.clone()).send())
             .await
             .map_err(|_| anyhow!("Webhook DDNS timeout"))??
     } else {
@@ -429,7 +457,7 @@ async fn sync_webhook(
             "ipv4": ipv4_str,
             "ipv6": ipv6_str,
         });
-        tokio::time::timeout(DDNS_TIMEOUT, http.post(&rendered).json(&payload).send())
+        tokio::time::timeout(DDNS_TIMEOUT, http.post(endpoint).json(&payload).send())
             .await
             .map_err(|_| anyhow!("Webhook DDNS timeout"))??
     };
@@ -439,13 +467,11 @@ async fn sync_webhook(
     Ok(())
 }
 
-pub async fn execute_rule_sync(app: &App, rule: &DdnsRuleRow) -> Result<String> {
-    let node = app
-        .db
-        .node(rule.node_id)?
-        .ok_or_else(|| anyhow!("关联节点不存在"))?;
-    let v4 = node_ddns_ipv4(&node).map(|ip| ip.to_string()).unwrap_or_default();
-    let v6 = node_ddns_ipv6(&node).map(|ip| ip.to_string()).unwrap_or_default();
+async fn execute_rule_sync(app: &App, rule: &DdnsRuleRow) -> Result<(String, String)> {
+    let node = app.db.node(rule.node_id)?.ok_or_else(|| anyhow!("关联节点不存在"))?;
+    let (observed_v4, observed_v6) = dns_addresses(app, &node);
+    let v4 = observed_v4.map(|ip| ip.to_string()).unwrap_or_default();
+    let v6 = observed_v6.map(|ip| ip.to_string()).unwrap_or_default();
 
     let mut targets: Vec<(&str, &str)> = Vec::new();
     match rule.ip_mode.as_str() {
@@ -475,65 +501,91 @@ pub async fn execute_rule_sync(app: &App, rule: &DdnsRuleRow) -> Result<String> 
     }
 
     let mut synced = Vec::new();
+    let mut errors = Vec::new();
     for (rtype, ip) in targets {
-        match rule.provider.as_str() {
-            "cloudflare" => {
-                sync_cloudflare(&app.http, &rule.zone_id, &rule.record_name, &rule.token, rtype, ip).await?;
+        let operation = async {
+            match rule.provider.as_str() {
+                "cloudflare" => {
+                    sync_cloudflare(&app.http, &rule.zone_id, &rule.record_name, &rule.token, rtype, ip).await
+                }
+                "dnspod" => {
+                    sync_dnspod(&app.http, &rule.zone_id, &rule.record_name, &rule.token, rtype, ip).await
+                }
+                "aliyun" => {
+                    sync_aliyun(&app.http, &rule.zone_id, &rule.record_name, &rule.token, rtype, ip).await
+                }
+                "webhook" => {
+                    sync_webhook(&rule.zone_id, &rule.record_name, &rule.token, rtype, ip, &v4, &v6).await
+                }
+                _ => Err(anyhow!("不支持的 DDNS 服务商")),
             }
-            "dnspod" => {
-                sync_dnspod(&app.http, &rule.zone_id, &rule.record_name, &rule.token, rtype, ip).await?;
-            }
-            "aliyun" => {
-                sync_aliyun(&app.http, &rule.zone_id, &rule.record_name, &rule.token, rtype, ip).await?;
-            }
-            "webhook" => {
-                sync_webhook(
-                    &app.http,
-                    &rule.zone_id,
-                    &rule.record_name,
-                    &rule.token,
-                    rtype,
-                    ip,
-                    &v4,
-                    &v6,
-                )
-                .await?;
-            }
-            other => bail!("不支持的 DDNS 服务商: {other}"),
+        };
+        match tokio::time::timeout(DDNS_TIMEOUT * 3, operation).await {
+            Ok(Ok(())) => synced.push(ip.to_owned()),
+            Ok(Err(error)) => errors.push(format!("{rtype}: {error}")),
+            Err(_) => errors.push(format!("{rtype}: 同步超时")),
         }
-        synced.push(ip.to_owned());
     }
-    Ok(synced.join(","))
+    Ok((synced.join(","), errors.join("；")))
 }
 
-pub async fn sync_rule_and_record(app: &App, rule: &DdnsRuleRow) -> Result<String> {
-    let now = Utc::now().timestamp();
-    match execute_rule_sync(app, rule).await {
-        Ok(ip_str) => {
-            let _ = app.db.save_ddns_sync_result(rule.id, &ip_str, now, "");
-            Ok(ip_str)
-        }
-        Err(e) => {
-            let msg = e.to_string();
-            let _ = app.db.save_ddns_sync_result(rule.id, "", now, &msg);
-            Err(e)
-        }
+// Every caller holds DNS_UPDATE, and reloads the rule after taking the permit.
+async fn sync_rule_and_record(app: &App, id: i64) -> Result<String> {
+    let rule = app.db.ddns_rule(id)?.ok_or_else(|| anyhow!("DDNS 规则不存在"))?;
+    if !rule.enabled {
+        bail!("DDNS 规则已停用");
     }
+    let (ips, error) = match execute_rule_sync(app, &rule).await {
+        Ok(state) => state,
+        Err(error) => (String::new(), error.to_string()),
+    };
+    app.db.save_ddns_sync_result(rule.id, &ips, Utc::now().timestamp(), &error)?;
+    if !error.is_empty() {
+        bail!("{error}");
+    }
+    Ok(ips)
 }
 
 pub fn trigger_for_node(app: Shared, node_id: i64) {
+    let Ok(permit) = DNS_UPDATE.try_acquire() else { return };
     let Ok(rules) = app.db.ddns_rules_for_node(node_id) else { return };
     if rules.is_empty() {
         return;
     }
     tokio::spawn(async move {
+        let _permit = permit;
         for rule in rules {
-            let _ = sync_rule_and_record(&app, &rule).await;
+            let _ = sync_rule_and_record(&app, rule.id).await;
         }
     });
 }
 
-// ---- HTTP Handlers ----
+pub async fn reconcile(app: Shared) {
+    use std::time::Instant;
+
+    let mut tick = tokio::time::interval(Duration::from_secs(30));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tick.tick().await;
+        {
+            let now = Instant::now();
+            app.ddns_peers.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, peer| {
+                peer.v4.is_some_and(|(_, at)| now.duration_since(at) < PEER_TTL)
+                    || peer.v6.is_some_and(|(_, at)| now.duration_since(at) < PEER_TTL)
+            });
+        }
+        let Ok(rules) = app.db.ddns_rules() else { continue };
+        let now = Utc::now().timestamp();
+        for rule in rules {
+            let interval = if rule.last_error.is_empty() { RECONCILE_SECS } else { 60 };
+            if !rule.enabled || now.saturating_sub(rule.last_sync_at) < interval {
+                continue;
+            }
+            let Ok(_permit) = DNS_UPDATE.acquire().await else { return };
+            let _ = sync_rule_and_record(&app, rule.id).await;
+        }
+    }
+}
 
 fn default_provider() -> String {
     "cloudflare".into()
@@ -638,12 +690,7 @@ pub async fn create_ddns_rule(
     };
     let row = app.db.ddns_rule(id).ok().flatten();
     if input.enabled {
-        let hub = app.clone();
-        tokio::spawn(async move {
-            if let Ok(Some(rule)) = hub.db.ddns_rule(id) {
-                let _ = sync_rule_and_record(&hub, &rule).await;
-            }
-        });
+        trigger_for_node(app.clone(), input.node_id);
     }
     match row {
         Some(r) => Json(r).into_response(),
@@ -665,18 +712,26 @@ pub async fn update_ddns_rule(
         Ok(v) => v,
         Err(r) => return r,
     };
+    let Ok(Ok(permit)) = tokio::time::timeout(DDNS_TIMEOUT, DNS_UPDATE.acquire()).await else {
+        return answer(StatusCode::SERVICE_UNAVAILABLE, "DDNS 同步进行中，请稍后重试");
+    };
     match app.db.update_ddns_rule(id, &input) {
-        Ok(true) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Ok(true) => {
+            drop(permit);
+            if input.enabled {
+                trigger_for_node(app, input.node_id);
+            }
+            Json(serde_json::json!({ "ok": true })).into_response()
+        }
         Ok(false) => StatusCode::NOT_FOUND.into_response(),
         Err(e) => err(e),
     }
 }
 
-pub async fn delete_ddns_rule(
-    _: Admin,
-    State(app): State<Shared>,
-    Path(id): Path<i64>,
-) -> Response {
+pub async fn delete_ddns_rule(_: Admin, State(app): State<Shared>, Path(id): Path<i64>) -> Response {
+    let Ok(Ok(_permit)) = tokio::time::timeout(DDNS_TIMEOUT, DNS_UPDATE.acquire()).await else {
+        return answer(StatusCode::SERVICE_UNAVAILABLE, "DDNS 同步进行中，请稍后重试");
+    };
     match app.db.delete_ddns_rule(id) {
         Ok(true) => Json(serde_json::json!({ "ok": true })).into_response(),
         Ok(false) => StatusCode::NOT_FOUND.into_response(),
@@ -684,17 +739,11 @@ pub async fn delete_ddns_rule(
     }
 }
 
-pub async fn sync_ddns_rule_now(
-    _: Admin,
-    State(app): State<Shared>,
-    Path(id): Path<i64>,
-) -> Response {
-    let rule = match app.db.ddns_rule(id) {
-        Ok(Some(r)) => r,
-        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
-        Err(e) => return err(e),
+pub async fn sync_ddns_rule_now(_: Admin, State(app): State<Shared>, Path(id): Path<i64>) -> Response {
+    let Ok(Ok(_permit)) = tokio::time::timeout(DDNS_TIMEOUT, DNS_UPDATE.acquire()).await else {
+        return answer(StatusCode::SERVICE_UNAVAILABLE, "DDNS 同步进行中，请稍后重试");
     };
-    match sync_rule_and_record(&app, &rule).await {
+    match sync_rule_and_record(&app, id).await {
         Ok(ip) => Json(serde_json::json!({ "ok": true, "ip": ip })).into_response(),
         Err(e) => answer(StatusCode::BAD_GATEWAY, e.to_string()),
     }

@@ -2,22 +2,49 @@ import { provisioningSite } from "./api.ts"
 
 export type CommandPlatform = "unix" | "windows"
 
+const releaseKey = [
+  "-----BEGIN PUBLIC KEY-----",
+  "MCowBQYDK2VwAyEAXAlwfRSPPOCakPe7Bf0ty/Usd4RwVf4veSz+FFfrG6U=",
+  "-----END PUBLIC KEY-----",
+]
+
+const shellQuote = (word: string) => `'${word.replaceAll("'", "'\\''")}'`
+const psQuote = (word: string) => `'${word.replaceAll("'", "''")}'`
+
 function scriptCommand(site: string, args: (site: string) => string[]) {
   site = provisioningSite(site)
-  return site && `curl -fsSL ${site}/install.sh | sh -s -- ${args(site).join(" ")}`
+  if (!site) return ""
+  const url = shellQuote(`${site}/install.sh`)
+  return [
+    '(set -eu; stage=$(mktemp -d); trap \'rm -f "$stage/install.sh" "$stage/install.sig" "$stage/release.pem"; rmdir "$stage"\' EXIT;',
+    `curl -fsSL --proto '=https' --proto-redir '=https' ${url} -o "$stage/install.sh";`,
+    `curl -fsSL --proto '=https' --proto-redir '=https' ${shellQuote(`${site}/install.sh.sig`)} -o "$stage/install.sig";`,
+    `printf '%s\\n' ${releaseKey.map(shellQuote).join(" ")} > "$stage/release.pem";`,
+    'openssl pkeyutl -verify -rawin -pubin -inkey "$stage/release.pem" -in "$stage/install.sh" -sigfile "$stage/install.sig";',
+    `sh "$stage/install.sh" ${args(site).join(" ")})`,
+  ].join(" ")
 }
 
 function psScriptCommand(site: string, args: (site: string) => string[]) {
   site = provisioningSite(site)
   if (!site) return ""
-  const suffix = args(site).join(" ")
-  return `powershell -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm '${site}/install.ps1'))) ${suffix}"`
+  return [
+    "& { $ErrorActionPreference = 'Stop'; $stage = Join-Path $env:LOCALAPPDATA ([Guid]::NewGuid().ToString('N'));",
+    "try { [void][IO.Directory]::CreateDirectory($stage); $script = Join-Path $stage 'install.ps1'; $sig = Join-Path $stage 'install.sig'; $pub = Join-Path $stage 'release.pem';",
+    `Invoke-WebRequest -Uri ${psQuote(`${site}/install.ps1`)} -OutFile $script -UseBasicParsing -MaximumRedirection 0;`,
+    `Invoke-WebRequest -Uri ${psQuote(`${site}/install.ps1.sig`)} -OutFile $sig -UseBasicParsing -MaximumRedirection 0;`,
+    `@(${releaseKey.map(psQuote).join(",")}) | Set-Content -LiteralPath $pub -Encoding Ascii;`,
+    "& openssl.exe pkeyutl -verify -rawin -pubin -inkey $pub -in $script -sigfile $sig; if ($LASTEXITCODE -ne 0) { throw 'Invalid installer signature' };",
+    `& ([scriptblock]::Create([IO.File]::ReadAllText($script))) ${args(site).join(" ")};`,
+    "} finally { if (Test-Path -LiteralPath $stage) { Get-ChildItem -LiteralPath $stage -File | Remove-Item -Force; Remove-Item -LiteralPath $stage -Force } } }",
+  ].join(" ")
 }
 
 const SAFE_PUBKEY = /^[A-Za-z0-9+/=_-]{32,128}$/
 
 function pubkeyArg(pubkey: string | undefined, ps = false) {
   const clean = pubkey?.trim() ?? ""
+  if (pubkey === "") return [ps ? "-AdminPubkey ''" : "--admin-pubkey ''"]
   if (!clean || !SAFE_PUBKEY.test(clean)) return []
   return [ps ? `-AdminPubkey '${clean}'` : `--admin-pubkey ${clean}`]
 }
@@ -32,16 +59,16 @@ export function installCommand(
 ) {
   if (platform === "windows") {
     return psScriptCommand(site, (s) => [
-      `-Server '${s}'`,
-      `-Token '${token}'`,
+      `-Server ${psQuote(s)}`,
+      `-Token ${psQuote(token)}`,
       ...psIntervalArg(seconds),
       ...psIfaceArg(iface),
       ...pubkeyArg(adminPubkey, true),
     ])
   }
   return scriptCommand(site, (s) => [
-    `--server ${s}`,
-    `--token ${token}`,
+    `--server ${shellQuote(s)}`,
+    `--token ${shellQuote(token)}`,
     ...intervalArg(seconds),
     ...ifaceArg(iface),
     ...pubkeyArg(adminPubkey, false),
@@ -57,11 +84,11 @@ function psIntervalArg(seconds: number | undefined) {
 }
 
 function ifaceArg(iface: string | undefined) {
-  return iface === undefined ? [] : [`--iface ${iface || "''"}`]
+  return iface === undefined ? [] : [`--iface ${shellQuote(iface)}`]
 }
 
 function psIfaceArg(iface: string | undefined) {
-  return iface === undefined ? [] : [`-Iface '${iface}'`]
+  return iface === undefined ? [] : [`-Iface ${psQuote(iface)}`]
 }
 
 export function registerCommand(
@@ -74,16 +101,16 @@ export function registerCommand(
 ) {
   if (platform === "windows") {
     return psScriptCommand(site, (s) => [
-      `-Server '${s}'`,
-      `-Register '${key}'`,
+      `-Server ${psQuote(s)}`,
+      `-Register ${psQuote(key)}`,
       ...psIntervalArg(seconds),
       ...psIfaceArg(iface),
       ...pubkeyArg(adminPubkey, true),
     ])
   }
   return scriptCommand(site, (s) => [
-    `--server ${s}`,
-    `--register ${key}`,
+    `--server ${shellQuote(s)}`,
+    `--register ${shellQuote(key)}`,
     ...intervalArg(seconds),
     ...ifaceArg(iface),
     ...pubkeyArg(adminPubkey, false),

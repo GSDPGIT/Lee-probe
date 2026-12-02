@@ -10,6 +10,10 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { api, type Me, provisionRefusal, refreshNodes, useNodesStatus, type UserRole } from "@/lib/api"
 
+import { clearSessionPrivateKey } from "@/lib/ed25519"
+
+clearSessionPrivateKey()
+
 export type { Me }
 type ThemeMode = "light" | "dark" | "system"
 
@@ -187,6 +191,7 @@ export default function App() {
   }
 
   async function signOut() {
+    clearSessionPrivateKey()
     await api("/auth/logout", { method: "POST" }).catch(() => {})
     location.href = "/"
   }

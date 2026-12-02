@@ -57,6 +57,8 @@ struct Args {
     allow_private_ping: bool,
     use_cbor: bool,
     admin_pubkey: Option<[u8; 32]>,
+    ops_state_dir: Option<std::path::PathBuf>,
+    ops_restart_allowlist: Vec<String>,
     #[cfg(windows)]
     service: bool,
 }
@@ -134,7 +136,10 @@ fn parse_args() -> Result<Args> {
     #[cfg(windows)]
     let mut service = false;
 
-    let mut it = std::env::args().skip(1);
+    let mut it = std::env::args().skip(1).peekable();
+    if it.peek().is_some_and(|arg| arg == "ops-identity") {
+        it.next();
+    }
     while let Some(arg) = it.next() {
         let mut value = || it.next().unwrap_or_else(|| usage());
         match arg.as_str() {
@@ -202,6 +207,10 @@ fn parse_args() -> Result<Args> {
         allow_private_ping,
         use_cbor,
         admin_pubkey,
+        ops_state_dir: lookup("MONITOR_OPS_STATE_DIR").map(std::path::PathBuf::from),
+        ops_restart_allowlist: lookup("MONITOR_OPS_RESTART_ALLOWLIST")
+            .map(|value| value.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect())
+            .unwrap_or_default(),
         #[cfg(windows)]
         service,
     })
@@ -559,7 +568,7 @@ struct ReportView<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     ssh_failed: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    ssh_alert_ip: Option<&'a str>,
+    ssh_status: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     ups: Option<&'a UpsInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -638,7 +647,7 @@ impl Sticky {
                 .ssh_failed
                 .filter(|&n| n > 0)
                 .and_then(|v| take_copy(mask, sent, BIT_SSH_FAILED, &mut p.ssh_failed, v)),
-            ssh_alert_ip: m.ssh_alert_ip.as_deref().filter(|s| !s.is_empty()),
+            ssh_status: m.ssh_status,
             ups: take_opt_ref(mask, sent, BIT_UPS, &mut p.ups, m.ups.as_ref()),
             zfs: take_slice(mask, sent, BIT_ZFS, &mut p.zfs, &m.zfs),
         };
@@ -757,8 +766,36 @@ fn remaining(last_frame: Instant) -> Duration {
 
 fn main() -> Result<()> {
     let _ = rustls::crypto::ring::default_provider().install_default();
+    let cli: Vec<_> = std::env::args().skip(1).collect();
+    match cli.first().map(String::as_str) {
+        Some("ops-keygen") => {
+            anyhow::ensure!(cli.len() == 2, "usage: monitor-agent ops-keygen <new-key.pem>");
+            return ops::generate_signing_key(std::path::Path::new(&cli[1]));
+        }
+        Some("ops-sign") => {
+            anyhow::ensure!(
+                (4..=5).contains(&cli.len()),
+                "usage: monitor-agent ops-sign <key.pem> <trusted-node-identity.json> <action> [target]"
+            );
+            return ops::sign_operation(
+                std::path::Path::new(&cli[1]),
+                std::path::Path::new(&cli[2]),
+                &cli[3],
+                cli.get(4).map_or("", String::as_str),
+            );
+        }
+        _ => {}
+    }
     let args = parse_args()?;
     let url = ws_url(&args.server, args.insecure)?;
+    if cli.first().is_some_and(|arg| arg == "ops-identity") {
+        let dir = args.ops_state_dir.as_deref().context("set MONITOR_OPS_STATE_DIR")?;
+        let installation = ops::installation_id(dir, false)
+            .context("run the Agent once before exporting its operations identity")?;
+        let identity = ops::OpsIdentity::new(&args.token, &url, &installation);
+        println!("{}", serde_json::to_string(&identity)?);
+        return Ok(());
+    }
 
     #[cfg(windows)]
     if args.service {
@@ -768,7 +805,10 @@ fn main() -> Result<()> {
                 .max_blocking_threads(4)
                 .build()
             {
-                let _ = rt.block_on(run(args, url, stop_rx));
+                if let Err(err) = rt.block_on(run(args, url, stop_rx)) {
+                    eprintln!("Windows Agent stopped: {err:#}");
+                }
+                rt.shutdown_timeout(Duration::from_secs(3));
             }
         });
     }
@@ -807,12 +847,38 @@ async fn run(args: Args, url: String, mut stop_rx: watch::Receiver<bool>) -> Res
     }
 
     let mut collector = Collector::new(args.ifaces);
+    #[cfg(windows)]
+    {
+        let deadline = Instant::now() + Duration::from_millis(500);
+        while !collector.disk_metrics_ready() && Instant::now() < deadline && !*stop_rx.borrow() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
     let counted = collector.counted_ifaces();
     eprintln!(
         "counting traffic on: {}",
         if counted.is_empty() { "none".to_owned() } else { counted.join(" ") }
     );
-    let mut ops_verifier = ops::OpsVerifier::new(args.admin_pubkey);
+    let identity = if args.admin_pubkey.is_some() {
+        args.ops_state_dir.as_deref().and_then(|dir| match ops::installation_id(dir, true) {
+            Ok(installation) => Some(ops::OpsIdentity::new(&args.token, &url, &installation)),
+            Err(err) => {
+                eprintln!("signed operations unavailable: {err:#}");
+                None
+            }
+        })
+    } else {
+        None
+    };
+    let identity = identity.unwrap_or_else(|| ops::OpsIdentity { node: String::new(), deployment: String::new() });
+    let ssh_state = homelab::new_shared_homelab(args.ops_state_dir.as_deref());
+    let ops_verifier = Arc::new(ops::OpsVerifier::new(
+        args.admin_pubkey,
+        identity.clone(),
+        args.ops_state_dir,
+        args.ops_restart_allowlist,
+    ));
+    let ops_slots = Arc::new(tokio::sync::Semaphore::new(1));
     let mut wait = 0u64;
 
     loop {
@@ -822,10 +888,9 @@ async fn run(args: Args, url: String, mut stop_rx: watch::Receiver<bool>) -> Res
         let mut connected = None;
         let session_res = session(
             &url,
-            &args.server,
             &args.token,
             &mut collector,
-            &mut ops_verifier,
+            (&ops_verifier, &identity, &ops_slots, &ssh_state),
             args.interval,
             args.allow_private_ping,
             args.use_cbor,
@@ -887,10 +952,14 @@ struct ProbeContext {
 #[allow(clippy::too_many_arguments)]
 async fn session(
     url: &str,
-    server_url: &str,
     token: &str,
     collector: &mut Collector,
-    ops_verifier: &mut ops::OpsVerifier,
+    ops_context: (
+        &Arc<ops::OpsVerifier>,
+        &ops::OpsIdentity,
+        &Arc<tokio::sync::Semaphore>,
+        &homelab::SharedHomelab,
+    ),
     interval: u64,
     allow_private_ping: bool,
     use_cbor: bool,
@@ -923,9 +992,12 @@ async fn session(
         .context("handshake")?;
         anyhow::Ok((ws, peer))
     };
-    let (mut ws, peer) = tokio::time::timeout(CONNECT_DEADLINE, connect)
-        .await
-        .map_err(|_| anyhow!("no connection after {}s", CONNECT_DEADLINE.as_secs()))??;
+    let (mut ws, peer) = tokio::select! {
+        result = tokio::time::timeout(CONNECT_DEADLINE, connect) => {
+            result.map_err(|_| anyhow!("no connection after {}s", CONNECT_DEADLINE.as_secs()))??
+        }
+        _ = stop_rx.changed() => return Ok(()),
+    };
     eprintln!("connected to {peer}");
     *connected = Some(Instant::now());
 
@@ -950,13 +1022,18 @@ async fn session(
         disk_total: caps[2].1,
     };
     send(&mut ws, notify("hello", &hello, use_cbor)?, remaining(last_frame)).await?;
+    let (ops_verifier, ops_identity, ops_slots, homelab_state) = ops_context;
+    ops_verifier.mark_connected();
+    if ops_verifier.available() {
+        send(&mut ws, notify("ops_identity", ops_identity, use_cbor)?, remaining(last_frame)).await?;
+    }
 
     let (result_tx, mut result_rx) = mpsc::channel::<Message>(64);
     let mut ping_tasks: Vec<(PingTask, &'static str, tokio::task::JoinHandle<()>)> = Vec::new();
     let mut inspector_handles: Vec<tokio::task::JoinHandle<()>> = Vec::new();
     let inspector_state = inspect::new_shared_inspector();
     let mut homelab_handles: Vec<tokio::task::JoinHandle<()>> = Vec::new();
-    let homelab_state = homelab::new_shared_homelab();
+    let mut next_ssh_send = Instant::now();
     let mut last_node_cfg: Option<inspect::NodeConfig> = None;
     let mut sticky = Sticky::default();
     let mut report_buf = Vec::with_capacity(512);
@@ -983,12 +1060,26 @@ async fn session(
                 metrics.services = snap.services;
                 metrics.routes = snap.routes;
                 metrics.unlocks = snap.unlocks;
-                let hl = homelab::take_snapshot(&homelab_state);
-                metrics.pve = hl.pve;
-                metrics.ssh_failed = hl.ssh_failed;
-                metrics.ssh_alert_ip = hl.ssh_alert_ip;
-                metrics.ups = hl.ups;
-                metrics.zfs = hl.zfs;
+                if let Some(cfg) = &last_node_cfg {
+                    let hl = homelab::take_snapshot(homelab_state);
+                    if cfg.enable_homelab {
+                        metrics.pve = hl.pve;
+                        metrics.ups = hl.ups;
+                        metrics.zfs = hl.zfs;
+                    }
+                    if cfg.enable_ssh_audit {
+                        metrics.ssh_failed = hl.ssh_failed;
+                        metrics.ssh_status = hl.ssh_status;
+                        if Instant::now() >= next_ssh_send {
+                            if let Some(event) = homelab::pending_ssh_event(homelab_state) {
+                                if let Err(e) = send(&mut ws, notify("ssh_event", event, use_cbor)?, remaining(last_frame)).await {
+                                    break Err(e);
+                                }
+                                next_ssh_send = Instant::now() + Duration::from_secs(15);
+                            }
+                        }
+                    }
+                }
                 let msg = sticky.encode_report(&metrics, &mut report_buf, use_cbor)?;
                 if let Err(e) = send(&mut ws, msg, remaining(last_frame)).await { break Err(e); }
             }
@@ -1039,10 +1130,13 @@ async fn session(
                             sticky = Sticky::new(caps.sticky);
                         }
                     } else if rpc.method == "node_config" {
+                        let revision = rpc.params.get("revision").and_then(serde_json::Value::as_str).map(str::to_owned);
                         if let Ok(cfg) = serde_json::from_value::<inspect::NodeConfig>(rpc.params) {
                             if last_node_cfg.as_ref() != Some(&cfg) {
                                 let enable_ssh = cfg.enable_ssh_audit;
                                 let enable_hl = cfg.enable_homelab;
+                                let lab_changed = last_node_cfg.as_ref().is_none_or(|previous|
+                                    [previous.enable_ssh_audit, previous.enable_homelab] != [enable_ssh, enable_hl]);
                                 last_node_cfg = Some(cfg.clone());
                                 inspect::respawn_inspector(
                                     &mut inspector_handles,
@@ -1050,18 +1144,40 @@ async fn session(
                                     &inspector_state,
                                     &shared_tls,
                                 );
-                                homelab::respawn_homelab(
-                                    &mut homelab_handles,
-                                    enable_ssh,
-                                    enable_hl,
-                                    &homelab_state,
-                                );
+                                if lab_changed {
+                                    homelab::respawn_homelab(
+                                        &mut homelab_handles,
+                                        enable_ssh,
+                                        enable_hl,
+                                        homelab_state,
+                                    );
+                                }
                             }
+                            if let Some(revision) = revision {
+                                let ack = serde_json::json!({"revision": revision});
+                                if let Err(e) = send(&mut ws, notify("node_config_ack", ack, use_cbor)?, remaining(last_frame)).await {
+                                    break Err(e);
+                                }
+                            }
+                        }
+                    } else if rpc.method == "ssh_event_ack" {
+                        if let Some(id) = rpc.params.get("id").and_then(serde_json::Value::as_str) {
+                            homelab::acknowledge_ssh_event(homelab_state, id);
+                            next_ssh_send = Instant::now();
                         }
                     } else if rpc.method == "ops_exec" {
                         if let Ok(params) = serde_json::from_value::<ops::OpsExecParams>(rpc.params) {
-                            let reply = ops::handle_ops_exec(ops_verifier, params, server_url).await;
-                            if let Ok(msg) = notify("ops_result", &reply, use_cbor) {
+                            if let Ok(permit) = Arc::clone(ops_slots).try_acquire_owned() {
+                                let verifier = Arc::clone(ops_verifier);
+                                let replies = result_tx.clone();
+                                tokio::spawn(async move {
+                                    let reply = ops::handle_ops_exec(&verifier, params).await;
+                                    drop(permit);
+                                    if let Ok(msg) = notify("ops_result", &reply, use_cbor) {
+                                        let _ = replies.send(msg).await;
+                                    }
+                                });
+                            } else if let Ok(msg) = notify("ops_result", ops::busy_result(&params), use_cbor) {
                                 if let Err(e) = send(&mut ws, msg, remaining(last_frame)).await {
                                     break Err(e);
                                 }
@@ -1615,7 +1731,7 @@ mod tests {
                 qemu_total: 1,
             }),
             ssh_failed: Some(7),
-            ssh_alert_ip: None,
+            ssh_status: None,
             ups: None,
             zfs: Vec::new(),
         };
