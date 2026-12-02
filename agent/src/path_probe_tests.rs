@@ -274,7 +274,7 @@ async fn fixed_tcp_forwarder_can_rewrite_the_observed_peer_address() {
         let shared = base64::engine::general_purpose::STANDARD.encode([9; 32]);
 
         let unreachable = {
-            let listener = TcpListener::bind("127.0.0.2:0").await.unwrap();
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             listener.local_addr().unwrap()
         };
         let config = serde_json::json!({
