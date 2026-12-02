@@ -128,6 +128,23 @@ jobs:
           path: bin
           merge-multiple: true
 
+      - name: Build portable container archives
+        run: |
+          set -euo pipefail
+          cp bin/monitor-hub-x86_64-unknown-linux-musl monitor-hub-amd64
+          cp bin/monitor-hub-aarch64-unknown-linux-musl monitor-hub-arm64
+          docker buildx create --use --driver docker-container
+          VERSION="${GITHUB_REF_NAME#v}"
+          for arch in amd64 arm64; do
+            docker buildx build --platform "linux/$arch" \
+              --output "type=docker,dest=$RUNNER_TEMP/lee-probe-$arch.tar" \
+              --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+              --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+              --label "org.opencontainers.image.version=$VERSION" \
+              -t "lee-probe:$VERSION" .
+            gzip -n < "$RUNNER_TEMP/lee-probe-$arch.tar" > "bin/lee-probe-container-linux-$arch.tar.gz"
+          done
+
       - name: Sign release artifacts
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_ED25519_PRIVATE_KEY_PEM }}
@@ -155,12 +172,14 @@ jobs:
             grep -Fx "version = \"${GITHUB_REF_NAME#v}\"" "$manifest" >/dev/null ||
               { echo "The tag does not match $manifest" >&2; exit 1; }
           done
-          cp install.sh install.ps1 install-hub.sh bin/
+          cp install.sh install.ps1 install-hub.sh compose.yaml bin/
           cd bin
           printf '%s\n' "$GITHUB_REF_NAME" > release-version.txt
-          sha256sum monitor-hub-* monitor-agent-* install.sh install.ps1 install-hub.sh release-version.txt > sha256sums.txt
+          sha256sum monitor-hub-* monitor-agent-* install.sh install.ps1 install-hub.sh \
+            compose.yaml lee-probe-container-linux-*.tar.gz release-version.txt > sha256sums.txt
           sha256sum -c sha256sums.txt
-          for file in monitor-hub-* monitor-agent-* install.sh install.ps1 install-hub.sh sha256sums.txt; do
+          for file in monitor-hub-* monitor-agent-* install.sh install.ps1 install-hub.sh \
+            compose.yaml lee-probe-container-linux-*.tar.gz sha256sums.txt; do
             openssl pkeyutl -sign -rawin -inkey "$key" -in "$file" -out "$file.sig"
             openssl pkeyutl -verify -rawin -pubin -inkey "$pub" -in "$file" -sigfile "$file.sig" >/dev/null
           done
@@ -174,32 +193,30 @@ jobs:
       - name: Test signed Hub and Agent systemd lifecycle
         run: sudo sh scripts/installer-smoke.sh bin
 
-      - name: Push and test versioned container image
+      - name: Test signed portable Compose deployment
         run: |
-          cp bin/monitor-hub-x86_64-unknown-linux-musl monitor-hub-amd64
-          cp bin/monitor-hub-aarch64-unknown-linux-musl monitor-hub-arm64
-          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           VERSION="${GITHUB_REF_NAME#v}"
-          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
-          docker buildx create --use --driver docker-container
-          docker buildx build --platform linux/amd64,linux/arm64 --push \
-            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-            --label "org.opencontainers.image.version=$VERSION" \
-            -t "$IMAGE:$VERSION" .
-          docker run --rm --entrypoint /monitor-hub "$IMAGE:$VERSION" --version | grep -Fx "$VERSION"
-          export LEE_PROBE_IMAGE="$IMAGE:$VERSION"
+          docker load -i bin/lee-probe-container-linux-amd64.tar.gz
+          docker run --rm --entrypoint /monitor-hub "lee-probe:$VERSION" --version | grep -Fx "$VERSION"
+          export LEE_PROBE_IMAGE="lee-probe:$VERSION"
           trap 'docker compose down --volumes' EXIT
-          docker compose up -d --wait --wait-timeout 75
+          docker compose up --pull never -d --wait --wait-timeout 75
           curl -fsS -o /dev/null http://127.0.0.1:28080/healthz
-        env:
-          GH_TOKEN: ${{ github.token }}
+
       - name: Publish signed release
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" bin/* --verify-tag --generate-notes --repo "$GITHUB_REPOSITORY"
-      - name: Promote verified container image
+      - name: Publish registry image
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
+          printf '%s\n' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           VERSION="${GITHUB_REF_NAME#v}"
           IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
-          docker buildx imagetools create -t "$IMAGE:latest" "$IMAGE:$VERSION"
+          docker buildx build --platform linux/amd64,linux/arm64 --push \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=$VERSION" \
+            -t "$IMAGE:$VERSION" -t "$IMAGE:latest" .

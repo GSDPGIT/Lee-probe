@@ -1,6 +1,6 @@
 services:
   hub:
-    image: "${LEE_PROBE_IMAGE:-ghcr.io/gsdpgit/lee-probe:5.1.1}"
+    image: "${LEE_PROBE_IMAGE:-lee-probe:5.1.2}"
     restart: unless-stopped
     command: ["--listen", "0.0.0.0:28080", "--site", "${LEE_PROBE_SITE:-}"]
     ports:

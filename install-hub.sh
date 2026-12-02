@@ -97,13 +97,15 @@ valid_version() {
 }
 
 lock_install() {
-	[ ! -L /opt ] && [ ! -L "$ROOT" ] || die "安装目录不能是符号链接：$ROOT"
-	install -d -m 0755 "$ROOT"
-	[ "$(stat -c '%u' "$ROOT")" = 0 ] || die "安装目录必须由 root 拥有：$ROOT"
-	mode="$(stat -c '%a' "$ROOT")"
-	case "$mode" in *[2367]? | *[2367]) die "安装目录不能允许组或其他用户写入：$ROOT" ;; esac
+	for directory in /opt "$ROOT"; do
+		[ ! -L "$directory" ] || die "安装目录不能是符号链接：$directory"
+		[ -d "$directory" ] || install -d -m 0755 "$directory"
+		[ "$(stat -c '%u' "$directory")" = 0 ] || die "安装目录必须由 root 拥有：$directory"
+		mode="$(stat -c '%a' "$directory")"
+		case "$mode" in *[2367]? | *[2367]) die "安装目录不能允许组或其他用户写入：$directory" ;; esac
+	done
 	[ ! -L "$ROOT/.hub-install.lock" ] &&
-		{ [ ! -e "$ROOT/.hub-install.lock" ] || [ -f "$ROOT/.hub-install.lock" ]; } || die "安装锁不能是符号链接"
+		{ [ ! -e "$ROOT/.hub-install.lock" ] || [ -f "$ROOT/.hub-install.lock" ]; } || die "安装锁路径不安全"
 	exec 9>"$ROOT/.hub-install.lock"
 	flock -n 9 || die "另一个 Hub 安装、恢复或卸载正在运行"
 }
@@ -621,7 +623,7 @@ monitor hub 安装器
 
   sudo ./install-hub.sh                有终端时给菜单，否则按默认安装
   sudo ./install-hub.sh --port 8443    指定端口安装
-  sudo ./install-hub.sh --version v5.1.1 --yes
+  sudo ./install-hub.sh --version v5.1.2 --yes
                                        安装指定的签名版本
   sudo ./install-hub.sh --bundle DIR --yes
                                        从本地目录安装并验证发行签名

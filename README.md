@@ -40,7 +40,7 @@
 准备 systemd、curl、OpenSSL 3、coreutils 和 util-linux。从可信项目源取得下列发行公钥，保存为 `leep-release.pem`。将 `VERSION` 换成 GitHub Releases 上实际存在的签名版本。
 
 ```bash
-VERSION=v5.1.1
+VERSION=v5.1.2
 BASE="https://github.com/GSDPGIT/Lee-probe/releases/download/$VERSION"
 cat >leep-release.pem <<'PEM'
 -----BEGIN PUBLIC KEY-----
@@ -63,13 +63,21 @@ status.example.com {
 
 #### Docker Compose
 
-下载对应发行标签中的 [compose.yaml](./compose.yaml)，在文件所在目录执行下面的命令。命名卷 `hub-data` 保存 SQLite 数据、密钥和主题。宿主机上的反向代理连接回环端口 `127.0.0.1:28080`。
+从同一个 GitHub Release 下载 `compose.yaml`、本机架构的镜像归档和各自的 `.sig` 文件。选择 `linux-amd64` 或 `linux-arm64`，并使用上文的 `leep-release.pem` 验签。命名卷 `hub-data` 保存 SQLite 数据、密钥和主题，宿主机反向代理连接 `127.0.0.1:28080`。
 
 ```bash
-LEE_PROBE_SITE=https://status.example.com docker compose up -d --wait
+ARCH=amd64  # ARM64 主机改为 arm64
+IMAGE_ARCHIVE="lee-probe-container-linux-$ARCH.tar.gz"
+for file in compose.yaml "$IMAGE_ARCHIVE"; do
+  openssl pkeyutl -verify -rawin -pubin -inkey leep-release.pem -in "$file" -sigfile "$file.sig" || exit 1
+done
+docker load -i "$IMAGE_ARCHIVE" &&
+LEE_PROBE_SITE=https://status.example.com docker compose up --pull never -d --wait
 docker compose ps
 docker compose logs hub
 ```
+
+若已拥有 GHCR 拉取权限，可设置 `LEE_PROBE_IMAGE=ghcr.io/gsdpgit/lee-probe:5.1.2`，再执行 `docker compose up -d --wait`。
 
 首次启动时从日志读取初始密码。升级前先备份数据和密钥，再将 `LEE_PROBE_IMAGE` 固定到目标版本并重新执行 `docker compose up -d --wait`。容器回滚时恢复与旧版相配的卷数据，然后切回旧镜像。更改宿主机监听端口可设置 `LEE_PROBE_PORT`。
 
@@ -130,7 +138,7 @@ cargo build --release --locked --workspace
 
 ### 发行签名
 
-GitHub 环境 `release-signing` 需要配置 `RELEASE_ED25519_PRIVATE_KEY_PEM`，内容为与内置发行公钥匹配的 Ed25519 PKCS#8 PEM 私钥。为每个已复审的版本添加精确标签规则（例如 `v5.1.1`）。工作流在密钥缺失或与固定公钥不符时会停止，发行密钥由维护者在仓库外保管。
+GitHub 环境 `release-signing` 需要配置 `RELEASE_ED25519_PRIVATE_KEY_PEM`，内容为与内置发行公钥匹配的 Ed25519 PKCS#8 PEM 私钥。为每个已复审的版本添加精确标签规则（例如 `v5.1.2`）。工作流在密钥缺失或与固定公钥不符时会停止，发行密钥由维护者在仓库外保管。
 
 ---
 

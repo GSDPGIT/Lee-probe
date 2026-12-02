@@ -16,6 +16,7 @@ agent_stamp=/run/lee-probe-agent-fail-once
 [ ! -e /etc/systemd/system/monitor-agent.service ] && [ ! -e "$agent_dropin" ] && [ ! -e "$agent_stamp" ]
 
 work=$(mktemp -d)
+opt_mode=$(stat -c %a /opt)
 cleanup() {
 	status=$?
 	trap - EXIT
@@ -27,11 +28,15 @@ cleanup() {
 	rm -rf "$dropin" "$agent_dropin"
 	sh "$agent_installer" --uninstall >/dev/null 2>&1 || true
 	sh "$installer" --purge --yes > /dev/null 2>&1 || true
+	chmod "$opt_mode" /opt
 	rm -rf "$work"
 	exit "$status"
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
+# Hosted runners make /opt writable by their provisioning group. Use an
+# installer-compatible directory for this disposable integration run.
+chmod go-w /opt
 
 verify() {
 	systemctl is-active --quiet "$unit"
