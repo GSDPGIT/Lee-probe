@@ -1,5 +1,5 @@
 #!/bin/sh
-# Lee-probe v5.1.2 installer
+# Lee-probe v5.1.3 installer
 # Installs monitor-agent as a systemd, OpenRC, OpenWrt procd, macOS launchd,
 # or FreeBSD rc.d service.
 # Use the panel's signed installation command, or verify the script separately.
@@ -449,6 +449,7 @@ verify_agent_release() {
 	}'; then
 		echo "refusing to replace $previous with older release $version" >&2; exit 1
 	fi
+	install -m 0644 /dev/null "$STAGE/version"
 	printf '%s\n' "$version" >"$STAGE/version"
 }
 
@@ -580,7 +581,7 @@ if [ -z "$TOKEN" ]; then
 fi
 
 (
-	umask 077
+	install -m 0600 /dev/null "$STAGE/agent.env"
 	cat >"$STAGE/agent.env" <<ENV
 MONITOR_SERVER=$SERVER
 MONITOR_TOKEN=$TOKEN

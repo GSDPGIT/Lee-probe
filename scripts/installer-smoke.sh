@@ -100,6 +100,8 @@ agent_ready() {
 
 sh "$agent_installer" --bundle "$bundle" --server "$url" --insecure --token "$token" --interval 1
 agent_ready
+[ "$(stat -c %a /opt/monitor/agent.env)" = 600 ]
+[ "$(stat -c %a /opt/monitor/agent.release-version)" = 644 ]
 env_hash=$(sha256sum /opt/monitor/agent.env)
 sh "$agent_installer" --upgrade --bundle "$bundle"
 agent_ready

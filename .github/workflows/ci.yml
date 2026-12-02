@@ -65,6 +65,9 @@ jobs:
           cargo build --locked --workspace
           scripts/e2e.sh target/debug/monitor-hub target/debug/monitor-agent
 
+      - name: Exercise signed installer lifecycle under systemd
+        run: sh scripts/ci-installer-smoke.sh target/debug/monitor-hub target/debug/monitor-agent
+
   agent-windows:
     runs-on: windows-latest
     timeout-minutes: 15
