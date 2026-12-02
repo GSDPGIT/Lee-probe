@@ -1,8 +1,9 @@
-import { useMemo, useState } from "preact/hooks"
+import { useEffect, useMemo, useRef, useState } from "preact/hooks"
 import type { Node } from "@/lib/api"
-import { CountryFlag, StatusBadge, WorkloadBadges } from "@/components/Badges"
+import { CountryFlag, EdgeTelemetryPills, StatusBadge, WorkloadBadges } from "@/components/Badges"
 import { IconArrowDown, IconArrowUp, IconChevronRight, IconGlobe, IconShare, IconX } from "@/components/Icons"
 import { compactRate, isInMaintenance, percent, rate } from "@/lib/format"
+import { useI18n } from "@/lib/i18n"
 
 const W = 1000
 const H = 480
@@ -227,7 +228,17 @@ export function WorldMap({
   const arcs = useMemo(() => {
     const active = clusters.filter((c) => c.online > 0 && c.code !== "UN")
     if (active.length < 2) return []
-    const pairs: { id: string; d: string; highlight: boolean }[] = []
+    const pairs: {
+      id: string
+      d: string
+      highlight: boolean
+      x0: number
+      y0: number
+      cx: number
+      cy: number
+      x1: number
+      y1: number
+    }[] = []
     // Star-mesh from top 3 busiest hubs to remaining hubs for realistic submarine cable topology
     const anchors = active.slice(0, Math.min(3, active.length))
     const seen = new Set<string>()
@@ -242,15 +253,101 @@ export function WorldMap({
         const dy = b.y - a.y
         const dist = Math.hypot(dx, dy)
         const arch = Math.min(92, Math.max(22, dist * 0.22))
-        const cx = ((a.x + b.x) / 2).toFixed(1)
-        const cy = (Math.min(a.y, b.y) - arch * 0.65).toFixed(1)
-        const d = `M${a.x},${a.y} Q${cx},${cy} ${b.x},${b.y}`
+        const cxNum = +((a.x + b.x) / 2).toFixed(1)
+        const cyNum = +(Math.min(a.y, b.y) - arch * 0.65).toFixed(1)
+        const d = `M${a.x},${a.y} Q${cxNum},${cyNum} ${b.x},${b.y}`
         const highlight = selectedCode === a.code || selectedCode === b.code
-        pairs.push({ id: key, d, highlight })
+        pairs.push({ id: key, d, highlight, x0: a.x, y0: a.y, cx: cxNum, cy: cyNum, x1: b.x, y1: b.y })
       }
     }
     return pairs
   }, [clusters, selectedCode])
+
+  const { t } = useI18n()
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const ctxRef = useRef<OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D | null>(null)
+  const sceneRef = useRef({ arcs, clusters, selectedCode })
+  sceneRef.current = { arcs, clusters, selectedCode }
+
+  // OffscreenCanvas (with desynchronized / standard 2D fallback) high-refresh comet & radar pulse loop
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas) return
+    if (!ctxRef.current) {
+      let ctx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D | null = null
+      if (typeof canvas.transferControlToOffscreen === "function") {
+        try {
+          ctx = canvas.transferControlToOffscreen().getContext("2d")
+        } catch {
+          ctx = null
+        }
+      }
+      if (!ctx) {
+        try {
+          ctx = canvas.getContext("2d", { desynchronized: true }) ?? canvas.getContext("2d")
+        } catch {
+          ctx = null
+        }
+      }
+      ctxRef.current = ctx
+    }
+
+    const ctx = ctxRef.current
+    if (!ctx) return
+
+    let rafId = 0
+    const reduceMotion =
+      typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches
+
+    const drawFrame = (nowMs: number) => {
+      const { arcs: curArcs, clusters: curClusters, selectedCode: sel } = sceneRef.current
+      ctx.clearRect(0, 0, W, H)
+
+      // 1. Expanding radar ripples around online clusters
+      for (let i = 0; i < curClusters.length; i++) {
+        const c = curClusters[i]
+        if (c.online <= 0) continue
+        const phase = ((nowMs * 0.00045 + i * 0.19) % 1 + 1) % 1
+        const radius = 5 + phase * 18
+        const alpha = (1 - phase) * (sel === c.code ? 0.55 : 0.28)
+        ctx.beginPath()
+        ctx.arc(c.x, c.y, radius, 0, Math.PI * 2)
+        ctx.strokeStyle = `rgba(16, 185, 129, ${alpha.toFixed(3)})`
+        ctx.lineWidth = 1.4
+        ctx.stroke()
+      }
+
+      // 2. Submarine cable light comets along quadratic Bezier arcs
+      for (let i = 0; i < curArcs.length; i++) {
+        const arc = curArcs[i]
+        const dimmed = sel !== null && !arc.highlight
+        if (dimmed) continue
+        const u = ((nowMs * 0.00038 + i * 0.13) % 1 + 1) % 1
+        const inv = 1 - u
+        const px = inv * inv * arc.x0 + 2 * inv * u * arc.cx + u * u * arc.x1
+        const py = inv * inv * arc.y0 + 2 * inv * u * arc.cy + u * u * arc.y1
+
+        const grad = ctx.createRadialGradient(px, py, 0.5, px, py, arc.highlight ? 7.5 : 5.5)
+        grad.addColorStop(0, "rgba(52, 211, 153, 0.95)")
+        grad.addColorStop(0.45, "rgba(59, 130, 246, 0.55)")
+        grad.addColorStop(1, "rgba(59, 130, 246, 0)")
+        ctx.beginPath()
+        ctx.arc(px, py, arc.highlight ? 7.5 : 5.5, 0, Math.PI * 2)
+        ctx.fillStyle = grad
+        ctx.fill()
+      }
+    }
+
+    drawFrame(performance.now())
+    if (reduceMotion) return
+
+    const tick = (ts: number) => {
+      if (!document.hidden) drawFrame(ts)
+      rafId = requestAnimationFrame(tick)
+    }
+    rafId = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(rafId)
+  }, [])
 
   const activeCluster = useMemo(
     () => clusters.find((c) => c.code === selectedCode) ?? null,
@@ -268,27 +365,34 @@ export function WorldMap({
           <div className="flex items-center gap-2">
             <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
               <IconGlobe className="size-4 text-brand" />
-              全球边缘节点态势与跨洲脉冲拓扑
+              {t("mapTitle")}
             </span>
             <span className="tnum rounded-full bg-brand/10 px-2 py-0.5 text-[11px] font-medium text-brand">
-              {clusters.length} 个国家/地区 · {arcs.length} 条活跃链路
+              {clusters.length} · {arcs.length}
             </span>
           </div>
           <div className="flex items-center gap-3 text-[11px] text-muted-foreground">
             <span className="inline-flex items-center gap-1">
-              <span className="size-2 rounded-full bg-online" /> 在线
+              <span className="size-2 rounded-full bg-online" /> {t("online")}
             </span>
             <span className="inline-flex items-center gap-1">
-              <span className="size-2 rounded-full bg-maint" /> 维护中
+              <span className="size-2 rounded-full bg-maint" /> {t("maint")}
             </span>
             <span className="inline-flex items-center gap-1">
-              <span className="size-2 rounded-full bg-danger" /> 离线
+              <span className="size-2 rounded-full bg-danger" /> {t("offline")}
             </span>
           </div>
         </div>
 
         <div className="relative w-full overflow-hidden rounded-xl border border-border/60 bg-[oklch(0.968_0.006_255)] dark:bg-[oklch(0.145_0.012_262)]">
-          <svg viewBox={`0 0 ${W} ${H}`} className="block h-auto w-full select-none">
+          <canvas
+            ref={canvasRef}
+            width={W}
+            height={H}
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 z-10 h-full w-full"
+          />
+          <svg viewBox={`0 0 ${W} ${H}`} className="relative z-20 block h-auto w-full select-none">
             <defs>
               <pattern id="map-dots" width="8" height="8" patternUnits="userSpaceOnUse">
                 <circle cx="2" cy="2" r="1" fill="currentColor" fill-opacity="0.22" />
@@ -479,7 +583,7 @@ export function WorldMap({
                 className="inline-flex items-center gap-1 rounded-lg border bg-muted/60 px-2 py-1 text-[11px] font-medium text-foreground hover:bg-muted"
               >
                 <IconX className="size-3" />
-                全部地区
+                {t("mapAllRegions")}
               </button>
             </div>
 
@@ -500,7 +604,7 @@ export function WorldMap({
                       <div className="flex shrink-0 items-center gap-1">
                         <button
                           type="button"
-                          title="分享 / 出鸡海报"
+                          title={t("sharePoster")}
                           onClick={(e) => {
                             e.stopPropagation()
                             onShare(n)
@@ -513,10 +617,11 @@ export function WorldMap({
                       </div>
                     </div>
                     <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                      <div className="tnum flex items-center gap-2">
+                      <div className="tnum flex flex-wrap items-center gap-1.5">
                         <span>CPU {m ? `${m.cpu.toFixed(0)}%` : "—"}</span>
                         <span>MEM {m ? `${percent(m.mem_used, m.mem_total).toFixed(0)}%` : "—"}</span>
                         <WorkloadBadges node={n} compact />
+                        <EdgeTelemetryPills node={n} compact />
                       </div>
                       <div className="tnum flex items-center gap-1.5 font-medium text-foreground">
                         <span className="text-online">↓{m ? compactRate(m.net_rx) : "—"}</span>
@@ -531,7 +636,7 @@ export function WorldMap({
         ) : (
           <>
             <div className="border-b border-border/70 pb-2.5">
-              <h4 className="text-xs font-semibold text-foreground">全球区域集群排行</h4>
+              <h4 className="text-xs font-semibold text-foreground">{t("mapRankingTitle")}</h4>
               <p className="text-[11px] text-muted-foreground">按实时跨境吞吐与节点规模排序</p>
             </div>
 

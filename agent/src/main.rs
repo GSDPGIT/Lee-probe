@@ -1,7 +1,9 @@
 //! monitor-agent: reports a Linux, Windows, macOS, or FreeBSD host to a
 //! Lee-probe hub over WebSocket.
 
+mod cbor_wire;
 mod collect;
+mod homelab;
 mod inspect;
 mod ops;
 mod probe;
@@ -30,8 +32,8 @@ use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_tungstenite::Connector;
 
 use collect::{
-    Collector, ContainerInfo, DiskMount, Facts, GpuInfo, Metrics, RouteInfo, ServiceStatus,
-    SmartInfo, UnlockInfo,
+    Collector, ContainerInfo, DiskMount, Facts, GpuInfo, Metrics, PveInfo, RouteInfo,
+    ServiceStatus, SmartInfo, UnlockInfo, UpsInfo, ZfsPool,
 };
 use probe::{PingTask, HANDSHAKE_DEADLINE, MAX_PING_TASKS};
 
@@ -53,6 +55,7 @@ struct Args {
     ifaces: collect::Ifaces,
     insecure: bool,
     allow_private_ping: bool,
+    use_cbor: bool,
     admin_pubkey: Option<[u8; 32]>,
     #[cfg(windows)]
     service: bool,
@@ -75,7 +78,9 @@ fn usage() -> ! {
                                  travels in the clear. Only for a hub reached\n                        \
                                  at ip:port with no TLS in front.\n  \
            --allow-private-ping  Permit probing private/loopback/link-local IPs\n                        \
-                                 (or set MONITOR_ALLOW_PRIVATE_PING=1).\n",
+                                 (or set MONITOR_ALLOW_PRIVATE_PING=1).\n  \
+           --no-cbor             Send UTF-8 JSON text frames instead of binary CBOR\n                        \
+                                 (or set MONITOR_CBOR=0).\n",
         env!("CARGO_PKG_VERSION")
     );
     std::process::exit(2)
@@ -109,6 +114,13 @@ fn parse_bool_flag(val: &str) -> bool {
     matches!(val.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
 }
 
+fn parse_cbor_enabled(val: Option<&str>) -> bool {
+    match val {
+        Some(raw) => !matches!(raw.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off"),
+        None => true,
+    }
+}
+
 fn parse_args() -> Result<Args> {
     let mut server: Option<String> = None;
     let mut token: Option<String> = None;
@@ -118,6 +130,7 @@ fn parse_args() -> Result<Args> {
     let mut admin_pubkey_raw: Option<String> = None;
     let mut insecure = false;
     let mut allow_private_ping = false;
+    let mut no_cbor = false;
     #[cfg(windows)]
     let mut service = false;
 
@@ -133,6 +146,7 @@ fn parse_args() -> Result<Args> {
             "--iface" => iface = Some(value()),
             "--insecure" => insecure = true,
             "--allow-private-ping" => allow_private_ping = true,
+            "--no-cbor" => no_cbor = true,
             #[cfg(windows)]
             "--service" => service = true,
             "-h" | "--help" => usage(),
@@ -170,6 +184,8 @@ fn parse_args() -> Result<Args> {
     let iface = iface.or_else(|| lookup("MONITOR_IFACE")).unwrap_or_default();
     let ifaces = collect::Ifaces::parse(&iface).map_err(anyhow::Error::msg)?;
 
+    let use_cbor = !no_cbor && parse_cbor_enabled(lookup("MONITOR_CBOR").as_deref());
+
     let admin_pubkey = match admin_pubkey_raw.or_else(|| lookup("MONITOR_ADMIN_PUBKEY")) {
         Some(raw) if !raw.trim().is_empty() => {
             Some(ops::parse_admin_pubkey(&raw).map_err(anyhow::Error::msg)?)
@@ -184,6 +200,7 @@ fn parse_args() -> Result<Args> {
         ifaces,
         insecure,
         allow_private_ping,
+        use_cbor,
         admin_pubkey,
         #[cfg(windows)]
         service,
@@ -321,8 +338,16 @@ struct RpcOut<'a, T: Serialize> {
     params: T,
 }
 
-fn notify<T: Serialize>(method: &str, params: T) -> Result<Message> {
-    let json = serde_json::to_string(&RpcOut { method, params })?;
+fn notify<T: Serialize>(method: &str, params: T, use_cbor: bool) -> Result<Message> {
+    let rpc = RpcOut { method, params };
+    if use_cbor {
+        if let Ok(val) = serde_json::to_value(&rpc) {
+            if let Ok(bytes) = cbor_wire::encode(&val) {
+                return Ok(Message::Binary(bytes.into()));
+            }
+        }
+    }
+    let json = serde_json::to_string(&rpc)?;
     Ok(Message::Text(json.into()))
 }
 
@@ -368,6 +393,10 @@ const BIT_OOM_KILLS: u64 = 1 << 30;
 const BIT_ROUTES: u64 = 1 << 31;
 const BIT_SERVICES: u64 = 1 << 32;
 const BIT_UNLOCKS: u64 = 1 << 33;
+const BIT_PVE: u64 = 1 << 34;
+const BIT_SSH_FAILED: u64 = 1 << 35;
+const BIT_UPS: u64 = 1 << 36;
+const BIT_ZFS: u64 = 1 << 37;
 
 fn sticky_bit(key: &str) -> u64 {
     match key {
@@ -405,6 +434,10 @@ fn sticky_bit(key: &str) -> u64 {
         "routes" => BIT_ROUTES,
         "services" => BIT_SERVICES,
         "unlocks" => BIT_UNLOCKS,
+        "pve" => BIT_PVE,
+        "ssh_failed" => BIT_SSH_FAILED,
+        "ups" => BIT_UPS,
+        "zfs" => BIT_ZFS,
         _ => 0,
     }
 }
@@ -445,6 +478,10 @@ struct StickySnapshot {
     routes: Vec<RouteInfo>,
     services: Vec<ServiceStatus>,
     unlocks: Vec<UnlockInfo>,
+    pve: Option<PveInfo>,
+    ssh_failed: u64,
+    ups: Option<UpsInfo>,
+    zfs: Vec<ZfsPool>,
 }
 
 #[derive(Serialize)]
@@ -517,6 +554,16 @@ struct ReportView<'a> {
     services: Option<&'a [ServiceStatus]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     unlocks: Option<&'a [UnlockInfo]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pve: Option<&'a PveInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ssh_failed: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ssh_alert_ip: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ups: Option<&'a UpsInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    zfs: Option<&'a [ZfsPool]>,
 }
 
 /// Tracks hub-declared sticky report fields with a bitmask and typed snapshot,
@@ -534,7 +581,7 @@ impl Sticky {
         Sticky { mask, sent: 0, prev: StickySnapshot::default() }
     }
 
-    fn encode_report(&mut self, m: &Metrics, buf: &mut Vec<u8>) -> Result<Message> {
+    fn encode_report(&mut self, m: &Metrics, buf: &mut Vec<u8>, use_cbor: bool) -> Result<Message> {
         let mask = self.mask;
         let sent = &mut self.sent;
         let p = &mut self.prev;
@@ -586,10 +633,28 @@ impl Sticky {
             routes: take_slice(mask, sent, BIT_ROUTES, &mut p.routes, &m.routes),
             services: take_slice(mask, sent, BIT_SERVICES, &mut p.services, &m.services),
             unlocks: take_slice(mask, sent, BIT_UNLOCKS, &mut p.unlocks, &m.unlocks),
+            pve: take_opt_ref(mask, sent, BIT_PVE, &mut p.pve, m.pve.as_ref()),
+            ssh_failed: m
+                .ssh_failed
+                .filter(|&n| n > 0)
+                .and_then(|v| take_copy(mask, sent, BIT_SSH_FAILED, &mut p.ssh_failed, v)),
+            ssh_alert_ip: m.ssh_alert_ip.as_deref().filter(|s| !s.is_empty()),
+            ups: take_opt_ref(mask, sent, BIT_UPS, &mut p.ups, m.ups.as_ref()),
+            zfs: take_slice(mask, sent, BIT_ZFS, &mut p.zfs, &m.zfs),
         };
 
+        let rpc = RpcOut { method: "report", params: view };
+        if use_cbor {
+            if let Ok(val) = serde_json::to_value(&rpc) {
+                buf.clear();
+                if cbor_wire::encode_into(&val, buf).is_ok() {
+                    return Ok(Message::Binary(buf.clone().into()));
+                }
+            }
+        }
+
         buf.clear();
-        serde_json::to_writer(&mut *buf, &RpcOut { method: "report", params: view })?;
+        serde_json::to_writer(&mut *buf, &rpc)?;
         let text = std::str::from_utf8(buf).context("report utf8")?;
         Ok(Message::Text(text.into()))
     }
@@ -640,6 +705,25 @@ fn take_slice<'a, T: Clone + PartialEq>(
     slot.extend_from_slice(val);
     *sent |= bit;
     Some(val)
+}
+
+fn take_opt_ref<'a, T: Clone + PartialEq>(
+    mask: u64,
+    sent: &mut u64,
+    bit: u64,
+    slot: &mut Option<T>,
+    val: Option<&'a T>,
+) -> Option<&'a T> {
+    let v = val?;
+    if mask & bit == 0 {
+        return Some(v);
+    }
+    if *sent & bit != 0 && slot.as_ref() == Some(v) {
+        return None;
+    }
+    *slot = Some(v.clone());
+    *sent |= bit;
+    Some(v)
 }
 
 async fn send(
@@ -744,6 +828,7 @@ async fn run(args: Args, url: String, mut stop_rx: watch::Receiver<bool>) -> Res
             &mut ops_verifier,
             args.interval,
             args.allow_private_ping,
+            args.use_cbor,
             &mut connected,
             &mut stop_rx,
         )
@@ -794,6 +879,7 @@ struct ProbeContext {
     tx: mpsc::Sender<Message>,
     reply_method: &'static str,
     allow_private: bool,
+    use_cbor: bool,
     tls_cfg: Arc<rustls::ClientConfig>,
 }
 
@@ -807,6 +893,7 @@ async fn session(
     ops_verifier: &mut ops::OpsVerifier,
     interval: u64,
     allow_private_ping: bool,
+    use_cbor: bool,
     connected: &mut Option<Instant>,
     stop_rx: &mut watch::Receiver<bool>,
 ) -> Result<()> {
@@ -862,12 +949,14 @@ async fn session(
         swap_total: caps[1].1,
         disk_total: caps[2].1,
     };
-    send(&mut ws, notify("hello", &hello)?, remaining(last_frame)).await?;
+    send(&mut ws, notify("hello", &hello, use_cbor)?, remaining(last_frame)).await?;
 
     let (result_tx, mut result_rx) = mpsc::channel::<Message>(64);
     let mut ping_tasks: Vec<(PingTask, &'static str, tokio::task::JoinHandle<()>)> = Vec::new();
     let mut inspector_handles: Vec<tokio::task::JoinHandle<()>> = Vec::new();
     let inspector_state = inspect::new_shared_inspector();
+    let mut homelab_handles: Vec<tokio::task::JoinHandle<()>> = Vec::new();
+    let homelab_state = homelab::new_shared_homelab();
     let mut last_node_cfg: Option<inspect::NodeConfig> = None;
     let mut sticky = Sticky::default();
     let mut report_buf = Vec::with_capacity(512);
@@ -894,7 +983,13 @@ async fn session(
                 metrics.services = snap.services;
                 metrics.routes = snap.routes;
                 metrics.unlocks = snap.unlocks;
-                let msg = sticky.encode_report(&metrics, &mut report_buf)?;
+                let hl = homelab::take_snapshot(&homelab_state);
+                metrics.pve = hl.pve;
+                metrics.ssh_failed = hl.ssh_failed;
+                metrics.ssh_alert_ip = hl.ssh_alert_ip;
+                metrics.ups = hl.ups;
+                metrics.zfs = hl.zfs;
+                let msg = sticky.encode_report(&metrics, &mut report_buf, use_cbor)?;
                 if let Err(e) = send(&mut ws, msg, remaining(last_frame)).await { break Err(e); }
             }
             _ = recheck.tick() => {
@@ -905,7 +1000,7 @@ async fn session(
                 if (&fresh.ipv4, &fresh.ipv6) != (&facts.ipv4, &facts.ipv6) {
                     spawn_glimpse(&mut glimpse_handle, &fresh);
                 }
-                let hello = notify("hello", &fresh)?;
+                let hello = notify("hello", &fresh, use_cbor)?;
                 if let Err(e) = send(&mut ws, hello, remaining(last_frame)).await { break Err(e); }
                 facts = fresh;
             }
@@ -917,51 +1012,62 @@ async fn session(
             }
             incoming = ws.next() => {
                 last_frame = Instant::now();
-                match incoming {
-                    Some(Ok(Message::Text(text))) => {
-                        if let Ok(rpc) = serde_json::from_str::<Rpc>(&text) {
-                            if rpc.method == "tasks" || rpc.method == "ping.tasks" {
-                                let reply_method = if rpc.method == "tasks" { "ping" } else { "ping.result" };
-                                if let Some(tasks) = parse_incoming_tasks(rpc.params) {
-                                    let ctx = ProbeContext {
-                                        tx: result_tx.clone(),
-                                        reply_method,
-                                        allow_private: allow_private_ping,
-                                        tls_cfg: Arc::clone(&shared_tls),
-                                    };
-                                    respawn_ping_tasks(&mut ping_tasks, tasks, &ctx);
-                                }
-                            } else if rpc.method == "capabilities" {
-                                if let Ok(caps) = serde_json::from_value::<Capabilities>(rpc.params) {
-                                    sticky = Sticky::new(caps.sticky);
-                                }
-                            } else if rpc.method == "node_config" {
-                                if let Ok(cfg) = serde_json::from_value::<inspect::NodeConfig>(rpc.params) {
-                                    if last_node_cfg.as_ref() != Some(&cfg) {
-                                        last_node_cfg = Some(cfg.clone());
-                                        inspect::respawn_inspector(
-                                            &mut inspector_handles,
-                                            cfg,
-                                            &inspector_state,
-                                            &shared_tls,
-                                        );
-                                    }
-                                }
-                            } else if rpc.method == "ops_exec" {
-                                if let Ok(params) = serde_json::from_value::<ops::OpsExecParams>(rpc.params) {
-                                    let reply = ops::handle_ops_exec(ops_verifier, params, server_url).await;
-                                    if let Ok(msg) = notify("ops_result", &reply) {
-                                        if let Err(e) = send(&mut ws, msg, remaining(last_frame)).await {
-                                            break Err(e);
-                                        }
-                                    }
+                let inbound_rpc = match incoming {
+                    Some(Ok(Message::Text(text))) => serde_json::from_str::<Rpc>(&text).ok(),
+                    Some(Ok(Message::Binary(bin))) => {
+                        cbor_wire::decode(&bin).ok().and_then(|v| serde_json::from_value::<Rpc>(v).ok())
+                    }
+                    Some(Ok(_)) => None,
+                    Some(Err(e)) => break Err(e.into()),
+                    None => break Ok(()),
+                };
+                if let Some(rpc) = inbound_rpc {
+                    if rpc.method == "tasks" || rpc.method == "ping.tasks" {
+                        let reply_method = if rpc.method == "tasks" { "ping" } else { "ping.result" };
+                        if let Some(tasks) = parse_incoming_tasks(rpc.params) {
+                            let ctx = ProbeContext {
+                                tx: result_tx.clone(),
+                                reply_method,
+                                allow_private: allow_private_ping,
+                                use_cbor,
+                                tls_cfg: Arc::clone(&shared_tls),
+                            };
+                            respawn_ping_tasks(&mut ping_tasks, tasks, &ctx);
+                        }
+                    } else if rpc.method == "capabilities" {
+                        if let Ok(caps) = serde_json::from_value::<Capabilities>(rpc.params) {
+                            sticky = Sticky::new(caps.sticky);
+                        }
+                    } else if rpc.method == "node_config" {
+                        if let Ok(cfg) = serde_json::from_value::<inspect::NodeConfig>(rpc.params) {
+                            if last_node_cfg.as_ref() != Some(&cfg) {
+                                let enable_ssh = cfg.enable_ssh_audit;
+                                let enable_hl = cfg.enable_homelab;
+                                last_node_cfg = Some(cfg.clone());
+                                inspect::respawn_inspector(
+                                    &mut inspector_handles,
+                                    cfg,
+                                    &inspector_state,
+                                    &shared_tls,
+                                );
+                                homelab::respawn_homelab(
+                                    &mut homelab_handles,
+                                    enable_ssh,
+                                    enable_hl,
+                                    &homelab_state,
+                                );
+                            }
+                        }
+                    } else if rpc.method == "ops_exec" {
+                        if let Ok(params) = serde_json::from_value::<ops::OpsExecParams>(rpc.params) {
+                            let reply = ops::handle_ops_exec(ops_verifier, params, server_url).await;
+                            if let Ok(msg) = notify("ops_result", &reply, use_cbor) {
+                                if let Err(e) = send(&mut ws, msg, remaining(last_frame)).await {
+                                    break Err(e);
                                 }
                             }
                         }
                     }
-                    Some(Ok(_)) => {}
-                    Some(Err(e)) => break Err(e.into()),
-                    None => break Ok(()),
                 }
             }
         }
@@ -974,6 +1080,9 @@ async fn session(
         handle.abort();
     }
     for handle in inspector_handles {
+        handle.abort();
+    }
+    for handle in homelab_handles {
         handle.abort();
     }
     result
@@ -1142,7 +1251,9 @@ fn respawn_ping_tasks(
                     continue;
                 };
                 outcome.jitter_ms = jitter.update(outcome.latency_ms);
-                let Ok(msg) = notify(task_ctx.reply_method, &outcome) else { continue };
+                let Ok(msg) = notify(task_ctx.reply_method, &outcome, task_ctx.use_cbor) else {
+                    continue;
+                };
                 if task_ctx.tx.send(msg).await.is_err() {
                     return;
                 }
@@ -1331,7 +1442,7 @@ mod tests {
     async fn a_slow_hello_cannot_push_the_give_up_point_past_the_hubs_own_timeout() {
         let handshake_at = Instant::now();
         assert_eq!(remaining(handshake_at), HUB_SILENCE);
-        let msg = notify("hello", serde_json::json!({})).unwrap();
+        let msg = notify("hello", serde_json::json!({}), true).unwrap();
         assert!(send(&mut NeverDrains, msg, remaining(handshake_at)).await.is_err());
         assert_eq!(handshake_at.elapsed(), HUB_SILENCE);
 
@@ -1387,8 +1498,10 @@ mod tests {
             })
             .collect();
         let v3_payload = serde_json::json!({"tasks": tasks});
-        let frame = notify("tasks", &v3_payload).unwrap();
+        let frame = notify("tasks", &v3_payload, false).unwrap();
         assert!(frame.len() <= MAX_MESSAGE, "{} bytes", frame.len());
+        let cbor_frame = notify("tasks", &v3_payload, true).unwrap();
+        assert!(cbor_frame.len() < frame.len(), "CBOR frame should be smaller than JSON text");
 
         assert_eq!(parse_incoming_tasks(v3_payload).unwrap().len(), MAX_PING_TASKS);
         assert_eq!(parse_incoming_tasks(serde_json::json!(tasks)).unwrap().len(), MAX_PING_TASKS);
@@ -1407,6 +1520,7 @@ mod tests {
             tx,
             reply_method: "ping",
             allow_private: false,
+            use_cbor: true,
             tls_cfg: tls_config(),
         };
         let mut running = Vec::new();
@@ -1494,24 +1608,39 @@ mod tests {
             }],
             services: Vec::new(),
             unlocks: Vec::new(),
+            pve: Some(PveInfo {
+                lxc_running: 2,
+                lxc_total: 3,
+                qemu_running: 1,
+                qemu_total: 1,
+            }),
+            ssh_failed: Some(7),
+            ssh_alert_ip: None,
+            ups: None,
+            zfs: Vec::new(),
         };
 
         let mut buf = Vec::with_capacity(512);
         let decode_params = |msg: Message| -> serde_json::Value {
-            let text = msg.into_text().unwrap();
-            let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let v: serde_json::Value = match msg {
+                Message::Text(text) => serde_json::from_str(&text).unwrap(),
+                Message::Binary(bin) => cbor_wire::decode(&bin).unwrap(),
+                other => panic!("unexpected ws message: {other:?}"),
+            };
             assert_eq!(v["method"], "report");
             v["params"].clone()
         };
 
         let mut old_hub = Sticky::default();
-        let p1 = decode_params(old_hub.encode_report(&sample(5), &mut buf).unwrap());
-        let p2 = decode_params(old_hub.encode_report(&sample(5), &mut buf).unwrap());
-        assert_eq!(p1, p2, "a hub that declared nothing gets every field");
+        let p1 = decode_params(old_hub.encode_report(&sample(5), &mut buf, false).unwrap());
+        let p2 = decode_params(old_hub.encode_report(&sample(5), &mut buf, true).unwrap());
+        assert_eq!(p1, p2, "JSON text and CBOR binary frames decode to identical report payloads");
         assert_eq!(p2["boot_id"], "b");
         assert_eq!(p2["disk_total"], 5);
         assert_eq!(p2["containers_running"], 2);
         assert_eq!(p2["smart"][0]["device"], "nvme0n1");
+        assert_eq!(p2["pve"]["lxc_running"], 2);
+        assert_eq!(p2["ssh_failed"], 7);
 
         let mut sticky = Sticky::new(vec![
             "boot_id".into(),
@@ -1519,18 +1648,18 @@ mod tests {
             "disk_total".into(),
             "smart".into(),
         ]);
-        let first = decode_params(sticky.encode_report(&sample(5), &mut buf).unwrap());
+        let first = decode_params(sticky.encode_report(&sample(5), &mut buf, true).unwrap());
         assert_eq!(first["boot_id"], "b");
         assert_eq!(first["disk_total"], 5);
         assert!(first.get("smart").is_some());
 
-        let same = decode_params(sticky.encode_report(&sample(5), &mut buf).unwrap());
+        let same = decode_params(sticky.encode_report(&sample(5), &mut buf, true).unwrap());
         assert!(same.get("boot_id").is_none());
         assert!(same.get("disk_total").is_none());
         assert!(same.get("smart").is_none());
         assert_eq!(same["cpu"], 1.0);
 
-        let resized = decode_params(sticky.encode_report(&sample(6), &mut buf).unwrap());
+        let resized = decode_params(sticky.encode_report(&sample(6), &mut buf, false).unwrap());
         assert!(resized.get("boot_id").is_none());
         assert_eq!(resized["disk_total"], 6);
     }
@@ -1580,5 +1709,11 @@ Fk9sS1L7C1aB+7gCp6LaXlvduDcPi+u+tdA=
         assert_eq!(map.get("MONITOR_TOKEN").map(String::as_str), Some("tok-abc-123"));
         assert_eq!(map.get("MONITOR_IFACE").map(String::as_str), Some("eth0,-docker0"));
         assert!(parse_bool_flag(map.get("MONITOR_ALLOW_PRIVATE_PING").unwrap()));
+        assert!(parse_cbor_enabled(None));
+        assert!(parse_cbor_enabled(Some("1")));
+        assert!(parse_cbor_enabled(Some("true")));
+        assert!(!parse_cbor_enabled(Some("0")));
+        assert!(!parse_cbor_enabled(Some("false")));
+        assert!(!parse_cbor_enabled(Some("OFF")));
     }
 }

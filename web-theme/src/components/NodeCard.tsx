@@ -5,6 +5,7 @@ import type { TargetCurrency } from "@/lib/config"
 import {
   BillingBadges,
   CountryFlag,
+  EdgeTelemetryPills,
   RemarkPills,
   RouteUnlockPills,
   StatusBadge,
@@ -26,6 +27,7 @@ import {
   percent,
   rate,
 } from "@/lib/format"
+import { useI18n } from "@/lib/i18n"
 
 export function NodeCard({
   node,
@@ -88,6 +90,7 @@ const LiveBentoCard = memo(function LiveBentoCard({
   onShare: (node: Node) => void
   onWarmDetail: () => void
 }) {
+  const { t } = useI18n()
   const m = node.online ? node.metrics : null
   const isDep = deployed(node)
   const inMaint = isInMaintenance(node)
@@ -139,9 +142,13 @@ const LiveBentoCard = memo(function LiveBentoCard({
                   {node.arch && <span className="text-[10px] opacity-75">{node.arch}</span>}
                   {m?.temp && <TempBadge temp={m.temp} />}
                   <WorkloadBadges node={node} />
+                  <EdgeTelemetryPills node={node} />
                 </>
               ) : (
-                <span>等待首次上报…</span>
+                <>
+                  <span>{t("waitingReport")}</span>
+                  <EdgeTelemetryPills node={node} />
+                </>
               )}
             </div>
           </div>
@@ -173,20 +180,20 @@ const LiveBentoCard = memo(function LiveBentoCard({
           <div className={cn(isDown && "opacity-35 blur-[2px]")}>
             <div className="grid grid-cols-2 gap-x-4 gap-y-3">
               <Meter
-                label={`CPU · ${node.cpu_cores}核`}
+                label={`CPU · ${node.cpu_cores}${t("coresUnit")}`}
                 badge={m?.cpu_steal && m.cpu_steal >= 5 ? `Steal ${Math.round(m.cpu_steal)}%` : null}
                 pct={m ? m.cpu : null}
-                foot={m ? `负载 ${m.load.map((v) => v.toFixed(2)).join(" ")}` : "—"}
+                foot={m ? `${t("loadLabel")} ${m.load.map((v) => v.toFixed(2)).join(" ")}` : "—"}
               />
               <Meter
-                label="内存"
+                label={t("mem")}
                 pct={memUsedPct}
                 secondaryPct={memCachedPct}
                 foot={m ? pair(m.mem_used, m.mem_total) : bytes(node.mem_total)}
                 tooltip={memTooltip}
               />
               <Meter
-                label="存储"
+                label={t("storage")}
                 pct={m ? percent(m.disk_used, m.disk_total) : null}
                 foot={m ? pair(m.disk_used, m.disk_total) : bytes(node.disk_total)}
                 tooltip={
@@ -196,7 +203,7 @@ const LiveBentoCard = memo(function LiveBentoCard({
                 }
               />
               <Meter
-                label="月流量"
+                label={t("monthTraffic")}
                 pct={node.traffic_limit > 0 ? percent(mUsed, node.traffic_limit) : null}
                 empty={FOREVER}
                 foot={
@@ -231,12 +238,12 @@ const LiveBentoCard = memo(function LiveBentoCard({
               {inMaint ? (
                 <div className="flex items-center gap-1.5 rounded-full border border-maint/35 bg-card/90 px-3.5 py-1.5 text-xs font-semibold text-maint shadow-sm backdrop-blur-xs">
                   <IconSettings className="size-3.5" />
-                  计划维护中
+                  {t("scheduledMaint")}
                 </div>
               ) : (
                 <div className="flex items-center gap-1.5 rounded-full border border-danger/30 bg-card/90 px-3.5 py-1.5 text-xs font-semibold text-danger shadow-sm backdrop-blur-xs">
                   <IconServerOff className="size-3.5" />
-                  节点已离线
+                  {t("nodeOffline")}
                 </div>
               )}
             </div>

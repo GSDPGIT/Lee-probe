@@ -1,8 +1,9 @@
 import { useId, useState } from "react"
-import { CircleQuestionMark } from "lucide-react"
+import { ChevronRight, CircleQuestionMark } from "lucide-react"
 import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
+import { Card } from "@/components/ui/card"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
@@ -207,6 +208,53 @@ export function ConfirmDialog({ title, description, confirmLabel, busy = false, 
       </DialogContent>
     </Dialog>
   )
+}
+
+export function AdvancedFold({
+  title,
+  summary,
+  badge,
+  defaultOpen = false,
+  variant = "card",
+  onOpen,
+  className = "",
+  children,
+}: {
+  title: React.ReactNode
+  summary?: React.ReactNode
+  badge?: React.ReactNode
+  defaultOpen?: boolean
+  variant?: "card" | "inline"
+  onOpen?: () => void
+  className?: string
+  children: React.ReactNode
+}) {
+  const inner = (
+    <details
+      open={defaultOpen}
+      onToggle={(e) => {
+        if ((e.currentTarget as HTMLDetailsElement).open) onOpen?.()
+      }}
+      className="group"
+    >
+      <summary className="flex cursor-pointer list-none items-center justify-between gap-3 rounded-md select-none outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 [&::-webkit-details-marker]:hidden">
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2 text-sm font-medium">
+            <ChevronRight className="size-4 shrink-0 text-muted-foreground transition-transform duration-150 group-open:rotate-90" />
+            <span className="truncate">{title}</span>
+          </div>
+          {summary && <p className="mt-1 pl-6 text-xs leading-relaxed text-muted-foreground">{summary}</p>}
+        </div>
+        {badge && <div className="shrink-0">{badge}</div>}
+      </summary>
+      <div className="mt-4 space-y-4 border-t pt-4">{children}</div>
+    </details>
+  )
+
+  if (variant === "inline") {
+    return <div className={`rounded-xl border bg-muted/25 px-4 py-3 ${className}`}>{inner}</div>
+  }
+  return <Card className={`p-5 ${className}`}>{inner}</Card>
 }
 
 export const TEXT_BOX =

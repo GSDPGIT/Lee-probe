@@ -1,16 +1,34 @@
-import { useRef, useState } from "react"
+import { useCallback, useRef, useState } from "react"
+import { Pencil, Plus, RefreshCw, ShieldAlert, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 
-import { Field, OptionRow, Segments } from "@/components/common"
+import { AdvancedFold, Field, OptionRow, Segments } from "@/components/common"
 import { CountryPicker, nameText, NodePicker } from "@/components/pickers"
 import { SuggestInput, ZoneInput } from "@/components/suggest"
-import { api, batchNodes, changes, gbOf, type Node, trafficCorrection } from "@/lib/api"
+import {
+  api,
+  batchNodes,
+  changes,
+  checkNodeRbl,
+  createDdnsRule,
+  type DdnsIpMode,
+  type DdnsProvider,
+  type DdnsRule,
+  deleteDdnsRule,
+  gbOf,
+  listDdnsRules,
+  type Node,
+  syncDdnsRule,
+  trafficCorrection,
+  updateDdnsRule,
+} from "@/lib/api"
 import { addMonths, clockSeconds, clockTime, cycleMonths, uptime, utcOffset } from "@/lib/format"
 import { unresolvedOf, useSettings, zonesOf } from "@/lib/settings"
 
@@ -184,6 +202,475 @@ function currencyHint(code: string) {
   } catch {
     return undefined
   }
+}
+
+const PROBE_EXTRA_BITS: { bit: number; title: string; hint: string }[] = [
+  {
+    bit: 1,
+    title: "三网回程路由",
+    hint: "自动识别电信 (CT) / 联通 (CU) / 移动 (CM) 回程线路（如 CN2 GIA / 9929 / CMIN2），每 12 小时低频巡检",
+  },
+  {
+    bit: 2,
+    title: "流媒体/AI 解锁",
+    hint: "检测 Netflix、YouTube、ChatGPT、Claude、Disney+、TikTok 解锁状态与落地区域，每 12 小时低频巡检",
+  },
+  {
+    bit: 4,
+    title: "SSH 登录爆破审计",
+    hint: "低频统计 /var/log/btmp 与 auth.log 失败登录次数，检测到新外部 Root 登录时立即触发安全告警",
+  },
+  {
+    bit: 8,
+    title: "Homelab 宿主机深采: Proxmox / ZFS / UPS",
+    hint: "零子进程读取 PVE LXC/QEMU 实例数、ZFS 存储池健康容量与 NUT / APCUPSD 电池负载续航",
+  },
+]
+
+const DDNS_PROVIDERS: Record<
+  DdnsProvider,
+  { label: string; zoneLabel: string; zonePlaceholder: string; tokenLabel: string; tokenPlaceholder: string }
+> = {
+  cloudflare: {
+    label: "Cloudflare",
+    zoneLabel: "Zone ID",
+    zonePlaceholder: "32 位区域 ID",
+    tokenLabel: "API Token",
+    tokenPlaceholder: "具备 DNS:Edit 权限的令牌",
+  },
+  dnspod: {
+    label: "DNSPod",
+    zoneLabel: "主域名 (可选)",
+    zonePlaceholder: "example.com",
+    tokenLabel: "API Token (ID,Token)",
+    tokenPlaceholder: "12345,abcdef012345...",
+  },
+  aliyun: {
+    label: "Aliyun 阿里云",
+    zoneLabel: "AccessKey ID",
+    zonePlaceholder: "LTAI5t...",
+    tokenLabel: "AccessKey Secret",
+    tokenPlaceholder: "阿里云密钥 Secret",
+  },
+  webhook: {
+    label: "Webhook",
+    zoneLabel: "自定义请求头 (可选)",
+    zonePlaceholder: "Authorization: Bearer xxx",
+    tokenLabel: "Webhook URL",
+    tokenPlaceholder: "https://ddns.example.com/update?ip={{ip}}",
+  },
+}
+
+function NodeAdvancedSecurityAndDdns({
+  node,
+  probeExtra,
+  setProbeExtra,
+  onRblChanged,
+}: {
+  node: Node
+  probeExtra: number
+  setProbeExtra: React.Dispatch<React.SetStateAction<number>>
+  onRblChanged: () => void
+}) {
+  const [rblHits, setRblHits] = useState<string[]>(() => node.rbl_hits ?? [])
+  const [rblChecked, setRblChecked] = useState(() => (node.rbl_checked_at ?? 0) > 0)
+  const [checkingRbl, setCheckingRbl] = useState(false)
+
+  const [rules, setRules] = useState<DdnsRule[]>([])
+  const [loadedRules, setLoadedRules] = useState(false)
+  const [editingRule, setEditingRule] = useState<{
+    id?: number
+    provider: DdnsProvider
+    zone_id: string
+    record_name: string
+    token: string
+    ip_mode: DdnsIpMode
+    enabled: boolean
+  } | null>(null)
+  const [savingRule, setSavingRule] = useState(false)
+  const [syncingId, setSyncingId] = useState<number | null>(null)
+  const [deletingId, setDeletingId] = useState<number | null>(null)
+
+  const loadRules = useCallback(() => {
+    listDdnsRules(node.id)
+      .then((list) => {
+        setRules(list)
+        setLoadedRules(true)
+      })
+      .catch(() => setLoadedRules(true))
+  }, [node.id])
+
+  async function runRblCheck() {
+    setCheckingRbl(true)
+    try {
+      const res = await checkNodeRbl(node.id)
+      const hits = res.rbl_hits ?? res.hits ?? []
+      setRblHits(hits)
+      setRblChecked(true)
+      if (hits.length > 0) {
+        toast.warning(`检测到 ${hits.length} 项 RBL 黑名单命中：${hits.join(", ")}`)
+      } else {
+        toast.success("节点公网 IP 未命中主流 RBL 黑名单")
+      }
+      onRblChanged()
+    } catch (err) {
+      toast.error((err as Error).message)
+    } finally {
+      setCheckingRbl(false)
+    }
+  }
+
+  async function saveRule() {
+    if (!editingRule) return
+    const record_name = editingRule.record_name.trim()
+    if (!record_name) {
+      toast.error("请填写需要绑定的完整域名记录，如 hk1.example.com")
+      return
+    }
+    if (!editingRule.id && !editingRule.token.trim()) {
+      toast.error(`请填写 ${DDNS_PROVIDERS[editingRule.provider].tokenLabel}`)
+      return
+    }
+    setSavingRule(true)
+    try {
+      const payload = {
+        node_id: node.id,
+        provider: editingRule.provider,
+        zone_id: editingRule.zone_id.trim(),
+        record_name,
+        ip_mode: editingRule.ip_mode,
+        enabled: editingRule.enabled,
+        ...(editingRule.token.trim() ? { token: editingRule.token.trim() } : {}),
+      }
+      if (editingRule.id) {
+        await updateDdnsRule(editingRule.id, payload)
+        toast.success(`DDNS 规则「${record_name}」已更新`)
+      } else {
+        await createDdnsRule(payload)
+        toast.success(`DDNS 规则「${record_name}」已创建`)
+      }
+      setEditingRule(null)
+      loadRules()
+    } catch (err) {
+      toast.error((err as Error).message)
+    } finally {
+      setSavingRule(false)
+    }
+  }
+
+  async function handleSync(r: DdnsRule) {
+    setSyncingId(r.id)
+    try {
+      const res = await syncDdnsRule(r.id)
+      const syncedIp = res.ip || res.last_ip
+      toast.success(syncedIp ? `已同步 ${r.record_name} → ${syncedIp}` : `已触发「${r.record_name}」即时同步`)
+      loadRules()
+    } catch (err) {
+      toast.error((err as Error).message)
+    } finally {
+      setSyncingId(null)
+    }
+  }
+
+  async function handleDeleteRule(r: DdnsRule) {
+    setDeletingId(r.id)
+    try {
+      await deleteDdnsRule(r.id)
+      toast.success(`已删除 DDNS 规则「${r.record_name}」`)
+      loadRules()
+    } catch (err) {
+      toast.error((err as Error).message)
+    } finally {
+      setDeletingId(null)
+    }
+  }
+
+  const enabledBits = PROBE_EXTRA_BITS.filter((b) => (probeExtra & b.bit) !== 0).length
+
+  return (
+    <AdvancedFold
+      variant="inline"
+      title="安全审计、宿主机深采与原生 DDNS"
+      summary="按需启用回程路由、解锁检测、SSH 爆破审计、Proxmox/ZFS/UPS 遥测、RBL 黑名单检测与动态域名绑定"
+      badge={
+        <div className="flex items-center gap-1.5">
+          {rblHits.length > 0 && (
+            <Badge variant="outline" className="tnum border-over/40 bg-over/10 font-normal text-over">
+              RBL {rblHits.length}
+            </Badge>
+          )}
+          <Badge variant={enabledBits > 0 || rules.length > 0 ? "secondary" : "outline"} className="tnum font-normal">
+            {enabledBits > 0 ? `已开 ${enabledBits} 项` : "默认关闭"}
+          </Badge>
+        </div>
+      }
+      onOpen={() => {
+        if (!loadedRules) loadRules()
+      }}
+    >
+      {/* 1. probe_extra bitmask checkboxes */}
+      <div className="space-y-2.5">
+        <div className="text-xs font-medium text-muted-foreground">扩展网络、安全审计与宿主机遥测 (probe_extra)</div>
+        <div className="grid gap-2">
+          {PROBE_EXTRA_BITS.map(({ bit, title, hint }) => {
+            const checked = (probeExtra & bit) !== 0
+            return (
+              <label
+                key={bit}
+                className="flex cursor-pointer items-start gap-2.5 rounded-lg border bg-background/80 px-3 py-2.5 text-sm transition-colors hover:bg-background"
+              >
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  onChange={(e) => {
+                    const on = e.target.checked
+                    setProbeExtra((prev) => (on ? prev | bit : prev & ~bit))
+                  }}
+                  className="mt-0.5 size-4 shrink-0 rounded accent-primary"
+                />
+                <span className="min-w-0 flex-1">
+                  <span className="block text-xs font-medium">{title}</span>
+                  <span className="mt-0.5 block text-[11px] leading-relaxed text-muted-foreground">{hint}</span>
+                </span>
+              </label>
+            )
+          })}
+        </div>
+      </div>
+
+      {/* 2. One-click RBL check */}
+      <div className="space-y-2 border-t pt-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="space-y-0.5">
+            <div className="text-xs font-medium">IP 信誉与邮件/反欺诈黑名单 (DNSBL / RBL)</div>
+            <div className="text-[11px] text-muted-foreground">
+              即时查询 Spamhaus / Barracuda / SpamCop 等主流 DNSBL，排查节点 IP 是否被污染拉黑
+            </div>
+          </div>
+          <Button type="button" size="xs" variant="outline" disabled={checkingRbl} onClick={runRblCheck}>
+            <RefreshCw className={`size-3 ${checkingRbl ? "animate-spin" : ""}`} />
+            {checkingRbl ? "检测中…" : "检测 IP 黑名单 (RBL)"}
+          </Button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {rblHits.length > 0 ? (
+            rblHits.map((hit) => (
+              <Badge key={hit} variant="outline" className="border-over/40 bg-over/10 font-mono text-[11px] font-normal text-over">
+                <ShieldAlert className="mr-1 size-3" /> {hit}
+              </Badge>
+            ))
+          ) : rblChecked ? (
+            <Badge variant="outline" className="border-emerald-500/35 bg-emerald-500/10 text-[11px] font-normal text-emerald-700 dark:text-emerald-300">
+              未命中黑名单 (Clean)
+            </Badge>
+          ) : (
+            <span className="text-[11px] text-muted-foreground">尚未检测，点击右侧按钮立即校验</span>
+          )}
+        </div>
+      </div>
+
+      {/* 3. Per-node native DDNS rules */}
+      <div className="space-y-2.5 border-t pt-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="space-y-0.5">
+            <div className="text-xs font-medium">DDNS 动态域名规则</div>
+            <div className="text-[11px] text-muted-foreground">
+              节点出口 IPv4 / IPv6 变化时由 Hub 自动同步至 DNS 服务商，无需在机器上额外部署 ddns 脚本
+            </div>
+          </div>
+          {!editingRule && (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={() =>
+                setEditingRule({
+                  provider: "cloudflare",
+                  zone_id: "",
+                  record_name: "",
+                  token: "",
+                  ip_mode: "ipv4",
+                  enabled: true,
+                })
+              }
+            >
+              <Plus className="size-3" /> 添加 DDNS 规则
+            </Button>
+          )}
+        </div>
+
+        {editingRule && (
+          <div className="space-y-3 rounded-lg border bg-background p-3 text-xs">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="服务商">
+                <Select
+                  value={editingRule.provider}
+                  onValueChange={(v) => setEditingRule({ ...editingRule, provider: v as DdnsProvider })}
+                >
+                  <SelectTrigger className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent position="popper">
+                    {(Object.keys(DDNS_PROVIDERS) as DdnsProvider[]).map((p) => (
+                      <SelectItem key={p} value={p}>
+                        {DDNS_PROVIDERS[p].label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </Field>
+
+              <Field label="地址协议">
+                <Segments
+                  label="DDNS 地址栈"
+                  value={editingRule.ip_mode}
+                  onPick={(m) => setEditingRule({ ...editingRule, ip_mode: m })}
+                  options={[
+                    { key: "ipv4", label: "IPv4" },
+                    { key: "ipv6", label: "IPv6" },
+                    { key: "both", label: "双栈" },
+                  ]}
+                />
+              </Field>
+
+              <Field label="完整解析域名 (record_name)">
+                <Input
+                  spellCheck={false}
+                  className="font-mono text-xs"
+                  value={editingRule.record_name}
+                  onChange={(e) => setEditingRule({ ...editingRule, record_name: e.target.value })}
+                  placeholder="hk1.example.com"
+                />
+              </Field>
+
+              <Field label={DDNS_PROVIDERS[editingRule.provider].zoneLabel}>
+                <Input
+                  spellCheck={false}
+                  className="font-mono text-xs"
+                  value={editingRule.zone_id}
+                  onChange={(e) => setEditingRule({ ...editingRule, zone_id: e.target.value })}
+                  placeholder={DDNS_PROVIDERS[editingRule.provider].zonePlaceholder}
+                />
+              </Field>
+            </div>
+
+            <Field
+              label={DDNS_PROVIDERS[editingRule.provider].tokenLabel}
+              hint={editingRule.id ? "留空保持原加密凭证不变" : "加密存储于 Hub 数据库"}
+            >
+              <Input
+                type="password"
+                autoComplete="off"
+                value={editingRule.token}
+                onChange={(e) => setEditingRule({ ...editingRule, token: e.target.value })}
+                placeholder={editingRule.id ? "••••••••" : DDNS_PROVIDERS[editingRule.provider].tokenPlaceholder}
+              />
+            </Field>
+
+            <div className="flex items-center justify-between pt-1">
+              <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs">
+                <input
+                  type="checkbox"
+                  checked={editingRule.enabled}
+                  onChange={(e) => setEditingRule({ ...editingRule, enabled: e.target.checked })}
+                  className="rounded accent-primary"
+                />
+                <span>启用自动同步</span>
+              </label>
+              <div className="flex items-center gap-1.5">
+                <Button type="button" size="xs" variant="ghost" onClick={() => setEditingRule(null)}>
+                  取消
+                </Button>
+                <Button type="button" size="xs" disabled={savingRule} onClick={saveRule}>
+                  {savingRule ? "保存中…" : "保存规则"}
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {rules.length > 0 ? (
+          <div className="divide-y rounded-lg border bg-background/80 px-3">
+            {rules.map((r) => {
+              const isOn = r.enabled === true || r.enabled === 1
+              return (
+                <div key={r.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs">
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge variant="secondary" className="px-1.5 py-0 text-[10px] font-normal">
+                        {DDNS_PROVIDERS[r.provider]?.label ?? r.provider}
+                      </Badge>
+                      <code className="font-mono font-medium">{r.record_name}</code>
+                      <Badge variant="outline" className="px-1.5 py-0 text-[10px] font-normal uppercase">
+                        {r.ip_mode}
+                      </Badge>
+                      {!isOn && (
+                        <Badge variant="outline" className="px-1.5 py-0 text-[10px] font-normal text-muted-foreground">
+                          已暂停
+                        </Badge>
+                      )}
+                    </div>
+                    <div className="tnum text-[11px] text-muted-foreground">
+                      {r.last_ip ? `最近同步 ${r.last_ip}` : "尚未同步"}
+                      {r.last_sync_at > 0 ? ` · ${new Date(r.last_sync_at * 1000).toLocaleString("zh-CN")}` : ""}
+                      {r.last_error && <span className="ml-1.5 text-over">错误: {r.last_error}</span>}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      disabled={syncingId === r.id}
+                      onClick={() => handleSync(r)}
+                    >
+                      {syncingId === r.id ? "同步中…" : "立即同步"}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="icon"
+                      variant="ghost"
+                      title="编辑 DDNS"
+                      onClick={() =>
+                        setEditingRule({
+                          id: r.id,
+                          provider: r.provider,
+                          zone_id: r.zone_id,
+                          record_name: r.record_name,
+                          token: "",
+                          ip_mode: r.ip_mode,
+                          enabled: isOn,
+                        })
+                      }
+                    >
+                      <Pencil className="size-3.5" />
+                    </Button>
+                    <Button
+                      type="button"
+                      size="icon"
+                      variant="ghost"
+                      disabled={deletingId === r.id}
+                      title="删除 DDNS"
+                      onClick={() => handleDeleteRule(r)}
+                    >
+                      <Trash2 className="size-3.5 text-destructive" />
+                    </Button>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        ) : (
+          !editingRule && (
+            <div className="rounded-lg border border-dashed py-4 text-center text-[11px] text-muted-foreground">
+              当前节点暂未绑定 DDNS 动态域名规则。
+            </div>
+          )
+        )}
+      </div>
+    </AdvancedFold>
+  )
 }
 
 type NodeTab = "basic" | "guard" | "traffic" | "billing"
@@ -515,29 +1002,12 @@ export function NodeForm({ node, nodes, onClose, onSaved }: {
                   </div>
                 </Field>
 
-                <div className="space-y-3 border-t pt-4">
-                  <h4 className="text-sm font-medium">扩展网络与流媒体探测 (probe_extra)</h4>
-                  <OptionRow
-                    title="开启三网回程路由检测"
-                    hint="自动识别电信 (CT) / 联通 (CU) / 移动 (CM) 回程线路（如 CN2 GIA / 9929 / CMIN2），每 12 小时低频巡检"
-                    toggle
-                  >
-                    <Switch
-                      checked={(probeExtra & 1) !== 0}
-                      onCheckedChange={(on) => setProbeExtra((prev) => (on ? prev | 1 : prev & ~1))}
-                    />
-                  </OptionRow>
-                  <OptionRow
-                    title="开启流媒体 / AI 解锁检测"
-                    hint="检测 Netflix、YouTube、ChatGPT、Claude、Disney+、TikTok 解锁状态与落地区域，每 12 小时低频巡检"
-                    toggle
-                  >
-                    <Switch
-                      checked={(probeExtra & 2) !== 0}
-                      onCheckedChange={(on) => setProbeExtra((prev) => (on ? prev | 2 : prev & ~2))}
-                    />
-                  </OptionRow>
-                </div>
+                <NodeAdvancedSecurityAndDdns
+                  node={node}
+                  probeExtra={probeExtra}
+                  setProbeExtra={setProbeExtra}
+                  onRblChanged={() => onSaved()}
+                />
               </div>
             )}
             {tab === "traffic" && (

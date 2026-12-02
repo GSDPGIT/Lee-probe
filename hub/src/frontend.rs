@@ -84,6 +84,71 @@ const SANDBOX_HTML_CSP: &str = "sandbox allow-scripts allow-popups allow-forms; 
 const SANDBOX_ASSET_CSP: &str = "sandbox; frame-ancestors 'none'";
 const TRUSTED_CSP: &str = "frame-ancestors 'none'";
 
+const DEFAULT_SW_JS: &str = r#"self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
+self.addEventListener('push', (e) => {
+  let d = { title: 'Lee-Probe', body: '', url: '/' };
+  try { if (e.data) Object.assign(d, e.data.json()); } catch (_) {}
+  e.waitUntil(self.registration.showNotification(d.title || 'Lee-Probe', {
+    body: d.body || '',
+    icon: '/apple-touch-icon.png',
+    badge: '/favicon.svg',
+    data: { url: d.url || '/' }
+  }));
+});
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  const url = (e.notification.data && e.notification.data.url) || '/';
+  e.waitUntil(self.clients.openWindow(url));
+});
+"#;
+
+pub(crate) fn host_domain(headers: &HeaderMap) -> Option<String> {
+    let raw = headers.get(header::HOST)?.to_str().ok()?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let host = if let Some(rest) = raw.strip_prefix('[') {
+        rest.split_once(']').map(|(h, _)| h)?
+    } else {
+        match raw.rsplit_once(':') {
+            Some((h, _)) if !h.contains(':') => h,
+            _ => raw,
+        }
+    };
+    let lower = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    (!lower.is_empty()).then_some(lower)
+}
+
+fn inject_status_slug(slug: &str, html: Vec<u8>) -> Vec<u8> {
+    if !slug
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return html;
+    }
+    let text = match String::from_utf8(html) {
+        Ok(t) => t,
+        Err(e) => return e.into_bytes(),
+    };
+    let meta = format!("<meta name=\"leeprobe-status-slug\" content=\"{slug}\">");
+    let lower = text.to_ascii_lowercase();
+    if let Some(rel) = lower.find("<head") {
+        if let Some(close) = lower[rel + 5..].find('>') {
+            let at = rel + 5 + close + 1;
+            let mut out = String::with_capacity(text.len() + meta.len());
+            out.push_str(&text[..at]);
+            out.push_str(&meta);
+            out.push_str(&text[at..]);
+            return out.into_bytes();
+        }
+    }
+    let mut out = String::with_capacity(meta.len() + text.len());
+    out.push_str(&meta);
+    out.push_str(&text);
+    out.into_bytes()
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Theme {
     pub name: String,
@@ -198,6 +263,49 @@ fn respond(
     if is_api_path(path) {
         return answer(StatusCode::NOT_FOUND, format!("没有这个接口：/{path}"));
     }
+    if path == "manifest.webmanifest" {
+        let name = app
+            .db
+            .get("site_name")
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Monitor".into());
+        let manifest = serde_json::json!({
+            "name": name,
+            "short_name": name,
+            "start_url": "/",
+            "display": "standalone",
+            "background_color": "#090d16",
+            "theme_color": "#090d16",
+            "icons": [
+                { "src": "/apple-touch-icon.png", "sizes": "180x180", "type": "image/png" },
+                { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml" }
+            ]
+        });
+        let res = (
+            [
+                (header::CONTENT_TYPE, "application/manifest+json; charset=utf-8"),
+                (header::CACHE_CONTROL, "no-cache"),
+            ],
+            manifest.to_string(),
+        )
+            .into_response();
+        return harden_trusted(res, true);
+    }
+    if path == "sw.js" {
+        let bytes = DefaultThemeAssets::get("sw.js")
+            .map(|f| f.data.into_owned())
+            .unwrap_or_else(|| DEFAULT_SW_JS.as_bytes().to_vec());
+        let res = (
+            [
+                (header::CONTENT_TYPE, "application/javascript; charset=utf-8"),
+                (header::CACHE_CONTROL, "no-cache"),
+                (header::HeaderName::from_static("service-worker-allowed"), "/"),
+            ],
+            bytes,
+        )
+            .into_response();
+        return harden_trusted(res, true);
+    }
     // `?theme` asks past the site icon for the theme's own, which the panel
     // shows as what clearing the setting returns to.
     let setting = ICON_PATHS.iter().find(|(icon, _)| *icon == path).map(|&(_, key)| key);
@@ -237,6 +345,21 @@ fn respond(
             known,
             (packed::THEME, accept),
             shell,
+        );
+        return harden_trusted(res, true);
+    }
+
+    // Custom domain CNAME binding (`status.company.com`) stamps the matched
+    // status page slug directly into `<head>` so the built-in SPA boots into it.
+    if let Some(sp) = host_domain(accept).and_then(|h| app.db.status_page_by_domain(&h).ok().flatten()) {
+        let slug = sp.slug;
+        let custom_shell = |html: Vec<u8>| inject_status_slug(&slug, shell(html));
+        let res = embedded::<DefaultThemeAssets>(
+            path,
+            "默认主题没有构建，在 web-theme/ 下运行 npm run build",
+            known,
+            (packed::THEME, accept),
+            &custom_shell,
         );
         return harden_trusted(res, true);
     }

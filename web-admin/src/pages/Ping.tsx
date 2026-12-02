@@ -1,19 +1,37 @@
-import { useEffect, useRef, useState } from "react"
-import { Pencil, Plus, RefreshCw, Trash2 } from "lucide-react"
+import { useCallback, useEffect, useRef, useState } from "react"
+import { Copy, GlobeLock, HeartPulse, Pencil, Play, Plus, RefreshCw, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 
-import { ConfirmDialog, Field, OptionRow, Segments } from "@/components/common"
+import { AdvancedFold, Command, ConfirmDialog, copy, Field, OptionRow, Segments } from "@/components/common"
 import { DragHandle, useDragOrder } from "@/components/drag"
 import { CountryBadge } from "@/components/Flag"
 import { GroupFilter, nameText, NodePicker, NodeSearch, ProbePicker, searchNodes, useGroupFilter } from "@/components/pickers"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { api, inGroup, type Node, type PingKind, type PingTask } from "@/lib/api"
+import {
+  api,
+  checkDomainWatch,
+  createDomainWatch,
+  createPushMonitor,
+  deleteDomainWatch,
+  deletePushMonitor,
+  type DomainWatch,
+  inGroup,
+  listDomainWatches,
+  listPushMonitors,
+  type Node,
+  type PingKind,
+  type PingTask,
+  type PushMonitor,
+  pushMonitorCurl,
+  updateDomainWatch,
+  type UserRole,
+} from "@/lib/api"
 
 const KIND_OPTIONS: { key: PingKind; label: string }[] = [
   { key: "tcp", label: "TCP 端口" },
@@ -345,7 +363,17 @@ function NodeProbesForm({
   )
 }
 
-function PingByNode({ nodes, tasks, reload }: { nodes: Node[]; tasks: PingTask[]; reload: () => void }) {
+function PingByNode({
+  nodes,
+  tasks,
+  isAdmin,
+  reload,
+}: {
+  nodes: Node[]
+  tasks: PingTask[]
+  isAdmin: boolean
+  reload: () => void
+}) {
   const [query, setQuery] = useState("")
   const [group, setGroup] = useGroupFilter(nodes)
   const [editing, setEditing] = useState<Node | null>(null)
@@ -365,7 +393,7 @@ function PingByNode({ nodes, tasks, reload }: { nodes: Node[]; tasks: PingTask[]
             <TableRow>
               <TableHead className="w-[32%]">节点</TableHead>
               <TableHead>探测任务</TableHead>
-              <TableHead className="w-13 text-right">操作</TableHead>
+              {isAdmin && <TableHead className="w-13 text-right">操作</TableHead>}
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -392,17 +420,19 @@ function PingByNode({ nodes, tasks, reload }: { nodes: Node[]; tasks: PingTask[]
                       <span className="text-muted-foreground">未配置</span>
                     )}
                   </TableCell>
-                  <TableCell className="text-right">
-                    <Button variant="ghost" size="icon" onClick={() => setEditing(n)} title="选择监控" aria-label="选择监控">
-                      <Pencil />
-                    </Button>
-                  </TableCell>
+                  {isAdmin && (
+                    <TableCell className="text-right">
+                      <Button variant="ghost" size="icon" onClick={() => setEditing(n)} title="选择监控" aria-label="选择监控">
+                        <Pencil />
+                      </Button>
+                    </TableCell>
+                  )}
                 </TableRow>
               )
             })}
             {!visible.length && (
               <TableRow>
-                <TableCell colSpan={3} className="py-10 text-center text-sm text-muted-foreground">
+                <TableCell colSpan={isAdmin ? 3 : 2} className="py-10 text-center text-sm text-muted-foreground">
                   {nodes.length ? "没有匹配的节点" : "还没有节点"}
                 </TableCell>
               </TableRow>
@@ -410,12 +440,682 @@ function PingByNode({ nodes, tasks, reload }: { nodes: Node[]; tasks: PingTask[]
           </TableBody>
         </Table>
       </Card>
-      {editing && <NodeProbesForm node={editing} tasks={tasks} onClose={() => setEditing(null)} onSaved={reload} />}
+      {isAdmin && editing && <NodeProbesForm node={editing} tasks={tasks} onClose={() => setEditing(null)} onSaved={reload} />}
     </>
   )
 }
 
-export function Ping({ nodes }: { nodes: Node[] }) {
+function DomainDaysBadge({ days, alertDays = 14 }: { days: number; alertDays?: number }) {
+  const tone =
+    days < 0
+      ? "border-over/40 bg-over/10 text-over"
+      : days <= alertDays
+        ? "border-near/40 bg-near/10 text-near"
+        : "border-border text-muted-foreground"
+  const text = days < 0 ? `域名过期 ${Math.abs(days)} 天` : `域名剩 ${days} 天`
+  return (
+    <Badge variant="outline" className={`tnum font-normal ${tone}`}>
+      {text}
+    </Badge>
+  )
+}
+
+function BoolStatusBadge({
+  val,
+  okLabel,
+  badLabel,
+}: {
+  val: boolean | number | null | undefined
+  okLabel: string
+  badLabel: string
+}) {
+  if (val === null || val === undefined) return null
+  const ok = val === true || val === 1
+  return (
+    <Badge
+      variant="outline"
+      className={`font-normal ${
+        ok
+          ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+          : "border-over/40 bg-over/10 text-over"
+      }`}
+    >
+      {ok ? okLabel : badLabel}
+    </Badge>
+  )
+}
+
+function DomainWatchDialog({
+  initial,
+  onClose,
+  onSaved,
+}: {
+  initial: Partial<DomainWatch>
+  onClose: () => void
+  onSaved: () => void
+}) {
+  const isEdit = typeof initial.id === "number"
+  const [name, setName] = useState(initial.name ?? "")
+  const [domain, setDomain] = useState(initial.domain ?? "")
+  const [port, setPort] = useState(String(initial.port ?? 443))
+  const [expectDns, setExpectDns] = useState(initial.expect_dns ?? "")
+  const [intervalSecs, setIntervalSecs] = useState(String(initial.interval_secs ?? 3600))
+  const [alertDays, setAlertDays] = useState(String(initial.alert_days ?? 14))
+  const [saving, setSaving] = useState(false)
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault()
+    const cleanName = name.trim()
+    const cleanDomain = domain.trim().replace(/^https?:\/\//i, "").replace(/\/.*$/, "")
+    if (!cleanName || !cleanDomain) return toast.error("请填写监控名称和域名")
+    const p = Number(port)
+    if (!Number.isInteger(p) || p < 1 || p > 65535) return toast.error("TLS 端口请填 1–65535 之间的整数")
+    const iv = Number(intervalSecs)
+    if (!Number.isInteger(iv) || iv < 60 || iv > 86400) return toast.error("巡检间隔请填 60–86400 秒之间的整数")
+    const ad = Number(alertDays)
+    if (!Number.isInteger(ad) || ad < 1 || ad > 365) return toast.error("提前预警天数请填 1–365 之间的整数")
+
+    const payload = {
+      name: cleanName,
+      domain: cleanDomain,
+      port: p,
+      expect_dns: expectDns.trim(),
+      interval_secs: iv,
+      alert_days: ad,
+    }
+    setSaving(true)
+    try {
+      if (isEdit) {
+        await updateDomainWatch(initial.id!, payload)
+        toast.success(`域名监控「${cleanName}」已更新`)
+      } else {
+        await createDomainWatch(payload)
+        toast.success(`域名监控「${cleanName}」已添加`)
+      }
+      onClose()
+      onSaved()
+    } catch (err) {
+      toast.error((err as Error).message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent onOpenAutoFocus={(e) => e.preventDefault()} className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>{isEdit ? "编辑域名与证书链监控" : "添加域名与证书链监控"}</DialogTitle>
+          <DialogDescription>
+            自动查询 RDAP 注册到期日、TLS 证书有效期与中间证书链完整性，并校验权威 DNS 解析防止劫持。
+          </DialogDescription>
+        </DialogHeader>
+        <form noValidate onSubmit={submit} className="space-y-4">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="监控名称">
+              <Input
+                autoFocus={!isEdit}
+                maxLength={64}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="例如：主站核心域名"
+              />
+            </Field>
+            <Field label="域名 (Domain)" hint="不含协议头，如 example.com">
+              <Input
+                maxLength={190}
+                spellCheck={false}
+                value={domain}
+                onChange={(e) => setDomain(e.target.value)}
+                placeholder="example.com"
+              />
+            </Field>
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-3">
+            <Field label="TLS 端口">
+              <Input
+                type="number"
+                min={1}
+                max={65535}
+                className="tnum"
+                value={port}
+                onChange={(e) => setPort(e.target.value)}
+              />
+            </Field>
+            <Field label="巡检间隔（秒）">
+              <Input
+                type="number"
+                min={60}
+                max={86400}
+                className="tnum"
+                value={intervalSecs}
+                onChange={(e) => setIntervalSecs(e.target.value)}
+              />
+            </Field>
+            <Field label="预警阈值（天）">
+              <Input
+                type="number"
+                min={1}
+                max={365}
+                className="tnum"
+                value={alertDays}
+                onChange={(e) => setAlertDays(e.target.value)}
+              />
+            </Field>
+          </div>
+
+          <Field
+            label="期望 DNS 解析 IP（可选，防劫持断言）"
+            hint="逗号分隔期望的 A / AAAA 解析结果；非空时若实际解析偏离将立即触发 DNS 劫持告警"
+          >
+            <Input
+              spellCheck={false}
+              className="font-mono text-xs"
+              value={expectDns}
+              onChange={(e) => setExpectDns(e.target.value)}
+              placeholder="例如：203.0.113.10, 2001:db8::1（留空则不校验固定 IP）"
+            />
+          </Field>
+
+          <DialogFooter className="border-t pt-4">
+            <Button type="button" variant="ghost" onClick={onClose}>
+              取消
+            </Button>
+            <Button type="submit" disabled={saving}>
+              {saving ? "保存中…" : "保存"}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function DomainWatchesFold({ isAdmin }: { isAdmin: boolean }) {
+  const [watches, setWatches] = useState<DomainWatch[]>([])
+  const [editing, setEditing] = useState<Partial<DomainWatch> | null>(null)
+  const [deleting, setDeleting] = useState<DomainWatch | null>(null)
+  const [checkingId, setCheckingId] = useState<number | null>(null)
+  const [removing, setRemoving] = useState(false)
+
+  const load = useCallback(() => {
+    listDomainWatches()
+      .then(setWatches)
+      .catch(() => {})
+  }, [])
+
+  useEffect(() => {
+    load()
+  }, [load])
+
+  async function runCheck(w: DomainWatch) {
+    setCheckingId(w.id)
+    try {
+      await checkDomainWatch(w.id)
+      toast.success(`已完成「${w.domain}」即时巡检`)
+      load()
+    } catch (err) {
+      toast.error((err as Error).message)
+    } finally {
+      setCheckingId(null)
+    }
+  }
+
+  async function confirmRemove() {
+    if (!deleting) return
+    setRemoving(true)
+    try {
+      await deleteDomainWatch(deleting.id)
+      toast.success(`已删除域名监控「${deleting.name}」`)
+      setDeleting(null)
+      load()
+    } catch (err) {
+      toast.error((err as Error).message)
+    } finally {
+      setRemoving(false)
+    }
+  }
+
+  const issueCount = watches.filter(
+    (w) =>
+      w.chain_ok === false
+      || w.chain_ok === 0
+      || w.dns_ok === false
+      || w.dns_ok === 0
+      || (typeof w.domain_days === "number" && w.domain_days <= w.alert_days)
+      || (typeof w.cert_days === "number" && w.cert_days <= w.alert_days),
+  ).length
+
+  return (
+    <AdvancedFold
+      title="域名到期 (RDAP) · DNS 防劫持 · 证书链监控"
+      summary="由 Hub 定期巡检域名注册到期天数、SSL 证书及中间证书链完整性与权威 DNS 解析一致性"
+      badge={
+        <div className="flex items-center gap-1.5">
+          {issueCount > 0 && (
+            <Badge variant="outline" className="tnum border-over/40 bg-over/10 font-normal text-over">
+              {issueCount} 项预警
+            </Badge>
+          )}
+          <Badge variant={watches.length > 0 ? "secondary" : "outline"} className="tnum font-normal">
+            {watches.length} 个域名
+          </Badge>
+        </div>
+      }
+      onOpen={load}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <GlobeLock className="size-3.5 shrink-0" />
+          <span>防止因忘记续费域名、缺少中间证书导致移动端报错或上游 DNS 污染劫持。</span>
+        </span>
+        {isAdmin && (
+          <Button
+            size="sm"
+            onClick={() =>
+              setEditing({
+                name: "",
+                domain: "",
+                port: 443,
+                expect_dns: "",
+                interval_secs: 3600,
+                alert_days: 14,
+              })
+            }
+          >
+            <Plus className="size-4" /> 添加域名监控
+          </Button>
+        )}
+      </div>
+
+      {watches.length > 0 ? (
+        <div className="divide-y rounded-xl border bg-muted/15 px-3.5">
+          {watches.map((w) => {
+            const hasDomainDays = typeof w.domain_days === "number"
+            const hasCertDays = typeof w.cert_days === "number"
+            return (
+              <div key={w.id} className="flex flex-wrap items-center justify-between gap-3 py-3 text-xs">
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-medium">{w.name}</span>
+                    <code className="tnum rounded bg-muted px-1.5 py-0.5 font-mono text-[11px]">
+                      {w.domain}:{w.port}
+                    </code>
+                    {w.expect_dns && (
+                      <span className="tnum text-muted-foreground">期望 IP: {w.expect_dns}</span>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {hasDomainDays && <DomainDaysBadge days={w.domain_days!} alertDays={w.alert_days} />}
+                    {hasCertDays && <CertDaysBadge days={w.cert_days!} />}
+                    <BoolStatusBadge val={w.chain_ok} okLabel="证书链完整" badLabel="证书链缺失/异常" />
+                    <BoolStatusBadge val={w.dns_ok} okLabel="DNS 正常" badLabel="DNS 偏离/劫持" />
+                    {!hasDomainDays && !hasCertDays && w.chain_ok == null && w.dns_ok == null && (
+                      <span className="text-muted-foreground">等待首次检测</span>
+                    )}
+                  </div>
+
+                  {(w.resolved_ips || w.last_error) && (
+                    <div className="tnum flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+                      {w.resolved_ips && <span>解析结果: {w.resolved_ips}</span>}
+                      {w.last_error && <span className="text-over">异常: {w.last_error}</span>}
+                    </div>
+                  )}
+                </div>
+
+                {isAdmin && (
+                  <div className="flex shrink-0 items-center gap-1">
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={checkingId === w.id}
+                      onClick={() => runCheck(w)}
+                    >
+                      <Play className="size-3" /> {checkingId === w.id ? "检测中…" : "立即检测"}
+                    </Button>
+                    <Button size="icon" variant="ghost" title="编辑" aria-label="编辑域名监控" onClick={() => setEditing(w)}>
+                      <Pencil className="size-3.5" />
+                    </Button>
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      title="删除"
+                      aria-label="删除域名监控"
+                      onClick={() => setDeleting(w)}
+                    >
+                      <Trash2 className="size-3.5 text-destructive" />
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )
+          })}
+        </div>
+      ) : (
+        <div className="rounded-xl border border-dashed py-6 text-center text-xs text-muted-foreground">
+          暂未配置域名监控。点击「添加域名监控」即可开启 RDAP 注册期、SSL 证书链与权威 DNS 巡检。
+        </div>
+      )}
+
+      {isAdmin && editing && (
+        <DomainWatchDialog initial={editing} onClose={() => setEditing(null)} onSaved={load} />
+      )}
+
+      {isAdmin && deleting && (
+        <ConfirmDialog
+          title={`删除域名监控「${deleting.name}」？`}
+          description={`将停止对 ${deleting.domain} 的 RDAP、DNS 与证书链巡检。`}
+          confirmLabel="确认删除"
+          busy={removing}
+          onClose={() => setDeleting(null)}
+          onConfirm={confirmRemove}
+        />
+      )}
+    </AdvancedFold>
+  )
+}
+
+function PushMonitorDialog({
+  onClose,
+  onCreated,
+}: {
+  onClose: () => void
+  onCreated: (created: PushMonitor) => void
+}) {
+  const [name, setName] = useState("")
+  const [intervalSecs, setIntervalSecs] = useState("300")
+  const [graceSecs, setGraceSecs] = useState("60")
+  const [saving, setSaving] = useState(false)
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault()
+    if (!name.trim()) return toast.error("请填写看门狗任务名称")
+    const iv = Number(intervalSecs)
+    const gr = Number(graceSecs)
+    if (!Number.isInteger(iv) || iv < 10 || iv > 604800) {
+      return toast.error("期望打卡周期需填 10–604800 秒之间的整数")
+    }
+    if (!Number.isInteger(gr) || gr < 5 || gr > 86400) {
+      return toast.error("超时宽限期需填 5–86400 秒之间的整数")
+    }
+
+    setSaving(true)
+    try {
+      const created = await createPushMonitor({
+        name: name.trim(),
+        interval_secs: iv,
+        grace_secs: gr,
+      })
+      toast.success(`被动心跳「${name.trim()}」已创建`)
+      onClose()
+      onCreated({
+        ...created,
+        name: created.name || name.trim(),
+        interval_secs: created.interval_secs ?? iv,
+        grace_secs: created.grace_secs ?? gr,
+        last_push_at: created.last_push_at ?? 0,
+        last_status: created.last_status ?? "pending",
+      })
+    } catch (err) {
+      toast.error((err as Error).message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent onOpenAutoFocus={(e) => e.preventDefault()} className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>新建被动心跳看门狗 (Push Monitor)</DialogTitle>
+          <DialogDescription>
+            生成专属 Webhook 打卡地址，适合 Cron 定时备份脚本、无公网内网服务或第三方任务主动上报存活。
+          </DialogDescription>
+        </DialogHeader>
+        <form noValidate onSubmit={submit} className="space-y-4">
+          <Field label="任务名称">
+            <Input
+              autoFocus
+              maxLength={64}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="例如：每日凌晨 PostgreSQL 备份 Cron"
+            />
+          </Field>
+          <div className="grid grid-cols-2 gap-4">
+            <Field label="期望周期（秒）" hint="如 300 = 每 5 分钟">
+              <Input
+                type="number"
+                min={10}
+                max={604800}
+                className="tnum"
+                value={intervalSecs}
+                onChange={(e) => setIntervalSecs(e.target.value)}
+              />
+            </Field>
+            <Field label="宽限缓冲（秒）" hint="超出周期+缓冲判为失联">
+              <Input
+                type="number"
+                min={5}
+                max={86400}
+                className="tnum"
+                value={graceSecs}
+                onChange={(e) => setGraceSecs(e.target.value)}
+              />
+            </Field>
+          </div>
+          <DialogFooter className="border-t pt-4">
+            <Button type="button" variant="ghost" onClick={onClose}>
+              取消
+            </Button>
+            <Button type="submit" disabled={saving}>
+              {saving ? "创建中…" : "创建并生成打卡地址"}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function PushMonitorsFold({ site, isAdmin }: { site: string; isAdmin: boolean }) {
+  const origin = (site || location.origin).replace(/\/$/, "")
+  const [monitors, setMonitors] = useState<PushMonitor[]>([])
+  const [creating, setCreating] = useState(false)
+  const [latestIssued, setLatestIssued] = useState<PushMonitor | null>(null)
+  const [issuedById, setIssuedById] = useState<Record<number, PushMonitor>>({})
+  const [deleting, setDeleting] = useState<PushMonitor | null>(null)
+  const [removing, setRemoving] = useState(false)
+
+  const load = useCallback(() => {
+    listPushMonitors()
+      .then(setMonitors)
+      .catch(() => {})
+  }, [])
+
+  useEffect(() => {
+    load()
+  }, [load])
+
+  async function confirmRemove() {
+    if (!deleting) return
+    setRemoving(true)
+    try {
+      await deletePushMonitor(deleting.id)
+      toast.success(`已删除心跳看门狗「${deleting.name}」`)
+      if (latestIssued?.id === deleting.id) setLatestIssued(null)
+      setDeleting(null)
+      load()
+    } catch (err) {
+      toast.error((err as Error).message)
+    } finally {
+      setRemoving(false)
+    }
+  }
+
+  const downCount = monitors.filter((m) => m.last_status === "down" || m.last_status === "fail").length
+
+  return (
+    <AdvancedFold
+      title="被动心跳看门狗 (Push Monitor / Cron 打卡)"
+      summary="反向心跳探活：被监控脚本或内网任务定时 curl 打卡，超时未上报立即推送告警"
+      badge={
+        <div className="flex items-center gap-1.5">
+          {downCount > 0 && (
+            <Badge variant="outline" className="tnum border-over/40 bg-over/10 font-normal text-over">
+              {downCount} 项失联
+            </Badge>
+          )}
+          <Badge variant={monitors.length > 0 ? "secondary" : "outline"} className="tnum font-normal">
+            {monitors.length} 个看门狗
+          </Badge>
+        </div>
+      }
+      onOpen={load}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <HeartPulse className="size-3.5 shrink-0" />
+          <span>支持附加 <code>?status=ok&amp;ping=120&amp;msg=done</code> 记录执行耗时与状态摘要。</span>
+        </span>
+        <div className="flex items-center gap-2">
+          <Button size="xs" variant="outline" onClick={load}>
+            <RefreshCw className="size-3" /> 刷新打卡状态
+          </Button>
+          {isAdmin && (
+            <Button size="sm" onClick={() => setCreating(true)}>
+              <Plus className="size-4" /> 新建心跳看门狗
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {latestIssued && (
+        <div className="space-y-2 rounded-xl border border-emerald-500/35 bg-emerald-500/5 p-3.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-medium text-emerald-700 dark:text-emerald-300">
+              「{latestIssued.name}」专属打卡命令（可写入 crontab 末尾 <code>&amp;&amp; curl ...</code>）：
+            </span>
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={() => copy(pushMonitorCurl(origin, latestIssued), "已复制打卡 curl 命令")}
+            >
+              <Copy className="size-3" /> 一键复制 curl
+            </Button>
+          </div>
+          <Command className="bg-background font-mono">{pushMonitorCurl(origin, latestIssued)}</Command>
+        </div>
+      )}
+
+      {monitors.length > 0 ? (
+        <div className="divide-y rounded-xl border bg-muted/15 px-3.5">
+          {monitors.map((raw) => {
+            const m = { ...issuedById[raw.id], ...raw, token: raw.token || issuedById[raw.id]?.token, push_url: raw.push_url || issuedById[raw.id]?.push_url }
+            const isOk = m.last_status === "ok" || m.last_status === "up"
+            const isDown = m.last_status === "down" || m.last_status === "fail"
+            const statusTone = isOk
+              ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+              : isDown
+                ? "border-over/40 bg-over/10 text-over"
+                : "border-border text-muted-foreground"
+            const statusLabel = isOk ? "正常在线" : isDown ? "超时/失败" : "等待首次打卡"
+            const hasToken = Boolean(m.token || m.push_url || m.url)
+
+            return (
+              <div key={m.id} className="flex flex-wrap items-center justify-between gap-3 py-3 text-xs">
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-medium">{m.name}</span>
+                    <Badge variant="outline" className={`font-normal ${statusTone}`}>
+                      {statusLabel}
+                    </Badge>
+                    <span className="tnum text-muted-foreground">
+                      周期 {m.interval_secs}s（宽限 +{m.grace_secs}s）
+                    </span>
+                  </div>
+                  <div className="tnum flex flex-wrap items-center gap-2 text-muted-foreground">
+                    <span>
+                      {m.last_push_at > 0
+                        ? `最近打卡 ${new Date(m.last_push_at * 1000).toLocaleString("zh-CN")}`
+                        : "尚未收到打卡请求"}
+                    </span>
+                    {typeof m.last_ping_ms === "number" && <span>· 耗时 {m.last_ping_ms} ms</span>}
+                    {m.last_msg && <span>· 备注: {m.last_msg}</span>}
+                  </div>
+                </div>
+
+                {isAdmin && (
+                  <div className="flex shrink-0 items-center gap-1">
+                    {hasToken && (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        onClick={() => copy(pushMonitorCurl(origin, m), "已复制打卡 curl 命令")}
+                      >
+                        <Copy className="size-3" /> 复制 curl
+                      </Button>
+                    )}
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      title="删除看门狗"
+                      aria-label="删除看门狗"
+                      onClick={() => setDeleting(m)}
+                    >
+                      <Trash2 className="size-3.5 text-destructive" />
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )
+          })}
+        </div>
+      ) : (
+        <div className="rounded-xl border border-dashed py-6 text-center text-xs text-muted-foreground">
+          暂未创建被动心跳看门狗。点击「新建心跳看门狗」可获取一行式 curl 打卡命令。
+        </div>
+      )}
+
+      {isAdmin && creating && (
+        <PushMonitorDialog
+          onClose={() => setCreating(false)}
+          onCreated={(created) => {
+            setLatestIssued(created)
+            if (typeof created.id === "number") {
+              setIssuedById((prev) => ({ ...prev, [created.id]: created }))
+            }
+            load()
+          }}
+        />
+      )}
+
+      {isAdmin && deleting && (
+        <ConfirmDialog
+          title={`删除心跳看门狗「${deleting.name}」？`}
+          description="删除后对应的 /api/push/<token> 地址将立即失效。"
+          confirmLabel="确认删除"
+          busy={removing}
+          onClose={() => setDeleting(null)}
+          onConfirm={confirmRemove}
+        />
+      )}
+    </AdvancedFold>
+  )
+}
+
+export function Ping({
+  nodes,
+  site = "",
+  role = "admin",
+}: {
+  nodes: Node[]
+  site?: string
+  role?: UserRole
+}) {
+  const isAdmin = role === "admin"
   const [tasks, setTasks] = useState<PingTask[] | null>(null)
   const [loading, setLoading] = useState(false)
   const [editing, setEditing] = useState<Partial<PingTask> | null>(null)
@@ -482,27 +1182,29 @@ export function Ping({ nodes }: { nodes: Node[] }) {
           >
             <RefreshCw className={`size-4 ${loading ? "animate-spin" : ""}`} />
           </Button>
-          <Button
-            onClick={() =>
-              setEditing({
-                name: "",
-                target: "",
-                interval: 60,
-                kind: "tcp",
-                expect_code: 0,
-                expect_keyword: "",
-                nodes: nodes.map((n) => n.id),
-                auto_join: true,
-              })
-            }
-          >
-            <Plus /> 添加监控
-          </Button>
+          {isAdmin && (
+            <Button
+              onClick={() =>
+                setEditing({
+                  name: "",
+                  target: "",
+                  interval: 60,
+                  kind: "tcp",
+                  expect_code: 0,
+                  expect_keyword: "",
+                  nodes: nodes.map((n) => n.id),
+                  auto_join: true,
+                })
+              }
+            >
+              <Plus /> 添加监控
+            </Button>
+          )}
         </div>
       </div>
 
       {view === "node" ? (
-        <PingByNode nodes={nodes} tasks={tasks} reload={load} />
+        <PingByNode nodes={nodes} tasks={tasks} isAdmin={isAdmin} reload={load} />
       ) : (
         <Card className="overflow-x-auto p-0">
           <Table>
@@ -513,7 +1215,7 @@ export function Ping({ nodes }: { nodes: Node[] }) {
                 <TableHead className="w-[22%]">状态 / 抖动 / 证书</TableHead>
                 <TableHead className="w-[9%]">间隔</TableHead>
                 <TableHead className="w-[13%]">运行节点</TableHead>
-                <TableHead className="text-right">操作</TableHead>
+                {isAdmin && <TableHead className="text-right">操作</TableHead>}
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -529,10 +1231,10 @@ export function Ping({ nodes }: { nodes: Node[] }) {
                 ].filter(Boolean)
 
                 return (
-                  <TableRow key={t.id} {...drag.row(t.id)}>
+                  <TableRow key={t.id} {...(isAdmin ? drag.row(t.id) : {})}>
                     <TableCell className="font-medium whitespace-normal">
                       <div className="flex items-center gap-2">
-                        <DragHandle {...drag.handle(t.id)} name={t.name} />
+                        {isAdmin && <DragHandle {...drag.handle(t.id)} name={t.name} />}
                         <span className="text-balance break-keep">{t.name}</span>
                       </div>
                     </TableCell>
@@ -574,20 +1276,22 @@ export function Ping({ nodes }: { nodes: Node[] }) {
                         </Badge>
                       )}
                     </TableCell>
-                    <TableCell className="text-right whitespace-nowrap">
-                      <Button variant="ghost" size="icon" onClick={() => setEditing(t)} title="编辑监控" aria-label="编辑监控">
-                        <Pencil />
-                      </Button>
-                      <Button variant="ghost" size="icon" onClick={() => setDeleting(t)} title="删除监控" aria-label="删除监控">
-                        <Trash2 className="text-destructive" />
-                      </Button>
-                    </TableCell>
+                    {isAdmin && (
+                      <TableCell className="text-right whitespace-nowrap">
+                        <Button variant="ghost" size="icon" onClick={() => setEditing(t)} title="编辑监控" aria-label="编辑监控">
+                          <Pencil />
+                        </Button>
+                        <Button variant="ghost" size="icon" onClick={() => setDeleting(t)} title="删除监控" aria-label="删除监控">
+                          <Trash2 className="text-destructive" />
+                        </Button>
+                      </TableCell>
+                    )}
                   </TableRow>
                 )
               })}
               {tasks.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={6} className="py-10 text-center text-sm text-muted-foreground">
+                  <TableCell colSpan={isAdmin ? 6 : 5} className="py-10 text-center text-sm text-muted-foreground">
                     还没有服务拨测任务。支持各节点独立发起 TCP 端口握手或 HTTP / HTTPS 状态码、关键词与 SSL 证书到期监控。
                   </TableCell>
                 </TableRow>
@@ -597,8 +1301,11 @@ export function Ping({ nodes }: { nodes: Node[] }) {
         </Card>
       )}
 
-      {editing && <PingForm task={editing} nodes={nodes} onClose={() => setEditing(null)} onSaved={load} />}
-      {deleting && (
+      <DomainWatchesFold isAdmin={isAdmin} />
+      <PushMonitorsFold site={site} isAdmin={isAdmin} />
+
+      {isAdmin && editing && <PingForm task={editing} nodes={nodes} onClose={() => setEditing(null)} onSaved={load} />}
+      {isAdmin && deleting && (
         <ConfirmDialog
           title={`删除监控「${deleting.name}」？`}
           description="该监控及其历史延迟与证书记录一并删除，不可恢复。"

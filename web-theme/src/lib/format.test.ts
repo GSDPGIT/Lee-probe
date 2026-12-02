@@ -11,10 +11,13 @@ import {
   type Incident,
   type Node,
 } from "./api"
-import { normalizeConfig } from "./config"
+import { isValidWallpaperUrl, normalizeConfig } from "./config"
+import { getLang, normalizeLang, setLang, t } from "./i18n"
 import { memo } from "./memo"
-import { carrierName, routePillClass, unlockShortLabel } from "../components/Badges"
+import { carrierName, collectEdgePills, routePillClass, unlockShortLabel } from "../components/Badges"
+import { hasHomelabTelemetry, hasNetSecurityTelemetry } from "../components/NodeDetail"
 import { formatIncidentTimestamp, incidentSeverityMeta, incidentStatusMeta } from "../components/StatusPage"
+import { readStatusSlug } from "../App"
 import {
   baseOf,
   bytes,
@@ -225,6 +228,9 @@ describe("api safety, fleet status & theme config validation", () => {
       show_billing: true,
       target_currency: "USD",
       notice: "系统升级维护中",
+      wallpaper_url: "",
+      wallpaper_blur: 16,
+      card_opacity: 0.82,
     })
     const fallback = normalizeConfig({ default_view: "invalid", target_currency: "BTC" })
     expect(fallback.default_view).toBe("grid")
@@ -499,5 +505,160 @@ describe("v4.0 incremental WS delta lossless merge & status page helpers", () =>
     expect(incidentStatusMeta("investigating").label).toBe("正在排查")
     expect(incidentSeverityMeta("critical")?.label).toBe("严重故障")
     expect(formatIncidentTimestamp(1764615000)).toMatch(/\d{2}/)
+  })
+})
+
+describe("v5.0 i18n dynamic dictionaries, wallpaper safety, progressive disclosure & custom domain routing", () => {
+  it("switches zh-CN / en-US / ja-JP dictionaries via dynamic import and restores zh-CN", async () => {
+    expect(normalizeLang("en")).toBe("en-US")
+    expect(normalizeLang("ja-JP")).toBe("ja-JP")
+    expect(normalizeLang("jp")).toBe("ja-JP")
+    expect(normalizeLang("zh")).toBe("zh-CN")
+
+    expect(getLang()).toBe("zh-CN")
+    expect(t("online")).toBe("在线")
+
+    await setLang("en-US")
+    expect(getLang()).toBe("en-US")
+    expect(t("online")).toBe("Online")
+    expect(t("ipBlocked")).toBe("IP Blocked")
+
+    await setLang("ja-JP")
+    expect(getLang()).toBe("ja-JP")
+    expect(t("online")).toBe("稼働中")
+    expect(t("portBlocked")).toBe("ポート遮断")
+
+    await setLang("zh-CN")
+    expect(getLang()).toBe("zh-CN")
+    expect(t("online")).toBe("在线")
+  })
+
+  it("validates wallpaper_url strictly and clamps blur / card_opacity", () => {
+    expect(isValidWallpaperUrl("")).toBe(false)
+    expect(isValidWallpaperUrl("http://insecure.example/bg.jpg")).toBe(false)
+    expect(isValidWallpaperUrl("//protocol-relative.example/bg.jpg")).toBe(false)
+    expect(isValidWallpaperUrl('https://cdn.example/a.jpg")')).toBe(false)
+    expect(isValidWallpaperUrl("https://images.example.com/aurora.webp")).toBe(true)
+    expect(isValidWallpaperUrl("/wallpapers/aurora.jpg")).toBe(true)
+
+    const wpCfg = normalizeConfig({
+      wallpaper_url: " https://images.example.com/bg.webp ",
+      wallpaper_blur: "99",
+      card_opacity: "0.1",
+    })
+    expect(wpCfg.wallpaper_url).toBe("https://images.example.com/bg.webp")
+    expect(wpCfg.wallpaper_blur).toBe(64)
+    expect(wpCfg.card_opacity).toBe(0.3)
+  })
+
+  it("enforces UI Iron Rule #1: zero extra pills/panels on ordinary VPS, crisp pills on Homelab & NetDiag nodes", async () => {
+    await setLang("zh-CN")
+    const baseVps = {
+      id: 1,
+      name: "Clean Cloud VPS",
+      online: true,
+      cpu_cores: 2,
+      mem_total: 2048,
+      metrics: {
+        uptime: 1000,
+        cpu: 8,
+        load: [0.1, 0.1, 0.1],
+        mem_total: 2048,
+        mem_used: 512,
+        swap_total: 0,
+        swap_used: 0,
+        disk_total: 40960,
+        disk_used: 8192,
+        net_rx: 100,
+        net_tx: 100,
+        total_rx: 1000,
+        total_tx: 1000,
+        month_rx: 500,
+        month_tx: 500,
+        tcp: 10,
+        udp: 2,
+        procs: 50,
+      },
+    } as Node
+
+    // Ordinary healthy VPS -> ZERO extra pills and ZERO extra detail sections!
+    expect(collectEdgePills(baseVps)).toEqual([])
+    expect(hasHomelabTelemetry(baseVps)).toBe(false)
+    expect(hasNetSecurityTelemetry(baseVps)).toBe(false)
+
+    // Cross-border blocked offline node -> renders IP Blocked + RBL pills even while offline
+    const blockedNode: Node = {
+      ...baseVps,
+      online: false,
+      metrics: null,
+      net_diag: "ip_blocked",
+      rbl_hits: ["zen.spamhaus.org", "bl.spamcop.net"],
+    }
+    const blockedPills = collectEdgePills(blockedNode)
+    expect(blockedPills.map((p) => p.label)).toEqual(["疑似被墙", "RBL ×2"])
+    expect(hasHomelabTelemetry(blockedNode)).toBe(false)
+    expect(hasNetSecurityTelemetry(blockedNode)).toBe(true)
+
+    // Homelab host with PVE + degraded ZFS + on-battery UPS -> prioritizes degraded/battery & caps Homelab pills at 2
+    const homelabNode: Node = {
+      ...baseVps,
+      metrics: {
+        ...baseVps.metrics!,
+        ssh_failed: 920,
+        pve: { lxc_running: 6, lxc_total: 7, qemu_running: 2, qemu_total: 2 },
+        ups: { status: "OB DISCHRG", charge_pct: 74, runtime_secs: 1500, power_w: 110 },
+        zfs: [{ name: "tank", health: "DEGRADED", size: 4 * 1024 ** 4, alloc: 1024 ** 4 }],
+      },
+    }
+    const hlPills = collectEdgePills(homelabNode)
+    expect(hlPills).toHaveLength(2)
+    expect(hlPills.map((p) => p.label)).toEqual(["ZFS DEGRADED", "UPS 电池供电"])
+    expect(hasHomelabTelemetry(homelabNode)).toBe(true)
+    expect(hasNetSecurityTelemetry(homelabNode)).toBe(true)
+
+    // Preserves Homelab & NetDiag fields across 2s fast-only WebSocket delta frames
+    const afterDelta = applyWsFrame([homelabNode], {
+      type: "delta",
+      ts: 1764616000,
+      upserts: [
+        {
+          id: 1,
+          online: true,
+          last_seen: 1764616000,
+          day_rx: 200,
+          day_tx: 200,
+          month_rx: 600,
+          month_tx: 600,
+          total_rx: 1200,
+          total_tx: 1200,
+          fast: {
+            uptime: 1002,
+            cpu: 19.5,
+            mem_used: 600,
+            net_rx: 4096,
+            net_tx: 2048,
+            disk_used: 8192,
+            swap_used: 0,
+            tcp: 14,
+            udp: 3,
+            procs: 52,
+          },
+        },
+      ],
+    })
+    expect(afterDelta.nodes[0].metrics?.pve?.lxc_running).toBe(6)
+    expect(afterDelta.nodes[0].metrics?.ups?.charge_pct).toBe(74)
+    expect(afterDelta.nodes[0].metrics?.zfs?.[0].name).toBe("tank")
+    expect(afterDelta.nodes[0].metrics?.ssh_failed).toBe(920)
+  })
+
+  it("detects custom domain status page slug from <meta name='leeprobe-status-slug'> at root", () => {
+    const fakeDoc = {
+      querySelector: (sel: string) =>
+        sel.includes("leeprobe-status-slug") ? ({ getAttribute: () => "prod-cloud" } as unknown as Element) : null,
+    }
+    expect(readStatusSlug("/", fakeDoc)).toBe("prod-cloud")
+    expect(readStatusSlug("/s/custom-page", fakeDoc)).toBe("custom-page")
+    expect(readStatusSlug("/node/1", fakeDoc)).toBeNull()
   })
 })

@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Installs, upgrades, or uninstalls Lee-probe monitor-agent on Windows.
+    Installs, upgrades, or uninstalls Lee-probe monitor-agent v5.0.0 on Windows.
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\install.ps1 -Server https://hub.example.com -Token <TOKEN>
@@ -21,6 +21,7 @@ param(
     [string]$AdminPubkey = "",
     [switch]$Insecure,
     [switch]$AllowPrivatePing,
+    [switch]$NoCbor,
     [switch]$Upgrade,
     [switch]$Uninstall
 )
@@ -173,6 +174,10 @@ if (-not $AllowPrivatePing -and $prevEnv["MONITOR_ALLOW_PRIVATE_PING"] -eq "1") 
     $AllowPrivatePing = [switch]::Present
     Write-Host "keeping -AllowPrivatePing from previous install"
 }
+if (-not $NoCbor -and $prevEnv.ContainsKey("MONITOR_CBOR") -and $prevEnv["MONITOR_CBOR"] -match '^(0|false|no|off)$') {
+    $NoCbor = [switch]::Present
+    Write-Host "keeping -NoCbor from previous install"
+}
 if (-not $Insecure -and $prevEnv["MONITOR_INSECURE"] -eq "1") {
     $Insecure = [switch]::Present
     Write-Host "keeping -Insecure from previous install"
@@ -297,6 +302,7 @@ try {
     if ($Iface) { $envLines += "MONITOR_IFACE=$Iface" }
     if ($Insecure) { $envLines += "MONITOR_INSECURE=1" }
     if ($AllowPrivatePing) { $envLines += "MONITOR_ALLOW_PRIVATE_PING=1" }
+    if ($NoCbor) { $envLines += "MONITOR_CBOR=0" }
     if ($AdminPubkey) { $envLines += "MONITOR_ADMIN_PUBKEY=$AdminPubkey" }
     [System.IO.File]::WriteAllLines($EnvFile, $envLines, (New-Object System.Text.UTF8Encoding($false)))
     & icacls.exe $EnvFile /inheritance:r /grant:r "*S-1-5-18:(F)" "*S-1-5-32-544:(F)" | Out-Null

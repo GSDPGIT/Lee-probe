@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react"
-import { Fingerprint, KeyRound, ShieldCheck } from "lucide-react"
+import { Fingerprint, KeyRound, ShieldCheck, UserRound } from "lucide-react"
 
 import type { Me } from "@/App"
 import { Button } from "@/components/ui/button"
@@ -7,7 +7,7 @@ import { Card } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Separator } from "@/components/ui/separator"
-import { api, ApiError } from "@/lib/api"
+import { ApiError, login } from "@/lib/api"
 import { loginWithPasskey } from "@/lib/webauthn"
 
 function GithubMark() {
@@ -39,14 +39,17 @@ export function Login({ me, onDone }: { me: Me; onDone: () => void }) {
   const passkeyEnabled = !!me.passkey_enabled
   const hasQuickAuth = passkeyEnabled || oidcEnabled || githubEnabled
 
+  const [subAccount, setSubAccount] = useState(false)
+  const [username, setUsername] = useState("")
   const [password, setPassword] = useState("")
-  const [totpStep, setTotpStep] = useState(!!me.totp_enabled)
+  const [totpStep, setTotpStep] = useState(false)
   const [totpCode, setTotpCode] = useState("")
   const [totpPrompt, setTotpPrompt] = useState("")
   const [error, setError] = useState(pendingError)
   const [busy, setBusy] = useState(false)
   const [passkeyBusy, setPasskeyBusy] = useState(false)
   const totpInputRef = useRef<HTMLInputElement>(null)
+  const showTotp = totpStep || (!!me.totp_enabled && !subAccount)
 
   useEffect(() => {
     pendingError = ""
@@ -70,14 +73,7 @@ export function Login({ me, onDone }: { me: Me; onDone: () => void }) {
     setBusy(true)
     setError("")
     try {
-      const code = totpCode.trim()
-      await api("/auth/login", {
-        method: "POST",
-        body: JSON.stringify({
-          password,
-          ...(code ? { totp_code: code } : {}),
-        }),
-      })
+      await login(password, subAccount ? username : undefined, showTotp ? totpCode : undefined)
       onDone()
     } catch (err) {
       if (err instanceof ApiError && (err.status === 428 || err.data?.totp_required === true)) {
@@ -148,21 +144,67 @@ export function Login({ me, onDone }: { me: Me; onDone: () => void }) {
         )}
 
         <form onSubmit={submit} className="space-y-3">
+          {subAccount && (
+            <div className="space-y-1.5 animate-in fade-in slide-in-from-top-1 duration-150">
+              <div className="flex items-center justify-between">
+                <Label htmlFor="username" className="flex items-center gap-1 text-xs">
+                  <UserRound className="size-3 text-muted-foreground" /> 用户名
+                </Label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSubAccount(false)
+                    setUsername("")
+                    setError("")
+                  }}
+                  className="text-xs text-muted-foreground transition-colors hover:text-foreground hover:underline"
+                >
+                  返回主控密码登录
+                </button>
+              </div>
+              <Input
+                id="username"
+                type="text"
+                autoComplete="username"
+                spellCheck={false}
+                autoFocus
+                placeholder="输入子账号用户名"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+              />
+            </div>
+          )}
+
           <div className="space-y-1.5">
-            <Label htmlFor="password" className="text-xs">
-              应急密码
-            </Label>
+            <div className="flex items-center justify-between">
+              <Label htmlFor="password" className="text-xs">
+                {subAccount ? "登录密码" : "应急密码"}
+              </Label>
+              {!subAccount && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSubAccount(true)
+                    setTotpStep(false)
+                    setError("")
+                  }}
+                  className="text-xs text-muted-foreground transition-colors hover:text-foreground hover:underline"
+                >
+                  切换子账号登录
+                </button>
+              )}
+            </div>
             <Input
               id="password"
               type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               autoComplete="current-password"
-              autoFocus={!hasQuickAuth}
+              autoFocus={!hasQuickAuth && !subAccount}
             />
           </div>
 
-          {(totpStep || me.totp_enabled) && (
+          {showTotp && (
             <div className="space-y-1.5 animate-in fade-in slide-in-from-top-1 duration-150">
               <Label htmlFor="totp-code" className="flex items-center gap-1 text-xs">
                 <KeyRound className="size-3 text-muted-foreground" /> 两步验证口令 / 恢复码
@@ -188,9 +230,15 @@ export function Login({ me, onDone }: { me: Me; onDone: () => void }) {
             type="submit"
             variant={passkeyEnabled ? "secondary" : "default"}
             className="w-full"
-            disabled={busy || passkeyBusy || !password || (totpStep && !totpCode.trim())}
+            disabled={
+              busy
+              || passkeyBusy
+              || !password
+              || (subAccount && !username.trim())
+              || (totpStep && !totpCode.trim())
+            }
           >
-            {busy ? "验证中…" : totpStep || me.totp_enabled ? "验证并登录" : "登录"}
+            {busy ? "验证中…" : showTotp ? "验证并登录" : "登录"}
           </Button>
         </form>
       </Card>

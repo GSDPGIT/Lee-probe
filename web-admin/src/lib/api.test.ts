@@ -1,6 +1,69 @@
 /// <reference types="node" />
 import assert from "node:assert/strict"
-import { api, ApiError, badIfaceName, batchNodes, behind, byName, changes, configFields, configForm, configOverrides, configSections, configValues, currentIface, fits, GIB, gbOf, groupsOf, ifaceChoice, ifaceSpec, inGroup, keepOrder, loopbackOrigin, outdatedAgents, provisioningSite, provisionRefusal, shortAddress, staticNodeKey, trafficCorrection, upload, CHUNK } from "./api.ts"
+import {
+  api,
+  ApiError,
+  badIfaceName,
+  batchNodes,
+  behind,
+  buildScriptableWidget,
+  byName,
+  changes,
+  checkDomainWatch,
+  checkNodeRbl,
+  CHUNK,
+  configFields,
+  configForm,
+  configOverrides,
+  configSections,
+  configValues,
+  createDdnsRule,
+  createDomainWatch,
+  createPushMonitor,
+  createUser,
+  currentIface,
+  deleteDdnsRule,
+  deleteDomainWatch,
+  deletePushMonitor,
+  deleteStatusSubscriber,
+  deleteUser,
+  exportGitops,
+  fetchScriptableWidget,
+  fits,
+  gbOf,
+  getVapidPublicKey,
+  GIB,
+  groupsOf,
+  ifaceChoice,
+  ifaceSpec,
+  importGitops,
+  inGroup,
+  keepOrder,
+  listDdnsRules,
+  listDomainWatches,
+  listPushMonitors,
+  listStatusSubscribers,
+  listUsers,
+  login,
+  loopbackOrigin,
+  normalizeGroupsCsv,
+  outdatedAgents,
+  provisioningSite,
+  provisionRefusal,
+  pushMonitorCurl,
+  scriptableEndpoint,
+  shortAddress,
+  staticNodeKey,
+  subscribeWebPush,
+  syncDdnsRule,
+  testWebPush,
+  trafficCorrection,
+  triggerRemoteBackup,
+  updateDdnsRule,
+  updateDomainWatch,
+  updateUser,
+  upload,
+} from "./api.ts"
 import { addMonths, bytes, clockSeconds, clockTime, cycleLabel, estimateMonthlySpend, hubZoneName, rate, utcOffset, zoneOffset } from "./format.ts"
 import { installCommand, registerCommand, uninstallCommand, upgradeCommand } from "./commands.ts"
 import { encodeQr, qrSvgPath } from "./qr.ts"
@@ -454,4 +517,159 @@ for (const sample of [
   assert.ok(svg.d.startsWith("M"))
 }
 
-console.log("batch API, stream keys, spend estimation, alert thresholds, WebAuthn, QR & v3.0 contract checks passed")
+// v5.0: RBAC login, users, domain watches, push monitors, DDNS, RBL, subscribers, GitOps, Web Push, Scriptable & remote backup.
+{
+  assert.equal(normalizeGroupsCsv([" 香港 ", "东京", "香港", ""]), "香港,东京")
+  assert.equal(normalizeGroupsCsv(" 亚太 , 美西 , 亚太 "), "亚太,美西")
+  assert.equal(
+    pushMonitorCurl("https://probe.example.com/", { token: "abc123" }),
+    'curl -fsS "https://probe.example.com/api/push/abc123?status=ok"',
+  )
+  assert.equal(
+    pushMonitorCurl("https://probe.example.com", { push_url: "/api/push/tok99?status=ok" }),
+    'curl -fsS "https://probe.example.com/api/push/tok99?status=ok"',
+  )
+  assert.equal(
+    scriptableEndpoint("https://probe.example.com/", "lp_read123"),
+    "https://probe.example.com/api/v1/scriptable.js?key=lp_read123",
+  )
+  const widgetCode = buildScriptableWidget("https://probe.example.com/", "lp_secret")
+  assert.ok(widgetCode.includes('const HUB_URL = "https://probe.example.com";'))
+  assert.ok(widgetCode.includes('const API_KEY = "lp_secret";'))
+  assert.ok(widgetCode.includes("/api/v1/fleet"))
+
+  const logCalls: { url: string; method: string; body: unknown }[] = []
+  globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    const method = init?.method ?? "GET"
+    const body = init?.body ? JSON.parse(String(init.body)) : null
+    logCalls.push({ url, method, body })
+
+    if (url === "/api/users" && method === "GET") {
+      return new Response(
+        JSON.stringify({ users: [{ id: 2, username: "ops", role: "operator", allowed_groups: "亚太", created_at: 1700000000 }] }),
+        { headers: { "content-type": "application/json" } },
+      )
+    }
+    if (url === "/api/domain-watches" && method === "GET") {
+      return new Response(
+        JSON.stringify([{ id: 10, name: "主站", domain: "example.com", port: 443, expect_dns: "", interval_secs: 3600, alert_days: 14 }]),
+        { headers: { "content-type": "application/json" } },
+      )
+    }
+    if (url === "/api/push-monitors" && method === "GET") {
+      return new Response(
+        JSON.stringify({ monitors: [{ id: 7, name: "Cron", interval_secs: 300, grace_secs: 60, last_push_at: 0, last_status: "pending" }] }),
+        { headers: { "content-type": "application/json" } },
+      )
+    }
+    if (url === "/api/ddns-rules" && method === "GET") {
+      return new Response(
+        JSON.stringify({
+          rules: [
+            { id: 1, node_id: 5, provider: "cloudflare", zone_id: "z1", record_name: "hk.example.com", ip_mode: "ipv4", last_ip: "", last_sync_at: 0, last_error: "", enabled: 1 },
+            { id: 2, node_id: 9, provider: "aliyun", zone_id: "ak", record_name: "jp.example.com", ip_mode: "both", last_ip: "", last_sync_at: 0, last_error: "", enabled: 1 },
+          ],
+        }),
+        { headers: { "content-type": "application/json" } },
+      )
+    }
+    if (url === "/api/nodes/5/rbl-check") {
+      return new Response(JSON.stringify({ ok: true, rbl_hits: ["zen.spamhaus.org"] }), {
+        headers: { "content-type": "application/json" },
+      })
+    }
+    if (url === "/api/admin/status-subscribers" && method === "GET") {
+      return new Response(
+        JSON.stringify({ subscribers: [{ id: 3, page_slug: "vip", kind: "webhook", target_mask: "https://hooks.slack.com/***", created_at: 1700000000 }] }),
+        { headers: { "content-type": "application/json" } },
+      )
+    }
+    if (url.startsWith("/api/admin/gitops/export")) {
+      return new Response("ping_tasks:\n  - name: HK\n", { headers: { "content-type": "text/yaml; charset=utf-8" } })
+    }
+    if (url === "/api/admin/gitops/import") {
+      return new Response(JSON.stringify({ ok: true, applied: { ping_tasks: 1 } }), {
+        headers: { "content-type": "application/json" },
+      })
+    }
+    if (url === "/api/webpush/vapid-public-key") {
+      return new Response(JSON.stringify({ public_key: "BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFg" }), {
+        headers: { "content-type": "application/json" },
+      })
+    }
+    if (url.startsWith("/api/v1/scriptable.js")) {
+      return new Response("// remote scriptable", { headers: { "content-type": "application/javascript" } })
+    }
+    if (url === "/api/db/backup-remote") {
+      return new Response(JSON.stringify({ ok: true, bytes: 4096, target: "s3" }), {
+        headers: { "content-type": "application/json" },
+      })
+    }
+    return new Response(JSON.stringify({ ok: true, id: 1 }), { headers: { "content-type": "application/json" } })
+  }
+
+  await login("owner-pass")
+  await login("sub-pass", "ops-asia", "123456")
+  assert.deepEqual(logCalls[0], { url: "/api/auth/login", method: "POST", body: { password: "owner-pass" } })
+  assert.deepEqual(logCalls[1], {
+    url: "/api/auth/login",
+    method: "POST",
+    body: { password: "sub-pass", username: "ops-asia", totp_code: "123456" },
+  })
+
+  const users = await listUsers()
+  assert.equal(users.length, 1)
+  assert.equal(users[0].role, "operator")
+  await createUser({ username: "viewer1", password: "password123", role: "viewer", allowed_groups: "亚太,欧美" })
+  await updateUser(2, { role: "admin", allowed_groups: "" })
+  await deleteUser(2)
+
+  const watches = await listDomainWatches()
+  assert.equal(watches[0].domain, "example.com")
+  await createDomainWatch({ name: "主站", domain: "example.com", port: 443, expect_dns: "203.0.113.1", interval_secs: 3600, alert_days: 14 })
+  await updateDomainWatch(10, { name: "主站", domain: "example.com", port: 443, expect_dns: "", interval_secs: 1800, alert_days: 7 })
+  await checkDomainWatch(10)
+  await deleteDomainWatch(10)
+
+  const monitors = await listPushMonitors()
+  assert.equal(monitors[0].name, "Cron")
+  await createPushMonitor({ name: "Backup", interval_secs: 3600, grace_secs: 120 })
+  await deletePushMonitor(7)
+
+  const node5Rules = await listDdnsRules(5)
+  assert.equal(node5Rules.length, 1)
+  assert.equal(node5Rules[0].record_name, "hk.example.com")
+  await createDdnsRule({ node_id: 5, provider: "cloudflare", zone_id: "z1", record_name: "hk.example.com", token: "sec", ip_mode: "ipv4", enabled: true })
+  await updateDdnsRule(1, { ip_mode: "both", enabled: false })
+  await syncDdnsRule(1)
+  await deleteDdnsRule(1)
+
+  const rblRes = await checkNodeRbl(5)
+  assert.deepEqual(rblRes.rbl_hits, ["zen.spamhaus.org"])
+
+  const subs = await listStatusSubscribers()
+  assert.equal(subs.length, 1)
+  assert.equal(subs[0].page_slug, "vip")
+  await deleteStatusSubscriber(3)
+
+  const yamlText = await exportGitops("yaml")
+  assert.ok(yamlText.startsWith("ping_tasks:"))
+  const importRes = await importGitops("yaml", yamlText)
+  assert.equal(importRes.applied?.ping_tasks, 1)
+
+  const vapid = await getVapidPublicKey()
+  assert.ok(vapid.public_key.startsWith("BEl62"))
+  await subscribeWebPush({ endpoint: "https://fcm.googleapis.com/fcm/send/1", keys: { p256dh: "k1", auth: "a1" } })
+  await testWebPush()
+
+  const remoteScript = await fetchScriptableWidget("lp_abc")
+  assert.equal(remoteScript, "// remote scriptable")
+
+  const backupRes = await triggerRemoteBackup()
+  assert.equal(backupRes.ok, true)
+  assert.equal(backupRes.bytes, 4096)
+  assert.equal(backupRes.target, "s3")
+}
+
+console.log("batch API, stream keys, spend estimation, alert thresholds, WebAuthn, QR & v5.0 contract checks passed")

@@ -307,6 +307,11 @@ impl Collector {
             routes: Vec::new(),
             services: Vec::new(),
             unlocks: Vec::new(),
+            pve: None,
+            ssh_failed: None,
+            ssh_alert_ip: None,
+            ups: None,
+            zfs: Vec::new(),
         }
     }
 
@@ -383,17 +388,10 @@ impl Collector {
     }
 
     fn conn_counts_buffered(&mut self) -> (u32, u32) {
-        let (tcp4, udp4) = if read_into("/proc/net/sockstat", &mut self.buf) {
-            parse_sockstat_v4(&self.buf)
-        } else {
-            (0, 0)
-        };
-        let (tcp6, udp6) = if read_into("/proc/net/sockstat6", &mut self.buf) {
-            parse_sockstat_v6(&self.buf)
-        } else {
-            (0, 0)
-        };
-        (tcp4.saturating_add(tcp6), udp4.saturating_add(udp6))
+        if let Some(counts) = read_sockstat_counts() {
+            return counts;
+        }
+        fallback_proc_net_counts(&mut self.buf)
     }
 }
 
@@ -1200,35 +1198,81 @@ fn disk_usage(mounts: &[String]) -> (u64, u64) {
     (total, used)
 }
 
-fn parse_sockstat_key(text: &str, prefix: &str, key: &str) -> u32 {
-    text.lines()
-        .find_map(|line| {
-            let mut fields = line.strip_prefix(prefix)?.split_ascii_whitespace();
-            while let Some(word) = fields.next() {
-                if word == key {
-                    return fields.next()?.parse::<u32>().ok();
-                }
+fn find_sockstat_key(text: &str, prefix: &str, key: &str) -> Option<u32> {
+    text.lines().find_map(|line| {
+        let mut fields = line.strip_prefix(prefix)?.split_ascii_whitespace();
+        while let Some(word) = fields.next() {
+            if word == key {
+                return fields.next()?.parse::<u32>().ok();
             }
-            None
-        })
+        }
+        None
+    })
+}
+
+/// Pure O(1) parser for `/proc/net/sockstat` (`v4`) + optional `/proc/net/sockstat6` (`v6`).
+/// Sums `TCP: inuse` + `TCP6: inuse` -> `tcp`, and `UDP: inuse` + `UDPLITE: inuse` +
+/// `UDP6: inuse` + `UDPLITE6: inuse` -> `udp`. Returns `None` if `v4` lacks a valid `TCP: inuse`.
+pub(super) fn parse_sockstat(v4: &str, v6: Option<&str>) -> Option<(u32, u32)> {
+    let tcp4 = find_sockstat_key(v4, "TCP:", "inuse")?;
+    let udp4 = find_sockstat_key(v4, "UDP:", "inuse")
         .unwrap_or(0)
+        .saturating_add(find_sockstat_key(v4, "UDPLITE:", "inuse").unwrap_or(0));
+
+    let (tcp6, udp6) = match v6 {
+        Some(v6_text) => {
+            let t6 = find_sockstat_key(v6_text, "TCP6:", "inuse").unwrap_or(0);
+            let u6 = find_sockstat_key(v6_text, "UDP6:", "inuse")
+                .unwrap_or(0)
+                .saturating_add(find_sockstat_key(v6_text, "UDPLITE6:", "inuse").unwrap_or(0));
+            (t6, u6)
+        }
+        None => (0, 0),
+    };
+
+    Some((tcp4.saturating_add(tcp6), udp4.saturating_add(udp6)))
 }
 
-fn parse_sockstat_v4(v4: &str) -> (u32, u32) {
-    let tcp = parse_sockstat_key(v4, "TCP:", "inuse").saturating_add(parse_sockstat_key(v4, "TCP:", "tw"));
-    let udp = parse_sockstat_key(v4, "UDP:", "inuse");
+/// Reads `/proc/net/sockstat` and optional `/proc/net/sockstat6` onto stack buffers in O(1).
+pub(super) fn read_sockstat_counts() -> Option<(u32, u32)> {
+    let mut buf4 = [0u8; 1024];
+    let mut buf6 = [0u8; 1024];
+    let v4 = read_small_str("/proc/net/sockstat", &mut buf4)?;
+    let v6 = read_small_str("/proc/net/sockstat6", &mut buf6);
+    parse_sockstat(v4, v6)
+}
+
+fn count_proc_net_table_lines(text: &str, exclude_time_wait: bool) -> u32 {
+    let mut count = 0u32;
+    for line in text.lines().skip(1) {
+        let mut cols = line.split_ascii_whitespace();
+        let Some(_slot) = cols.next() else { continue };
+        if exclude_time_wait {
+            let _local = cols.next();
+            let _rem = cols.next();
+            if cols.next() == Some("06") {
+                continue;
+            }
+        }
+        count = count.saturating_add(1);
+    }
+    count
+}
+
+fn fallback_proc_net_counts(buf: &mut String) -> (u32, u32) {
+    let mut tcp = 0u32;
+    for path in ["/proc/net/tcp", "/proc/net/tcp6"] {
+        if read_into(path, buf) {
+            tcp = tcp.saturating_add(count_proc_net_table_lines(buf, true));
+        }
+    }
+    let mut udp = 0u32;
+    for path in ["/proc/net/udp", "/proc/net/udp6", "/proc/net/udplite", "/proc/net/udplite6"] {
+        if read_into(path, buf) {
+            udp = udp.saturating_add(count_proc_net_table_lines(buf, false));
+        }
+    }
     (tcp, udp)
-}
-
-fn parse_sockstat_v6(v6: &str) -> (u32, u32) {
-    (parse_sockstat_key(v6, "TCP6:", "inuse"), parse_sockstat_key(v6, "UDP6:", "inuse"))
-}
-
-#[cfg(test)]
-fn parse_sockstat(v4: &str, v6: &str) -> (u32, u32) {
-    let (t4, u4) = parse_sockstat_v4(v4);
-    let (t6, u6) = parse_sockstat_v6(v6);
-    (t4.saturating_add(t6), u4.saturating_add(u6))
 }
 
 fn proc_count() -> u32 {
@@ -1786,10 +1830,25 @@ tank@snap /tank/.zfs/snapshot/snap zfs ro 0 0\n";
 
     #[test]
     fn socket_counts_come_from_sockstat_not_the_connection_table() {
-        let v4 = "sockets: used 226\nTCP: inuse 78 orphan 1 tw 7 alloc 85 mem 119\nUDP: inuse 2 mem 150\n";
-        let v6 = "TCP6: inuse 1\nUDP6: inuse 4\n";
-        assert_eq!(parse_sockstat(v4, v6), (86, 6));
-        assert_eq!(parse_sockstat("", ""), (0, 0));
+        let v4 = "sockets: used 226\n\
+                  TCP: inuse 78 orphan 1 tw 7 alloc 85 mem 119\n\
+                  UDP: inuse 2 mem 150\n\
+                  UDPLITE: inuse 3\n\
+                  RAW: inuse 0\n";
+        let v6 = "TCP6: inuse 5\nUDP6: inuse 4\nUDPLITE6: inuse 1\nRAW6: inuse 0\n";
+        assert_eq!(parse_sockstat(v4, Some(v6)), Some((83, 10)));
+        assert_eq!(parse_sockstat(v4, None), Some((78, 5)));
+        assert_eq!(parse_sockstat(v4, Some("")), Some((78, 5)));
+        assert_eq!(parse_sockstat("", Some(v6)), None);
+        assert_eq!(parse_sockstat("garbage without tcp line\n", None), None);
+
+        // Legacy `/proc/net/{tcp,udp}` fallback skips header and TIME_WAIT (`06`) sockets.
+        let tcp_table = "  sl  local_address rem_address   st tx_queue rx_queue\n\
+                           0: 0100007F:1F90 00000000:0000 0A 00000000:00000000\n\
+                           1: 0100007F:1F90 0100007F:C350 01 00000000:00000000\n\
+                           2: 0100007F:1F90 0100007F:C351 06 00000000:00000000\n";
+        assert_eq!(count_proc_net_table_lines(tcp_table, true), 2);
+        assert_eq!(count_proc_net_table_lines(tcp_table, false), 3);
     }
 
     #[test]

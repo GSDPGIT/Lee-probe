@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "preact/hooks"
+import type { ComponentType } from "preact"
 import {
   api,
   incidentBody,
@@ -9,11 +10,12 @@ import {
   type Node,
   type StatusPageData,
 } from "@/lib/api"
-import { CountryFlag, RemarkPills, RouteUnlockPills, StatusBadge } from "@/components/Badges"
+import { CountryFlag, EdgeTelemetryPills, LangSwitcher, RemarkPills, RouteUnlockPills, StatusBadge } from "@/components/Badges"
 import {
   IconAlert,
   IconArrowDown,
   IconArrowUp,
+  IconBell,
   IconCheck,
   IconDownload,
   IconLock,
@@ -26,10 +28,20 @@ import {
   OsIcon,
 } from "@/components/Icons"
 import { Meter, UptimeBars } from "@/components/Meter"
+import type { StatusSubscribeModalProps } from "@/components/StatusSubscribeModal"
 import { cn } from "@/lib/cn"
 import { bytes, compactRate, cpuName, deployed, distroShort, isInMaintenance, pair, percent } from "@/lib/format"
+import { useI18n } from "@/lib/i18n"
 
 type ThemePref = "light" | "dark" | "system"
+
+let subModalPromise: Promise<ComponentType<StatusSubscribeModalProps>> | null = null
+function fetchSubModal() {
+  if (!subModalPromise) {
+    subModalPromise = import("@/components/StatusSubscribeModal").then((m) => m.StatusSubscribeModal)
+  }
+  return subModalPromise
+}
 
 export function formatIncidentTimestamp(v?: number | string | null): string {
   if (v == null || v === "" || v === 0) return ""
@@ -303,7 +315,7 @@ function exportSlaPng(
   ctx.fillStyle = "#64748b"
   ctx.font = `500 10.5px ${fontSans}`
   ctx.fillText(`${location.origin}/s/${data.page.slug}`, padX, H - 16)
-  const foot = `Powered by Lee-Probe v4.0 · ${new Date().toLocaleString("zh-CN", { hour12: false })}`
+  const foot = `Powered by Lee-Probe v5.0 · ${new Date().toLocaleString("zh-CN", { hour12: false })}`
   ctx.fillText(foot, W - padX - ctx.measureText(foot).width, H - 16)
 
   const a = document.createElement("a")
@@ -321,11 +333,19 @@ export function StatusPage({
   themePref: ThemePref
   onThemeChange: (next: ThemePref) => void
 }) {
+  const { t } = useI18n()
   const [data, setData] = useState<StatusPageData | null>(null)
   const [loading, setLoading] = useState(true)
   const [err, setErr] = useState("")
   const [logoFailed, setLogoFailed] = useState(false)
   const [exportedKind, setExportedKind] = useState<"png" | "csv" | "">("")
+  const [subOpen, setSubOpen] = useState(false)
+  const [SubModal, setSubModal] = useState<ComponentType<StatusSubscribeModalProps> | null>(null)
+
+  const openSubscribe = useCallback(() => {
+    setSubOpen(true)
+    void fetchSubModal().then((Comp) => setSubModal(() => Comp))
+  }, [])
 
   const fetchStatus = useCallback(
     (quiet = false) => {
@@ -398,7 +418,7 @@ export function StatusPage({
       return {
         tone: "outage" as const,
         en: "Major System Outage",
-        zh: "核心服务中断抢修中",
+        zh: t("spOutage"),
         hex: "#f43f5e",
         border: "border-danger/35 bg-gradient-to-r from-danger/[0.09] via-card to-card",
         dot: "bg-danger",
@@ -409,7 +429,7 @@ export function StatusPage({
       return {
         tone: "maint" as const,
         en: "Scheduled Maintenance",
-        zh: "计划维护进行中 · 核心业务受控运行",
+        zh: t("spMaint"),
         hex: "#38bdf8",
         border: "border-maint/35 bg-gradient-to-r from-maint/[0.09] via-card to-card",
         dot: "bg-maint",
@@ -420,7 +440,7 @@ export function StatusPage({
       return {
         tone: "degraded" as const,
         en: "Partial System Degradation",
-        zh: "部分可用区性能降级或排查中",
+        zh: t("spDegraded"),
         hex: "#f59e0b",
         border: "border-warn/35 bg-gradient-to-r from-warn/[0.09] via-card to-card",
         dot: "bg-warn",
@@ -430,13 +450,13 @@ export function StatusPage({
     return {
       tone: "ok" as const,
       en: "All Systems Operational",
-      zh: "所有核心服务运行正常",
+      zh: t("spAllOk"),
       hex: "#10b981",
       border: "border-online/30 bg-gradient-to-r from-online/[0.08] via-card to-card",
       dot: "bg-online dot-pulse",
       badge: "bg-online/12 text-online ring-online/25",
     }
-  }, [nodes, activeIncidents])
+  }, [nodes, activeIncidents, t])
 
   const groupedNodes = useMemo(() => {
     const map = new Map<string, Node[]>()
@@ -518,7 +538,7 @@ export function StatusPage({
                   ) : (
                     <IconDownload className="size-3.5 text-brand" />
                   )}
-                  <span>导出月度 SLA 报告</span>
+                  <span>{t("spExportReport")}</span>
                 </button>
                 <span className="h-3.5 w-px bg-border" />
                 <button
@@ -527,10 +547,20 @@ export function StatusPage({
                   title="导出 CSV 格式月度 SLA 报表"
                   className="rounded-md px-2 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                 >
-                  {exportedKind === "csv" ? "已导出" : "CSV"}
+                  {exportedKind === "csv" ? "✓" : "CSV"}
                 </button>
               </div>
             )}
+
+            {/* Visitor Incident Subscription Button (Webhook / Web Push / RSS) */}
+            <button
+              type="button"
+              onClick={openSubscribe}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-brand/30 bg-brand/10 px-2.5 py-1.5 text-xs font-semibold text-brand shadow-2xs transition-colors hover:bg-brand/16"
+            >
+              <IconBell className="size-3.5" />
+              <span>{t("spSubscribe")}</span>
+            </button>
 
             {/* RSS Feed Link */}
             <a
@@ -541,8 +571,10 @@ export function StatusPage({
               className="inline-flex items-center gap-1.5 rounded-lg border bg-card px-2.5 py-1.5 text-xs font-medium text-foreground shadow-2xs transition-colors hover:bg-accent"
             >
               <IconRss className="size-3.5 text-warn" />
-              <span className="hidden sm:inline">RSS 订阅</span>
+              <span className="hidden sm:inline">{t("spRss")}</span>
             </a>
+
+            <LangSwitcher />
 
             {/* Refresh */}
             <button
@@ -557,14 +589,14 @@ export function StatusPage({
             {/* Tri-State Theme Switcher */}
             <div
               role="group"
-              aria-label="色彩主题"
+              aria-label="Theme"
               className="inline-flex items-center rounded-lg border bg-muted/60 p-0.5"
             >
               {(
                 [
-                  ["light", "亮色模式", IconSun],
-                  ["dark", "暗色模式", IconMoon],
-                  ["system", "跟随系统", IconSystem],
+                  ["light", t("themeLight"), IconSun],
+                  ["dark", t("themeDark"), IconMoon],
+                  ["system", t("themeSystem"), IconSystem],
                 ] as const
               ).map(([mode, tip, Icon]) => (
                 <button
@@ -661,17 +693,17 @@ export function StatusPage({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <IconAlert className="size-4 text-brand" />
-                  <h2 className="text-sm font-semibold text-foreground">服务事件与计划维护时间线</h2>
+                  <h2 className="text-sm font-semibold text-foreground">{t("spTimeline")}</h2>
                 </div>
                 <span className="tnum text-xs text-muted-foreground">
-                  {activeIncidents.length > 0 ? `${activeIncidents.length} 项进行中` : "当前无活跃故障"}
+                  {activeIncidents.length > 0 ? `${activeIncidents.length}` : t("spNoActive")}
                 </span>
               </div>
 
               {incidents.length === 0 ? (
                 <div className="flex items-center gap-2.5 rounded-xl border border-online/20 bg-online/[0.04] px-4 py-3 text-xs text-foreground/90">
                   <IconShield className="size-4 shrink-0 text-online" />
-                  <span>过去 30 天内无服务中断或故障事件记录，所有可用区持续稳定运行。</span>
+                  <span>{t("spNoIncidents")}</span>
                 </div>
               ) : (
                 <div className="relative space-y-3 pl-4 before:absolute before:top-2 before:bottom-2 before:left-1.5 before:w-px before:bg-border">
@@ -781,6 +813,7 @@ export function StatusPage({
                               </span>
                             )}
                             <RemarkPills node={node} max={3} />
+                            <EdgeTelemetryPills node={node} compact />
                           </div>
 
                           {m && (m.routes?.length || m.unlocks?.length) ? (
@@ -842,8 +875,8 @@ export function StatusPage({
             {data.page.show_matrix && data.matrix && data.matrix.tasks.length > 0 && (
               <section className="space-y-2.5">
                 <div className="flex items-center justify-between px-1 text-xs">
-                  <span className="font-semibold text-foreground">多地域服务连通性与延迟矩阵 (24h)</span>
-                  <span className="text-[11px] text-muted-foreground">实时拨测往返延迟与抖动</span>
+                  <span className="font-semibold text-foreground">{t("spMatrixTitle")}</span>
+                  <span className="text-[11px] text-muted-foreground">24h RTT / Jitter</span>
                 </div>
                 <div className="surface overflow-x-auto">
                   <table className="w-full border-collapse text-xs">
@@ -911,11 +944,20 @@ export function StatusPage({
             )}
 
             <footer className="pt-2 text-center text-[11px] text-muted-foreground">
-              Powered by Lee-Probe v4.0 · 实时可用性与 SLA 状态页
+              Powered by Lee-Probe v5.0
             </footer>
           </>
         )}
       </main>
+
+      {subOpen && SubModal && (
+        <SubModal
+          slug={slug}
+          pageTitle={data?.page.title || slug}
+          rssUrl={rssUrl}
+          onClose={() => setSubOpen(false)}
+        />
+      )}
     </div>
   )
 }

@@ -169,6 +169,11 @@ impl Collector {
             routes: Vec::new(),
             services: Vec::new(),
             unlocks: Vec::new(),
+            pve: None,
+            ssh_failed: None,
+            ssh_alert_ip: None,
+            ups: None,
+            zfs: Vec::new(),
         }
     }
 

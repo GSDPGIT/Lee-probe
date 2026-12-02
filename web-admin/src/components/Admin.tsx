@@ -1,7 +1,7 @@
 import { ArrowUpCircle, Bell, Database, Globe, Palette, Radio, Server, Settings, Shield } from "lucide-react"
 import { useEffect, useRef } from "react"
 
-import { behind, outdatedAgents, useNodes, useStaticNodes } from "@/lib/api"
+import { behind, outdatedAgents, useNodes, type UserRole, useStaticNodes } from "@/lib/api"
 import { Data } from "@/pages/Data"
 import { Nodes } from "@/pages/Nodes"
 import { Notify } from "@/pages/Notify"
@@ -15,15 +15,15 @@ import { Update, useVersions, type Versions } from "@/pages/Update"
 // Each area is its own route rather than a tab, so a page can be linked to and a
 // reload returns to the same section.
 const ADMIN_SECTIONS = [
-  { path: "/admin/nodes", label: "节点", icon: Server },
-  { path: "/admin/status-pages", label: "状态页与公告", icon: Globe },
-  { path: "/admin/ping", label: "探测", icon: Radio },
-  { path: "/admin/notify", label: "通知", icon: Bell },
-  { path: "/admin/data", label: "数据", icon: Database },
-  { path: "/admin/themes", label: "主题", icon: Palette },
-  { path: "/admin/security", label: "安全", icon: Shield },
-  { path: "/admin/settings", label: "设置", icon: Settings },
-  { path: "/admin/update", label: "更新", icon: ArrowUpCircle },
+  { path: "/admin/nodes", label: "节点", icon: Server, adminOnly: false },
+  { path: "/admin/status-pages", label: "状态页与公告", icon: Globe, adminOnly: true },
+  { path: "/admin/ping", label: "探测", icon: Radio, adminOnly: false },
+  { path: "/admin/notify", label: "通知", icon: Bell, adminOnly: true },
+  { path: "/admin/data", label: "数据", icon: Database, adminOnly: true },
+  { path: "/admin/themes", label: "主题", icon: Palette, adminOnly: true },
+  { path: "/admin/security", label: "安全", icon: Shield, adminOnly: true },
+  { path: "/admin/settings", label: "设置", icon: Settings, adminOnly: true },
+  { path: "/admin/update", label: "更新", icon: ArrowUpCircle, adminOnly: true },
 ] as const
 
 function UpdateDot({ versions }: { versions: Versions | null }) {
@@ -35,14 +35,14 @@ function UpdateDot({ versions }: { versions: Versions | null }) {
   return <span className="ml-1 size-1.5 shrink-0 rounded-full bg-foreground md:ml-auto" title="有新版本" />
 }
 
-function LiveNodesRoute({ site, refusal }: { site: string; refusal: string }) {
+function LiveNodesRoute({ site, refusal, role }: { site: string; refusal: string; role: UserRole }) {
   const { nodes, refresh } = useNodes()
-  return <Nodes nodes={nodes ?? []} refresh={refresh} site={site} refusal={refusal} />
+  return <Nodes nodes={nodes ?? []} refresh={refresh} site={site} refusal={refusal} role={role} />
 }
 
-function PingRoute() {
+function PingRoute({ site, role }: { site: string; role: UserRole }) {
   const { nodes } = useStaticNodes()
-  return <Ping nodes={nodes} />
+  return <Ping nodes={nodes} site={site} role={role} />
 }
 
 function UpdateRoute({
@@ -63,6 +63,7 @@ function UpdateRoute({
 export function Admin({
   path,
   go,
+  role = "admin",
   site,
   refusal,
   totpEnabled,
@@ -70,13 +71,23 @@ export function Admin({
 }: {
   path: string
   go: (to: string) => void
+  role?: UserRole
   site: string
   refusal: string
   totpEnabled: boolean
   reloadMe: () => void
 }) {
-  const { versions, reload } = useVersions()
+  const isAdmin = role === "admin"
+  const { versions, reload } = useVersions(isAdmin)
+  const visibleSections = ADMIN_SECTIONS.filter((s) => isAdmin || !s.adminOnly)
   const navRef = useRef<HTMLElement>(null)
+
+  useEffect(() => {
+    if (!isAdmin && path !== "/admin/nodes" && path !== "/admin/ping") {
+      go("/admin/nodes")
+    }
+  }, [isAdmin, path, go])
+
   useEffect(() => {
     const nav = navRef.current
     const current = nav?.querySelector<HTMLElement>("[aria-current=page]")
@@ -91,7 +102,7 @@ export function Admin({
   return (
     <div className="flex flex-col gap-6 md:flex-row">
       <nav ref={navRef} className="flex gap-1 overflow-x-auto md:w-44 md:shrink-0 md:flex-col md:overflow-visible">
-        {ADMIN_SECTIONS.map(({ path: to, label, icon: Icon }) => {
+        {visibleSections.map(({ path: to, label, icon: Icon }) => {
           const active = path === to
           return (
             <button
@@ -111,24 +122,24 @@ export function Admin({
       </nav>
 
       <div className="min-w-0 flex-1">
-        {path === "/admin/status-pages" ? (
+        {isAdmin && path === "/admin/status-pages" ? (
           <StatusPages site={site} />
         ) : path === "/admin/ping" ? (
-          <PingRoute />
-        ) : path === "/admin/notify" ? (
+          <PingRoute site={site} role={role} />
+        ) : isAdmin && path === "/admin/notify" ? (
           <Notify />
-        ) : path === "/admin/data" ? (
+        ) : isAdmin && path === "/admin/data" ? (
           <Data />
-        ) : path === "/admin/themes" ? (
+        ) : isAdmin && path === "/admin/themes" ? (
           <Themes />
-        ) : path === "/admin/security" ? (
+        ) : isAdmin && path === "/admin/security" ? (
           <Security site={site} totpEnabled={totpEnabled} reloadMe={reloadMe} />
-        ) : path === "/admin/settings" ? (
+        ) : isAdmin && path === "/admin/settings" ? (
           <SettingsTab site={site} onSaved={reloadMe} />
-        ) : path === "/admin/update" ? (
+        ) : isAdmin && path === "/admin/update" ? (
           <UpdateRoute versions={versions} reload={reload} site={site} refusal={refusal} />
         ) : (
-          <LiveNodesRoute site={site} refusal={refusal} />
+          <LiveNodesRoute site={site} refusal={refusal} role={role} />
         )}
       </div>
     </div>

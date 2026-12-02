@@ -1,8 +1,8 @@
 {
   "name": "Aurora Flagship",
   "short": "default",
-  "description": "新一代极致轻量、高颜值、五视图合一旗舰默认状态监控主题 (v4.0)",
-  "version": "4.0.0",
+  "description": "新一代极致轻量、高颜值、五视图合一旗舰默认状态监控主题 (v5.0)",
+  "version": "5.0.0",
   "author": "Lee-probe",
   "url": "https://github.com/Lee-probe/Lee-probe",
   "config": [
@@ -55,6 +55,33 @@
       "label": "顶部站点公告",
       "default": "",
       "help": "在状态页顶部展示可折叠的维护或通知横幅，留空则不显示"
+    },
+    {
+      "key": "wallpaper_url",
+      "type": "text",
+      "label": "毛玻璃壁纸 URL",
+      "default": "",
+      "help": "填入 https:// 或站内 / 路径图片开启亚克力毛玻璃背景工坊，留空保持原生纯净界面与零额外 DOM"
+    },
+    {
+      "key": "wallpaper_blur",
+      "type": "number",
+      "label": "壁纸高斯模糊度 (px)",
+      "default": 16,
+      "min": 0,
+      "max": 64,
+      "step": 1,
+      "help": "仅在设置壁纸 URL 后生效，建议范围 8–28 px"
+    },
+    {
+      "key": "card_opacity",
+      "type": "number",
+      "label": "卡片亚克力不透明度",
+      "default": 0.82,
+      "min": 0.3,
+      "max": 1,
+      "step": 0.02,
+      "help": "仅在设置壁纸 URL 后生效，范围 0.30–1.00（默认 0.82）"
     }
   ]
 }

@@ -5,6 +5,7 @@ import type { TargetCurrency } from "@/lib/config"
 import {
   carrierName,
   CountryFlag,
+  EdgeTelemetryPills,
   RemarkPills,
   routePillClass,
   StatusBadge,
@@ -14,6 +15,7 @@ import {
 import { LatencyChart, ResourceCharts } from "@/components/Charts"
 import {
   IconActivity,
+  IconAlert,
   IconArrowLeft,
   IconContainer,
   IconCpu,
@@ -46,8 +48,25 @@ import {
   rate,
   remainingValue,
   shortMoney,
+  uptime,
 } from "@/lib/format"
 import { windows } from "@/lib/chartMath"
+import { useI18n } from "@/lib/i18n"
+
+export function hasHomelabTelemetry(node: Node): boolean {
+  const m = node.online ? node.metrics : null
+  if (!m) return false
+  return Boolean(m.pve || m.ups || (m.zfs && m.zfs.length > 0))
+}
+
+export function hasNetSecurityTelemetry(node: Node): boolean {
+  const m = node.online ? node.metrics : null
+  return Boolean(
+    (node.net_diag && node.net_diag !== "ok") ||
+      (node.rbl_hits && node.rbl_hits.length > 0) ||
+      (m?.ssh_failed && m.ssh_failed > 0),
+  )
+}
 
 function DetailedUptimeStrip({
   bars,
@@ -58,6 +77,7 @@ function DetailedUptimeStrip({
   sla?: number | null
   online: boolean
 }) {
+  const { t } = useI18n()
   const list =
     bars && bars.length === 30
       ? bars
@@ -67,8 +87,8 @@ function DetailedUptimeStrip({
     <div className="surface p-4">
       <div className="mb-2.5 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <span className="text-xs font-medium text-foreground">近 30 天逐日可用性 (SLA)</span>
-          <span className="text-[11px] text-muted-foreground">悬停查看单日在线健康度</span>
+          <span className="text-xs font-medium text-foreground">{t("sla30dTitle")}</span>
+          <span className="text-[11px] text-muted-foreground">30d SLA</span>
         </div>
         <span
           className={cn(
@@ -130,6 +150,7 @@ export function NodeDetail({
   onBack: () => void
   onShare: (node: Node) => void
 }) {
+  const { t } = useI18n()
   const m = node.online ? node.metrics : null
   const base = baseOf(node)
   const mUsed = monthUsage(node)
@@ -149,6 +170,8 @@ export function NodeDetail({
   const unlocks = m?.unlocks ?? []
   const services = m?.services ?? []
   const hasServiceOrOom = services.length > 0 || (m?.oom_kills !== undefined && m.oom_kills >= 0)
+  const showHomelab = hasHomelabTelemetry(node)
+  const showNetSec = hasNetSecurityTelemetry(node)
 
   return (
     <div className="space-y-4">
@@ -161,7 +184,7 @@ export function NodeDetail({
             className="inline-flex items-center gap-1 rounded-lg border bg-muted/50 px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
           >
             <IconArrowLeft className="size-3.5" />
-            返回列表
+            {t("backToList")}
           </button>
           <CountryFlag code={node.country} className="h-4 w-6" />
           <h1 className="truncate text-base font-semibold tracking-tight text-foreground sm:text-lg" title={node.name}>
@@ -170,6 +193,7 @@ export function NodeDetail({
           <StatusBadge node={node} />
           {m?.temp && <TempBadge temp={m.temp} />}
           <WorkloadBadges node={node} />
+          <EdgeTelemetryPills node={node} />
           {node.agent_version && (
             <span className="tnum rounded-md bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
               Agent v{node.agent_version}
@@ -185,7 +209,7 @@ export function NodeDetail({
             className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-brand to-[oklch(0.62_0.17_200)] px-3 py-1.5 text-xs font-medium text-white shadow-xs transition-opacity hover:opacity-92"
           >
             <IconShare className="size-3.5" />
-            分享 / 出鸡海报
+            {t("sharePoster")}
           </button>
         </div>
       </div>
@@ -201,7 +225,7 @@ export function NodeDetail({
             <div className="flex items-center justify-between text-xs text-muted-foreground">
               <span className="inline-flex items-center gap-1.5 font-medium">
                 <IconCpu className="size-3.5 text-brand" />
-                处理器与负载
+                {t("cpuCard")}
               </span>
               {node.virt && node.virt !== "none" && (
                 <span className="rounded bg-muted px-1.5 py-px text-[10px] font-medium uppercase text-foreground/80">
@@ -252,7 +276,7 @@ export function NodeDetail({
           <div className="flex items-center justify-between text-xs text-muted-foreground">
             <span className="inline-flex items-center gap-1.5 font-medium">
               <IconServer className="size-3.5 text-brand" />
-              内存与交换空间
+              {t("memCard")}
             </span>
             <span className="tnum font-medium text-foreground">{bytes(node.mem_total)}</span>
           </div>
@@ -289,7 +313,7 @@ export function NodeDetail({
           <div className="flex items-center justify-between text-xs text-muted-foreground">
             <span className="inline-flex items-center gap-1.5 font-medium">
               <IconHardDrive className="size-3.5 text-brand" />
-              存储分区与实时 I/O
+              {t("diskCard")}
             </span>
             <span className="tnum font-medium text-foreground">{bytes(node.disk_total)}</span>
           </div>
@@ -330,7 +354,7 @@ export function NodeDetail({
           <div className="flex items-center justify-between text-xs text-muted-foreground">
             <span className="inline-flex items-center gap-1.5 font-medium">
               <IconActivity className="size-3.5 text-online" />
-              网络、连接与账单
+              {t("netCard")}
             </span>
             {node.traffic_reset_day > 0 && (
               <span className="tnum rounded bg-muted px-1.5 py-px text-[10px]">
@@ -382,6 +406,206 @@ export function NodeDetail({
           </div>
         </div>
       </div>
+
+      {/* v5.0 Progressive Disclosure: Homelab Host Matrix & Border/Security Diagnosis (UI Iron Rule #1) */}
+      {(showHomelab || showNetSec) && (
+        <div className={cn("grid gap-3.5", showHomelab && showNetSec ? "lg:grid-cols-2" : "grid-cols-1")}>
+          {/* Homelab Host Matrix (PVE / UPS / ZFS) — ONLY rendered when present */}
+          {showHomelab && m && (
+            <div className="surface space-y-3.5 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
+                  <IconServer className="size-4 text-brand" />
+                  {t("homelabTitle")}
+                </span>
+                <span className="text-[11px] text-muted-foreground">
+                  {[m.pve && "Proxmox VE", m.ups && "NUT/APC UPS", m.zfs?.length && "ZFS Pool"]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </span>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                {m.pve && (
+                  <div className="space-y-2.5 rounded-xl border border-border/70 bg-muted/25 p-3 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-foreground">Proxmox VE 虚拟化实例</span>
+                      <span className="tnum rounded bg-brand/12 px-1.5 py-0.5 text-[10px] font-semibold text-brand">
+                        {m.pve.lxc_running + m.pve.qemu_running} / {m.pve.lxc_total + m.pve.qemu_total} 运行
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <Meter
+                        label="LXC 容器"
+                        pct={m.pve.lxc_total > 0 ? percent(m.pve.lxc_running, m.pve.lxc_total) : 0}
+                        foot={`${m.pve.lxc_running} / ${m.pve.lxc_total}`}
+                      />
+                      <Meter
+                        label="QEMU 虚拟机"
+                        pct={m.pve.qemu_total > 0 ? percent(m.pve.qemu_running, m.pve.qemu_total) : 0}
+                        foot={`${m.pve.qemu_running} / ${m.pve.qemu_total}`}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {m.ups && (
+                  <div className="space-y-2.5 rounded-xl border border-border/70 bg-muted/25 p-3 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-foreground">UPS 不间断电源</span>
+                      <span
+                        className={cn(
+                          "rounded px-1.5 py-0.5 text-[10px] font-semibold ring-1 ring-inset",
+                          m.ups.status.toUpperCase().includes("LB")
+                            ? "bg-danger/15 text-danger ring-danger/30"
+                            : m.ups.status.toUpperCase().includes("OB")
+                              ? "bg-warn/16 text-warn ring-warn/32"
+                              : "bg-online/12 text-online ring-online/25",
+                        )}
+                      >
+                        {m.ups.status.toUpperCase().includes("OB") ? t("upsOnBattery") : `⚡ ${m.ups.status}`}
+                      </span>
+                    </div>
+                    <Meter
+                      label="电池电量"
+                      pct={m.ups.charge_pct ?? 100}
+                      foot={[
+                        m.ups.runtime_secs != null ? `续航 ${uptime(m.ups.runtime_secs)}` : "",
+                        m.ups.load_pct != null ? `负载 ${Math.round(m.ups.load_pct)}%` : "",
+                        m.ups.power_w != null ? `${Math.round(m.ups.power_w)}W` : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" · ") || "市电稳压保护中"}
+                    />
+                  </div>
+                )}
+              </div>
+
+              {m.zfs && m.zfs.length > 0 && (
+                <div className="grid gap-2.5 sm:grid-cols-2">
+                  {m.zfs.map((pool) => {
+                    const st = (pool.health || "ONLINE").toUpperCase()
+                    const healthy = st === "ONLINE"
+                    const degraded = st === "DEGRADED"
+                    return (
+                      <div
+                        key={pool.name}
+                        className="space-y-2 rounded-xl border border-border/70 bg-muted/25 p-3 text-xs"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono font-semibold text-foreground">zpool · {pool.name}</span>
+                          <span
+                            className={cn(
+                              "rounded px-1.5 py-0.5 text-[10px] font-semibold ring-1 ring-inset",
+                              healthy
+                                ? "bg-online/12 text-online ring-online/25"
+                                : degraded
+                                  ? "bg-warn/16 text-warn ring-warn/32"
+                                  : "bg-danger/15 text-danger ring-danger/30",
+                            )}
+                          >
+                            {st}
+                          </span>
+                        </div>
+                        <Meter
+                          label="阵列已分配容量"
+                          pct={percent(pool.alloc, pool.size)}
+                          foot={pair(pool.alloc, pool.size)}
+                        />
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Network Security & Cross-Border Diagnosis — ONLY rendered when present */}
+          {showNetSec && (
+            <div className="surface space-y-3.5 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
+                  <IconShield className="size-4 text-warn" />
+                  {t("netSecTitle")}
+                </span>
+                <span className="text-[11px] text-muted-foreground">跨境可达性 / RBL 信誉 / SSH 审计</span>
+              </div>
+
+              {node.net_diag && node.net_diag !== "ok" && (
+                <div className="space-y-2 rounded-xl border border-border/70 bg-muted/25 p-3 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-foreground">跨境连通性三态诊断</span>
+                    <IconAlert className="size-3.5 text-warn" />
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(
+                      [
+                        ["true_down", t("trueDown"), "Agent 失联且全网不可达"],
+                        ["port_blocked", t("portBlocked"), "ICMP 通但业务 TCP 阻断"],
+                        ["ip_blocked", t("ipBlocked"), "Agent 在线但跨境全阻断"],
+                      ] as const
+                    ).map(([stateKey, label, desc]) => {
+                      const active = node.net_diag === stateKey
+                      return (
+                        <div
+                          key={stateKey}
+                          className={cn(
+                            "rounded-lg border p-2 transition-colors",
+                            active
+                              ? stateKey === "port_blocked"
+                                ? "border-warn/45 bg-warn/12 text-warn"
+                                : "border-danger/45 bg-danger/12 text-danger"
+                              : "border-border/60 bg-background/40 text-muted-foreground opacity-55",
+                          )}
+                        >
+                          <div className="font-semibold">{label}</div>
+                          <div className="mt-0.5 text-[10px] leading-snug opacity-85">{desc}</div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {node.rbl_hits && node.rbl_hits.length > 0 && (
+                <div className="space-y-2 rounded-xl border border-danger/30 bg-danger/[0.04] p-3 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-foreground">IP 国际信誉黑名单 (RBL/DNSBL)</span>
+                    <span className="tnum rounded bg-danger/15 px-1.5 py-0.5 text-[10px] font-semibold text-danger">
+                      命中 {node.rbl_hits.length} 项
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {node.rbl_hits.map((zone) => (
+                      <span
+                        key={zone}
+                        className="rounded-md bg-danger/14 px-2 py-0.5 font-mono text-[11px] font-medium text-danger ring-1 ring-inset ring-danger/28"
+                      >
+                        {zone}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {m?.ssh_failed !== undefined && m.ssh_failed > 0 && (
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-border/70 bg-muted/25 px-3.5 py-3 text-xs">
+                  <div className="flex items-center gap-2">
+                    <IconShield className="size-4 text-online" />
+                    <div>
+                      <div className="font-semibold text-foreground">{t("sshBlockedLabel")}</div>
+                      <div className="text-[10.5px] text-muted-foreground">/var/log/btmp · auth.log 实时安全审计</div>
+                    </div>
+                  </div>
+                  <span className="tnum rounded-lg bg-warn/15 px-2.5 py-1 text-sm font-bold text-warn ring-1 ring-inset ring-warn/30">
+                    {m.ssh_failed.toLocaleString("en-US")} 次
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* v4.0 Carrier Return-Routes, Streaming/AI Unlocks & Watched Services + OOM Health */}
       {(routes.length > 0 || unlocks.length > 0) && (

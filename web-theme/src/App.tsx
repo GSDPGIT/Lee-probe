@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks"
-import type { ComponentType } from "preact"
+import type { ComponentType, CSSProperties } from "preact"
 import {
   api,
   groupsOf,
@@ -9,7 +9,14 @@ import {
   type MeResponse,
   type Node,
 } from "@/lib/api"
-import { loadConfig, type TargetCurrency, type ThemeConfig, type ViewMode } from "@/lib/config"
+import {
+  isValidWallpaperUrl,
+  loadConfig,
+  type TargetCurrency,
+  type ThemeConfig,
+  type ViewMode,
+} from "@/lib/config"
+import { LangSwitcher } from "@/components/Badges"
 import {
   IconAlert,
   IconChevronDown,
@@ -33,6 +40,7 @@ import { NodeCard } from "@/components/NodeCard"
 import { Summary } from "@/components/Summary"
 import { cn } from "@/lib/cn"
 import { expiresIn, monthUsage, percent, remainingValue } from "@/lib/format"
+import { useI18n } from "@/lib/i18n"
 
 type ThemePref = "light" | "dark" | "system"
 type StatusFilter = "all" | "online" | "offline" | "expiring"
@@ -107,8 +115,17 @@ function fetchStatusPageChunk() {
   return statusPagePromise
 }
 
-function readStatusSlug(): string | null {
-  return location.pathname.match(/^\/s\/([a-z0-9-]+)\/?$/i)?.[1] ?? null
+export function readStatusSlug(
+  pathname = location.pathname,
+  doc: Pick<Document, "querySelector"> | undefined = globalThis.document,
+): string | null {
+  const pathMatch = pathname.match(/^\/s\/([a-z0-9-]+)\/?$/i)?.[1]
+  if (pathMatch) return pathMatch
+  if (pathname === "/" || pathname === "") {
+    const meta = doc?.querySelector('meta[name="leeprobe-status-slug"]')?.getAttribute("content")?.trim()
+    if (meta && /^[a-z0-9-]+$/i.test(meta)) return meta
+  }
+  return null
 }
 
 function useNodeRoute() {
@@ -184,8 +201,9 @@ function useTriTheme() {
 }
 
 export function App() {
+  const { t } = useI18n()
   const [themePref, setThemePref] = useTriTheme()
-  const [statusSlug, setStatusSlug] = useState<string | null>(readStatusSlug)
+  const [statusSlug, setStatusSlug] = useState<string | null>(() => readStatusSlug())
   const [StatusComp, setStatusComp] = useState<ComponentType<StatusPageProps> | null>(null)
 
   useEffect(() => {
@@ -417,7 +435,7 @@ export function App() {
       <div className="grid min-h-svh place-items-center p-6 text-sm text-muted-foreground">
         <div className="flex items-center gap-2.5">
           <span className="size-2 rounded-full bg-brand dot-pulse" />
-          <span>正在加载公开状态页…</span>
+          <span>{t("spLoading")}</span>
         </div>
       </div>
     )
@@ -428,19 +446,19 @@ export function App() {
       <div className="grid min-h-svh place-items-center p-6 text-sm text-muted-foreground">
         {meErr ? (
           <div className="surface space-y-3 p-6 text-center">
-            <p role="alert" className="text-danger">加载失败：{meErr}</p>
+            <p role="alert" className="text-danger">{meErr}</p>
             <button
               type="button"
               onClick={loadMe}
               className="rounded-lg bg-primary px-4 py-1.5 text-xs font-medium text-primary-foreground"
             >
-              重试连接
+              {t("retry")}
             </button>
           </div>
         ) : (
           <div className="flex items-center gap-2.5">
             <span className="size-2 rounded-full bg-brand dot-pulse" />
-            <span>正在连接监控中心…</span>
+            <span>{t("connecting")}</span>
           </div>
         )}
       </div>
@@ -450,9 +468,32 @@ export function App() {
   if (!me.public_page && !me.authed) return null
 
   const showNotice = !!(config?.notice && config.notice !== dismissedNotice)
+  const hasWallpaper = isValidWallpaperUrl(config?.wallpaper_url)
+  const wpStyle: CSSProperties | undefined =
+    hasWallpaper && config
+      ? ({
+          "--wp-card-opacity": `${Math.round(config.card_opacity * 100)}%`,
+          "--wp-blur": `${Math.max(8, Math.round(config.wallpaper_blur * 0.85))}px`,
+        } as CSSProperties)
+      : undefined
 
   return (
-    <div className="min-h-svh pb-12">
+    <div className={cn("relative min-h-svh pb-12", hasWallpaper && "has-wallpaper")} style={wpStyle}>
+      {/* Frosted-Glass Wallpaper Workshop: ONLY rendered when wallpaper_url is a valid URL */}
+      {hasWallpaper && config && (
+        <div aria-hidden="true" className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
+          <div
+            className="absolute -inset-6 bg-cover bg-center bg-no-repeat"
+            style={{
+              backgroundImage: `url("${config.wallpaper_url}")`,
+              filter: config.wallpaper_blur > 0 ? `blur(${config.wallpaper_blur}px)` : undefined,
+              transform: config.wallpaper_blur > 0 ? "scale(1.06)" : undefined,
+            }}
+          />
+          <div className="absolute inset-0 bg-background/35 dark:bg-background/52" />
+        </div>
+      )}
+
       {/* Sticky Glass Header */}
       <header className="sticky top-0 z-30 border-b border-border/80 bg-background/80 backdrop-blur-md">
         <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
@@ -479,22 +520,22 @@ export function App() {
             )}
           </div>
 
-          {/* Right Controls: 5-View Switcher, Fleet SVG Badge, 3-State Theme Switcher & Admin Link */}
+          {/* Right Controls: 5-View Switcher, Fleet SVG Badge, Lang Switcher, 3-State Theme Switcher & Admin Link */}
           <div className="flex shrink-0 items-center gap-2">
             {openId === null && (
               <div
                 role="group"
-                aria-label="切换视图"
+                aria-label="View Mode"
                 onPointerEnter={warmViews}
                 className="inline-flex items-center rounded-lg border bg-muted/60 p-0.5"
               >
                 {(
                   [
-                    ["grid", "卡片", IconGrid],
-                    ["compact", "紧凑", IconRows],
-                    ["table", "表格", IconTable],
-                    ["matrix", "矩阵", IconMatrix],
-                    ["map", "地图", IconGlobe],
+                    ["grid", t("viewGrid"), IconGrid],
+                    ["compact", t("viewCompact"), IconRows],
+                    ["table", t("viewTable"), IconTable],
+                    ["matrix", t("viewMatrix"), IconMatrix],
+                    ["map", t("viewMap"), IconGlobe],
                   ] as const
                 ).map(([mode, label, Icon]) => (
                   <button
@@ -502,7 +543,7 @@ export function App() {
                     type="button"
                     aria-pressed={activeView === mode}
                     onClick={() => selectView(mode)}
-                    title={`${label}视图`}
+                    title={label}
                     className={cn(
                       "inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-all",
                       activeView === mode
@@ -521,26 +562,28 @@ export function App() {
             {openId === null && (
               <button
                 type="button"
-                title="获取全站动态 SVG 状态徽章 (签名档 / GitHub 嵌入)"
+                title={t("statusBadge")}
                 onClick={() => openShare(null)}
                 className="hidden items-center gap-1 rounded-lg border bg-card px-2.5 py-1.5 text-xs font-medium text-foreground shadow-2xs transition-colors hover:bg-accent sm:inline-flex"
               >
                 <IconShare className="size-3.5 text-brand" />
-                <span className="hidden xl:inline">状态徽章</span>
+                <span className="hidden xl:inline">{t("statusBadge")}</span>
               </button>
             )}
+
+            <LangSwitcher />
 
             {/* Tri-state Theme Switcher (Light / Dark / System) */}
             <div
               role="group"
-              aria-label="色彩主题"
+              aria-label="Theme"
               className="inline-flex items-center rounded-lg border bg-muted/60 p-0.5"
             >
               {(
                 [
-                  ["light", "亮色模式", IconSun],
-                  ["dark", "暗色模式", IconMoon],
-                  ["system", "跟随系统", IconSystem],
+                  ["light", t("themeLight"), IconSun],
+                  ["dark", t("themeDark"), IconMoon],
+                  ["system", t("themeSystem"), IconSystem],
                 ] as const
               ).map(([mode, tip, Icon]) => (
                 <button
@@ -566,13 +609,13 @@ export function App() {
               className="inline-flex items-center gap-1.5 rounded-lg border bg-card px-2.5 py-1.5 text-xs font-medium text-foreground shadow-2xs transition-colors hover:bg-accent"
             >
               <IconSettings className="size-3.5 text-muted-foreground" />
-              <span className="hidden sm:inline">{me.authed ? "控制台" : "登录"}</span>
+              <span className="hidden sm:inline">{me.authed ? t("console") : t("login")}</span>
             </a>
           </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-[1440px] space-y-4 px-4 pt-4 sm:px-6">
+      <main className="relative z-10 mx-auto max-w-[1440px] space-y-4 px-4 pt-4 sm:px-6">
         {/* Global Active Incident / Maintenance Banner (`/api/incidents` or WS stream) */}
         {activeIncidents.length > 0 && activeIncKey !== dismissedIncKey && (
           <div
@@ -731,10 +774,10 @@ export function App() {
               {/* Group Capsules */}
               <div className="flex flex-wrap items-center gap-1.5">
                 {[
-                  [null, "全部", baseSorted.length] as const,
+                  [null, t("all"), baseSorted.length] as const,
                   ...groups.map((g) => [g, g, baseSorted.filter((n) => n.group === g).length] as const),
                   ...(ungroupedCount > 0 && groups.length > 0
-                    ? ([["", "未分组", ungroupedCount]] as const)
+                    ? ([["", t("ungrouped"), ungroupedCount]] as const)
                     : []),
                 ].map(([val, label, count]) => {
                   const active = validGroup === val
@@ -776,7 +819,7 @@ export function App() {
                         searchInputRef.current?.blur()
                       }
                     }}
-                    placeholder="搜索节点、线路、解锁…"
+                    placeholder={t("searchPlaceholder")}
                     className="h-8 w-full rounded-lg border bg-background/70 pr-7 pl-8 text-xs text-foreground placeholder:text-muted-foreground focus:border-brand focus:outline-none"
                   />
                   {query ? (
@@ -798,10 +841,10 @@ export function App() {
                 <div className="inline-flex rounded-lg border bg-muted/50 p-0.5 text-[11px]">
                   {(
                     [
-                      ["all", "全部"],
-                      ["online", "在线"],
-                      ["offline", "离线"],
-                      ["expiring", "将到期"],
+                      ["all", t("all")],
+                      ["online", t("online")],
+                      ["offline", t("offline")],
+                      ["expiring", t("expiring")],
                     ] as const
                   ).map(([key, label]) => (
                     <button
@@ -824,23 +867,22 @@ export function App() {
                 {activeView !== "matrix" && activeView !== "map" && (
                   <div className="inline-flex items-center gap-1">
                     <select
-                      aria-label="排序方式"
+                      aria-label="Sort"
                       value={sortBy}
                       onChange={(e) => setSortBy((e.target as HTMLSelectElement).value as SortOption)}
                       className="h-8 rounded-lg border bg-card px-2.5 text-xs font-medium text-foreground focus:border-brand focus:outline-none"
                     >
-                      <option value="default">默认排序</option>
-                      <option value="speed">实时网速</option>
-                      <option value="cpu">CPU 负载</option>
-                      <option value="mem">内存占用</option>
-                      <option value="traffic">流量使用率</option>
-                      <option value="expiry">到期时间</option>
-                      {config.show_billing && <option value="value">剩余价值</option>}
+                      <option value="default">{t("sortDefault")}</option>
+                      <option value="speed">{t("sortSpeed")}</option>
+                      <option value="cpu">{t("sortCpu")}</option>
+                      <option value="mem">{t("sortMem")}</option>
+                      <option value="traffic">{t("sortTraffic")}</option>
+                      <option value="expiry">{t("sortExpiry")}</option>
+                      {config.show_billing && <option value="value">{t("sortValue")}</option>}
                     </select>
                     {sortBy !== "default" && (
                       <button
                         type="button"
-                        title={sortAsc ? "当前升序，点击切换降序" : "当前降序，点击切换升序"}
                         onClick={() => setSortAsc((a) => !a)}
                         className="inline-flex size-8 items-center justify-center rounded-lg border bg-card text-muted-foreground hover:text-foreground"
                       >
@@ -855,11 +897,11 @@ export function App() {
             {/* Active View Body */}
             {baseSorted.length === 0 ? (
               <div className="surface py-16 text-center text-sm text-muted-foreground">
-                暂无监控节点，请前往管理后台添加服务器。
+                {t("noNodes")}
               </div>
             ) : filteredNodes.length === 0 ? (
               <div className="surface py-14 text-center text-sm text-muted-foreground">
-                没有匹配当前筛选条件的节点。
+                {t("noMatch")}
                 <button
                   type="button"
                   onClick={() => {
@@ -869,7 +911,7 @@ export function App() {
                   }}
                   className="ml-2 text-brand underline"
                 >
-                  重置筛选
+                  {t("resetFilter")}
                 </button>
               </div>
             ) : activeView === "grid" ? (

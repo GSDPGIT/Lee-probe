@@ -160,3 +160,10 @@
   animation-duration: 200ms;
   animation-timing-function: ease-out;
 }
+
+/* Frosted-Glass Wallpaper Workshop (active ONLY when valid wallpaper_url is set) */
+.has-wallpaper .surface {
+  background-color: color-mix(in oklab, var(--card) var(--wp-card-opacity, 82%), transparent);
+  backdrop-filter: blur(var(--wp-blur, 14px)) saturate(1.25);
+  -webkit-backdrop-filter: blur(var(--wp-blur, 14px)) saturate(1.25);
+}

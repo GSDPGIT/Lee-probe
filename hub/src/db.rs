@@ -20,12 +20,17 @@ use crate::zone::Zone;
 
 /// Setting keys whose values are AEAD-encrypted at rest in SQLite and decrypted
 /// into the in-memory settings cache on load.
-pub const ENCRYPTED_SETTINGS: [&str; 5] = [
+pub const ENCRYPTED_SETTINGS: [&str; 10] = [
     "totp_secret",
     "oidc_client_secret",
     "notify_telegram_token",
     "notify_webhook_url",
     "notify_webhook_headers",
+    "vapid_private_key",
+    "backup_s3_secret_key",
+    "backup_webdav_password",
+    "backup_telegram_token",
+    "backup_passphrase",
 ];
 
 fn is_encrypted_setting(key: &str) -> bool {
@@ -69,9 +74,9 @@ pub struct Db {
     /// In-memory cache of every `setting` row so `get()` and `lookup()` perform
     /// zero disk I/O and never contend with `conn` or commit an open batch.
     settings: RwLock<HashMap<String, String>>,
-    /// In-memory cache of active `session` rows (`token_hash -> expires_at`) so
-    /// WebSocket audience checks never touch SQLite.
-    sessions: RwLock<HashMap<String, i64>>,
+    /// In-memory cache of active `session` rows (`token_hash -> SessionMeta`) so
+    /// WebSocket audience and RBAC checks never touch SQLite.
+    sessions: RwLock<HashMap<String, SessionMeta>>,
     /// True whenever at least one WebAuthn passkey row exists, so `GET /api/me`
     /// never touches SQLite.
     has_passkeys: AtomicBool,
@@ -182,6 +187,8 @@ CREATE TABLE IF NOT EXISTS node (
   token_hash TEXT NOT NULL DEFAULT '',
   watch_targets TEXT NOT NULL DEFAULT '',
   probe_extra INTEGER NOT NULL DEFAULT 0,
+  rbl_hits TEXT NOT NULL DEFAULT '',
+  rbl_checked_at INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
 );
 
@@ -285,8 +292,12 @@ CREATE TABLE IF NOT EXISTS ping_hour (
 ) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS session (
-  token_hash TEXT    PRIMARY KEY,
-  expires_at INTEGER NOT NULL
+  token_hash     TEXT    PRIMARY KEY,
+  expires_at     INTEGER NOT NULL,
+  user_id        INTEGER NOT NULL DEFAULT 0,
+  username       TEXT    NOT NULL DEFAULT '',
+  role           TEXT    NOT NULL DEFAULT 'admin',
+  allowed_groups TEXT    NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS notify_channel (
@@ -337,6 +348,7 @@ CREATE TABLE IF NOT EXISTS status_page (
   node_ids      TEXT    NOT NULL DEFAULT '',
   show_hardware INTEGER NOT NULL DEFAULT 0,
   show_matrix   INTEGER NOT NULL DEFAULT 1,
+  custom_domain TEXT    NOT NULL DEFAULT '',
   created_at    INTEGER NOT NULL
 );
 
@@ -362,6 +374,92 @@ CREATE TABLE IF NOT EXISTS api_key (
   created_at   INTEGER NOT NULL,
   last_used_at INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS metric_chunk (
+  node_id   INTEGER NOT NULL REFERENCES node(id) ON DELETE CASCADE,
+  hour_ts   INTEGER NOT NULL,
+  samples   INTEGER NOT NULL,
+  data      BLOB    NOT NULL,
+  PRIMARY KEY (node_id, hour_ts)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS domain_watch (
+  id            INTEGER PRIMARY KEY,
+  name          TEXT    NOT NULL,
+  domain        TEXT    NOT NULL,
+  port          INTEGER NOT NULL DEFAULT 443,
+  expect_dns    TEXT    NOT NULL DEFAULT '',
+  interval_secs INTEGER NOT NULL DEFAULT 3600,
+  domain_days   INTEGER,
+  cert_days     INTEGER,
+  chain_ok      INTEGER,
+  dns_ok        INTEGER,
+  resolved_ips  TEXT    NOT NULL DEFAULT '',
+  last_error    TEXT    NOT NULL DEFAULT '',
+  last_check_at INTEGER NOT NULL DEFAULT 0,
+  alert_days    INTEGER NOT NULL DEFAULT 14,
+  created_at    INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS push_monitor (
+  id            INTEGER PRIMARY KEY,
+  name          TEXT    NOT NULL,
+  token_enc     TEXT    NOT NULL,
+  token_hash    TEXT    NOT NULL UNIQUE,
+  group_name    TEXT    NOT NULL DEFAULT '',
+  interval_secs INTEGER NOT NULL DEFAULT 300,
+  grace_secs    INTEGER NOT NULL DEFAULT 60,
+  last_push_at  INTEGER NOT NULL DEFAULT 0,
+  last_status   TEXT    NOT NULL DEFAULT 'pending',
+  last_ping_ms  INTEGER,
+  last_msg      TEXT    NOT NULL DEFAULT '',
+  down_since    INTEGER NOT NULL DEFAULT 0,
+  notify        INTEGER NOT NULL DEFAULT 1,
+  created_at    INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS panel_user (
+  id             INTEGER PRIMARY KEY,
+  username       TEXT    NOT NULL UNIQUE,
+  password_hash  TEXT    NOT NULL,
+  role           TEXT    NOT NULL DEFAULT 'viewer',
+  allowed_groups TEXT    NOT NULL DEFAULT '',
+  created_at     INTEGER NOT NULL,
+  last_login_at  INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS status_subscriber (
+  id          INTEGER PRIMARY KEY,
+  page_slug   TEXT    NOT NULL,
+  kind        TEXT    NOT NULL DEFAULT 'webhook',
+  target_enc  TEXT    NOT NULL,
+  target_mask TEXT    NOT NULL,
+  created_at  INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ddns_rule (
+  id           INTEGER PRIMARY KEY,
+  node_id      INTEGER NOT NULL REFERENCES node(id) ON DELETE CASCADE,
+  provider     TEXT    NOT NULL DEFAULT 'cloudflare',
+  zone_id      TEXT    NOT NULL DEFAULT '',
+  record_name  TEXT    NOT NULL,
+  token_enc    TEXT    NOT NULL,
+  ip_mode      TEXT    NOT NULL DEFAULT 'ipv4',
+  last_ip      TEXT    NOT NULL DEFAULT '',
+  last_sync_at INTEGER NOT NULL DEFAULT 0,
+  last_error   TEXT    NOT NULL DEFAULT '',
+  enabled      INTEGER NOT NULL DEFAULT 1,
+  created_at   INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS webpush_sub (
+  id          INTEGER PRIMARY KEY,
+  scope       TEXT    NOT NULL DEFAULT 'admin',
+  endpoint    TEXT    NOT NULL UNIQUE,
+  p256dh      TEXT    NOT NULL,
+  auth        TEXT    NOT NULL,
+  created_at  INTEGER NOT NULL
+);
 "#;
 
 /// Schema revision this build expects, stamped into `PRAGMA user_version`.
@@ -378,7 +476,7 @@ CREATE TABLE IF NOT EXISTS api_key (
 /// cannot: `open` runs `SCHEMA` before migrating, and on an older file the
 /// column is not there yet. `an_upgraded_release_matches_a_fresh_database`
 /// holds every migration to these rules, starting from v1.0.0's schema.
-const SCHEMA_VERSION: i64 = 18;
+const SCHEMA_VERSION: i64 = 19;
 
 /// Adds a column older databases lack. A duplicate column indicates the
 /// migration has already run; every other error must propagate.
@@ -803,9 +901,22 @@ fn migrate(conn: &Connection, from: i64, keyring: &Keyring) -> Result<()> {
     if from < 18 {
         migrate_to_18(&tx, keyring)?;
     }
+    if from < 19 {
+        migrate_to_19(&tx, keyring)?;
+    }
     if columns_of(&tx, "node")?.contains("token_hash") {
         tx.execute_batch(
             "CREATE INDEX IF NOT EXISTS idx_node_token_hash ON node(token_hash);",
+        )?;
+    }
+    if columns_of(&tx, "status_page")?.contains("custom_domain") {
+        tx.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_status_page_domain ON status_page(custom_domain);",
+        )?;
+    }
+    if columns_of(&tx, "push_monitor")?.contains("token_hash") {
+        tx.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_push_monitor_token ON push_monitor(token_hash);",
         )?;
     }
     tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
@@ -813,8 +924,115 @@ fn migrate(conn: &Connection, from: i64, keyring: &Keyring) -> Result<()> {
     Ok(())
 }
 
+/// v5.0: Gorilla TSDB chunk table, domain RDAP/TLS/DNS watches, passive push
+/// monitors, multi-user RBAC, status page custom domains & subscriber webhooks,
+/// native DDNS rules, VAPID Web Push subscriptions, and node RBL columns.
+fn migrate_to_19(conn: &Connection, keyring: &Keyring) -> Result<()> {
+    add_column(conn, "node", "rbl_hits TEXT NOT NULL DEFAULT ''")?;
+    add_column(conn, "node", "rbl_checked_at INTEGER NOT NULL DEFAULT 0")?;
+
+    add_column(conn, "session", "user_id INTEGER NOT NULL DEFAULT 0")?;
+    add_column(conn, "session", "username TEXT NOT NULL DEFAULT ''")?;
+    add_column(conn, "session", "role TEXT NOT NULL DEFAULT 'admin'")?;
+    add_column(conn, "session", "allowed_groups TEXT NOT NULL DEFAULT ''")?;
+
+    add_column(conn, "status_page", "custom_domain TEXT NOT NULL DEFAULT ''")?;
+
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS metric_chunk (
+           node_id   INTEGER NOT NULL REFERENCES node(id) ON DELETE CASCADE,
+           hour_ts   INTEGER NOT NULL,
+           samples   INTEGER NOT NULL,
+           data      BLOB    NOT NULL,
+           PRIMARY KEY (node_id, hour_ts)
+         ) WITHOUT ROWID;
+         CREATE TABLE IF NOT EXISTS domain_watch (
+           id            INTEGER PRIMARY KEY,
+           name          TEXT    NOT NULL,
+           domain        TEXT    NOT NULL,
+           port          INTEGER NOT NULL DEFAULT 443,
+           expect_dns    TEXT    NOT NULL DEFAULT '',
+           interval_secs INTEGER NOT NULL DEFAULT 3600,
+           domain_days   INTEGER,
+           cert_days     INTEGER,
+           chain_ok      INTEGER,
+           dns_ok        INTEGER,
+           resolved_ips  TEXT    NOT NULL DEFAULT '',
+           last_error    TEXT    NOT NULL DEFAULT '',
+           last_check_at INTEGER NOT NULL DEFAULT 0,
+           alert_days    INTEGER NOT NULL DEFAULT 14,
+           created_at    INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS push_monitor (
+           id            INTEGER PRIMARY KEY,
+           name          TEXT    NOT NULL,
+           token_enc     TEXT    NOT NULL,
+           token_hash    TEXT    NOT NULL UNIQUE,
+           group_name    TEXT    NOT NULL DEFAULT '',
+           interval_secs INTEGER NOT NULL DEFAULT 300,
+           grace_secs    INTEGER NOT NULL DEFAULT 60,
+           last_push_at  INTEGER NOT NULL DEFAULT 0,
+           last_status   TEXT    NOT NULL DEFAULT 'pending',
+           last_ping_ms  INTEGER,
+           last_msg      TEXT    NOT NULL DEFAULT '',
+           down_since    INTEGER NOT NULL DEFAULT 0,
+           notify        INTEGER NOT NULL DEFAULT 1,
+           created_at    INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS panel_user (
+           id             INTEGER PRIMARY KEY,
+           username       TEXT    NOT NULL UNIQUE,
+           password_hash  TEXT    NOT NULL,
+           role           TEXT    NOT NULL DEFAULT 'viewer',
+           allowed_groups TEXT    NOT NULL DEFAULT '',
+           created_at     INTEGER NOT NULL,
+           last_login_at  INTEGER NOT NULL DEFAULT 0
+         );
+         CREATE TABLE IF NOT EXISTS status_subscriber (
+           id          INTEGER PRIMARY KEY,
+           page_slug   TEXT    NOT NULL,
+           kind        TEXT    NOT NULL DEFAULT 'webhook',
+           target_enc  TEXT    NOT NULL,
+           target_mask TEXT    NOT NULL,
+           created_at  INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS ddns_rule (
+           id           INTEGER PRIMARY KEY,
+           node_id      INTEGER NOT NULL REFERENCES node(id) ON DELETE CASCADE,
+           provider     TEXT    NOT NULL DEFAULT 'cloudflare',
+           zone_id      TEXT    NOT NULL DEFAULT '',
+           record_name  TEXT    NOT NULL,
+           token_enc    TEXT    NOT NULL,
+           ip_mode      TEXT    NOT NULL DEFAULT 'ipv4',
+           last_ip      TEXT    NOT NULL DEFAULT '',
+           last_sync_at INTEGER NOT NULL DEFAULT 0,
+           last_error   TEXT    NOT NULL DEFAULT '',
+           enabled      INTEGER NOT NULL DEFAULT 1,
+           created_at   INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS webpush_sub (
+           id          INTEGER PRIMARY KEY,
+           scope       TEXT    NOT NULL DEFAULT 'admin',
+           endpoint    TEXT    NOT NULL UNIQUE,
+           p256dh      TEXT    NOT NULL,
+           auth        TEXT    NOT NULL,
+           created_at  INTEGER NOT NULL
+         );",
+    )?;
+
+    for key in ENCRYPTED_SETTINGS {
+        if let Some(val) = setting(conn, key)? {
+            if !val.is_empty() && !val.starts_with(ENC_PREFIX) {
+                put_setting(conn, key, &keyring.seal(&val)?)?;
+            }
+        }
+    }
+
+    Ok(())
+}
+
 /// Every table this build keeps.
-const TABLES: [&str; 16] = [
+const TABLES: [&str; 23] = [
     "setting",
     "node",
     "traffic",
@@ -831,11 +1049,18 @@ const TABLES: [&str; 16] = [
     "status_page",
     "incident",
     "api_key",
+    "metric_chunk",
+    "domain_watch",
+    "push_monitor",
+    "panel_user",
+    "status_subscriber",
+    "ddns_rule",
+    "webpush_sub",
 ];
 
 /// Tables added by migrations after v1.0.0. A backup taken before they existed
 /// lacks them and is still restored by this build.
-const ADDED_TABLES: [&str; 8] = [
+const ADDED_TABLES: [&str; 15] = [
     "metric_hour",
     "ping_hour",
     "notify_channel",
@@ -844,6 +1069,13 @@ const ADDED_TABLES: [&str; 8] = [
     "status_page",
     "incident",
     "api_key",
+    "metric_chunk",
+    "domain_watch",
+    "push_monitor",
+    "panel_user",
+    "status_subscriber",
+    "ddns_rule",
+    "webpush_sub",
 ];
 
 /// One node's stored configuration and last known facts.
@@ -962,9 +1194,16 @@ pub struct Node {
     /// Comma-separated service/process/port watch targets pushed to the agent.
     #[serde(default)]
     pub watch_targets: String,
-    /// Bitmask of optional background agent checks (`1` = route, `2` = unlock).
+    /// Bitmask of optional background agent checks (`1` = route, `2` = unlock,
+    /// `4` = ssh_audit, `8` = homelab).
     #[serde(default)]
     pub probe_extra: i64,
+    /// Comma-separated DNSBL provider names that flagged this node's IPv4.
+    #[serde(default, skip_deserializing)]
+    pub rbl_hits: String,
+    /// Unix timestamp of last RBL DNSBL check.
+    #[serde(default, skip_deserializing)]
+    pub rbl_checked_at: i64,
 }
 
 fn yes() -> bool {
@@ -1205,6 +1444,7 @@ pub struct StatusPageRow {
     pub node_ids: Vec<i64>,
     pub show_hardware: bool,
     pub show_matrix: bool,
+    pub custom_domain: String,
     pub created_at: i64,
 }
 
@@ -1219,6 +1459,7 @@ pub struct StatusPageInput {
     pub node_ids: Vec<i64>,
     pub show_hardware: bool,
     pub show_matrix: bool,
+    pub custom_domain: String,
 }
 
 /// Stored row in `incident` (strict alphabetical field order for deterministic JSON).
@@ -1267,6 +1508,180 @@ pub struct CreatedApiKey {
     pub prefix: String,
     pub scopes: String,
     pub key: String,
+}
+
+/// Cached metadata of an active panel session (`admin`, `operator`, or `viewer`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionMeta {
+    pub expires_at: i64,
+    pub user_id: i64,
+    pub username: String,
+    pub role: String,
+    pub allowed_groups: String,
+}
+
+/// Public-safe summary of a sub-account in `panel_user`.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct PanelUserRow {
+    pub id: i64,
+    pub username: String,
+    pub role: String,
+    pub allowed_groups: String,
+    pub created_at: i64,
+    pub last_login_at: i64,
+}
+
+/// Full stored sub-account row used during Argon2 login verification.
+#[derive(Debug, Clone)]
+pub struct PanelUserRecord {
+    pub id: i64,
+    pub username: String,
+    pub password_hash: String,
+    pub role: String,
+    pub allowed_groups: String,
+}
+
+/// Write payload for updating a `panel_user` row.
+#[derive(Debug, Clone, Default)]
+pub struct PanelUserInput {
+    pub username: String,
+    pub password_hash: Option<String>,
+    pub role: String,
+    pub allowed_groups: String,
+}
+
+/// Stored row in `domain_watch` (B6 RDAP / TLS chain / DNS anti-hijack).
+#[derive(Serialize, Debug, Clone)]
+pub struct DomainWatchRow {
+    pub id: i64,
+    pub name: String,
+    pub domain: String,
+    pub port: u16,
+    pub expect_dns: String,
+    pub interval_secs: i64,
+    pub domain_days: Option<i64>,
+    pub cert_days: Option<i64>,
+    pub chain_ok: Option<bool>,
+    pub dns_ok: Option<bool>,
+    pub resolved_ips: String,
+    pub last_error: String,
+    pub last_check_at: i64,
+    pub alert_days: i64,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct DomainWatchInput {
+    pub name: String,
+    pub domain: String,
+    pub port: u16,
+    pub expect_dns: String,
+    pub interval_secs: i64,
+    pub alert_days: i64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct DomainWatchCheckResult {
+    pub domain_days: Option<i64>,
+    pub cert_days: Option<i64>,
+    pub chain_ok: bool,
+    pub dns_ok: bool,
+    pub resolved_ips: String,
+    pub last_error: String,
+    pub checked_at: i64,
+}
+
+/// Stored row in `push_monitor` (B7 passive heartbeat / cron watchdog).
+#[derive(Serialize, Debug, Clone)]
+pub struct PushMonitorRow {
+    pub id: i64,
+    pub name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub token: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub push_url: String,
+    pub group_name: String,
+    pub interval_secs: i64,
+    pub grace_secs: i64,
+    pub last_push_at: i64,
+    pub last_status: String,
+    pub last_ping_ms: Option<i64>,
+    pub last_msg: String,
+    pub down_since: i64,
+    pub notify: bool,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PushMonitorInput {
+    pub name: String,
+    pub group_name: String,
+    pub interval_secs: i64,
+    pub grace_secs: i64,
+    pub notify: bool,
+}
+
+/// Stored row in `status_subscriber` (C10 visitor incident webhook subscriptions).
+#[derive(Serialize, Debug, Clone)]
+pub struct StatusSubscriberRow {
+    pub id: i64,
+    pub page_slug: String,
+    pub kind: String,
+    #[serde(skip_serializing)]
+    pub target: String,
+    pub target_mask: String,
+    pub created_at: i64,
+}
+
+/// Stored row in `ddns_rule` (C11 native DDNS bindings).
+#[derive(Serialize, Debug, Clone)]
+pub struct DdnsRuleRow {
+    pub id: i64,
+    pub node_id: i64,
+    pub provider: String,
+    pub zone_id: String,
+    pub record_name: String,
+    #[serde(skip_serializing)]
+    pub token: String,
+    pub token_set: bool,
+    pub ip_mode: String,
+    pub last_ip: String,
+    pub last_sync_at: i64,
+    pub last_error: String,
+    pub enabled: bool,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct DdnsRuleInput {
+    pub node_id: i64,
+    pub provider: String,
+    pub zone_id: String,
+    pub record_name: String,
+    pub token: String,
+    pub ip_mode: String,
+    pub enabled: bool,
+}
+
+/// Stored row in `webpush_sub` (D13 VAPID Web Push subscriptions).
+#[derive(Serialize, Debug, Clone)]
+pub struct WebPushSubRow {
+    pub id: i64,
+    pub scope: String,
+    pub endpoint: String,
+    pub p256dh: String,
+    pub auth: String,
+    pub created_at: i64,
+}
+
+/// Recent probe health summary per node for 3-state network blockage diagnosis.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ProbeDiagSummary {
+    pub icmp_ok: u32,
+    pub tcp_http_total: u32,
+    pub tcp_http_dead: u32,
+    pub total: u32,
+    pub dead: u32,
 }
 
 /// Points SQLite's temporary files -- the copy `VACUUM` rebuilds the database
@@ -1338,7 +1753,7 @@ fn read_only(file: &str) -> Result<Connection> {
 
 struct LoadedCaches {
     settings: HashMap<String, String>,
-    sessions: HashMap<String, i64>,
+    sessions: HashMap<String, SessionMeta>,
     has_passkeys: bool,
 }
 
@@ -1354,8 +1769,24 @@ fn load_caches(conn: &Connection, keyring: &Keyring) -> Result<LoadedCaches> {
         .collect::<rusqlite::Result<HashMap<_, _>>>()?;
     let now = Utc::now().timestamp();
     let sessions = conn
-        .prepare("SELECT token_hash, expires_at FROM session WHERE expires_at > ?1")?
-        .query_map([now], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
+        .prepare(
+            "SELECT token_hash, expires_at, user_id, username, role, allowed_groups
+             FROM session WHERE expires_at > ?1",
+        )?
+        .query_map([now], |r| {
+            let role_raw: String = r.get(4)?;
+            let role = if role_raw.is_empty() { "admin".to_owned() } else { role_raw };
+            Ok((
+                r.get::<_, String>(0)?,
+                SessionMeta {
+                    expires_at: r.get(1)?,
+                    user_id: r.get(2)?,
+                    username: r.get(3)?,
+                    role,
+                    allowed_groups: r.get(5)?,
+                },
+            ))
+        })?
         .collect::<rusqlite::Result<HashMap<_, _>>>()?;
     let has_passkeys: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM passkey)", [], |r| r.get(0))?;
     Ok(LoadedCaches { settings, sessions, has_passkeys })
@@ -2129,6 +2560,18 @@ impl Db {
         Ok(())
     }
 
+    pub fn set_node_rbl(&self, id: i64, rbl_hits: &str, checked_at: i64) -> Result<bool> {
+        let changed = self.conn().execute(
+            "UPDATE node SET rbl_hits=?2, rbl_checked_at=?3 WHERE id=?1",
+            params![id, rbl_hits, checked_at],
+        )?;
+        Ok(changed > 0)
+    }
+
+    pub fn keyring(&self) -> &Keyring {
+        &self.keyring
+    }
+
     pub fn reorder_nodes(&self, ids: &[i64]) -> Result<()> {
         self.reorder("node", ids)
     }
@@ -2718,20 +3161,28 @@ impl Db {
             }))
         };
         if !span.hourly {
-            let mut stmt = conn.prepare_cached(
-                "SELECT (MIN(ts)/?3)*?3, AVG(cpu), CAST(AVG(mem_used) AS INTEGER),
-                        CAST(AVG(disk_used) AS INTEGER),
-                        CAST(AVG(net_rx) AS INTEGER), CAST(AVG(net_tx) AS INTEGER),
-                        MAX(MAX(net_rx, net_rx_max)), MAX(MAX(net_tx, net_tx_max)),
-                        MAX(MAX(cpu, cpu_max)), COUNT(*), CAST(AVG(swap_used) AS INTEGER),
-                        CAST(ROUND(AVG(tcp)) AS INTEGER), CAST(ROUND(AVG(udp)) AS INTEGER),
-                        CAST(ROUND(AVG(procs)) AS INTEGER),
-                        CAST(AVG(disk_read) AS INTEGER), CAST(AVG(disk_write) AS INTEGER),
-                        COALESCE(AVG(NULLIF(temp, 0)), 0.0), AVG(cpu_steal)
-                 FROM metric WHERE node_id=?1 AND ts>=?2 GROUP BY ts/?3 ORDER BY ts/?3",
+            let has_chunks: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM metric_chunk WHERE node_id = ?1 AND hour_ts + 3600 > ?2)",
+                params![node_id, span.since],
+                |r| r.get(0),
             )?;
-            let rows = stmt.query_map(params![node_id, span.since, span.step], row)?;
-            return Ok(rows.collect::<Result<_, _>>()?);
+            if !has_chunks {
+                let mut stmt = conn.prepare_cached(
+                    "SELECT (MIN(ts)/?3)*?3, AVG(cpu), CAST(AVG(mem_used) AS INTEGER),
+                            CAST(AVG(disk_used) AS INTEGER),
+                            CAST(AVG(net_rx) AS INTEGER), CAST(AVG(net_tx) AS INTEGER),
+                            MAX(MAX(net_rx, net_rx_max)), MAX(MAX(net_tx, net_tx_max)),
+                            MAX(MAX(cpu, cpu_max)), COUNT(*), CAST(AVG(swap_used) AS INTEGER),
+                            CAST(ROUND(AVG(tcp)) AS INTEGER), CAST(ROUND(AVG(udp)) AS INTEGER),
+                            CAST(ROUND(AVG(procs)) AS INTEGER),
+                            CAST(AVG(disk_read) AS INTEGER), CAST(AVG(disk_write) AS INTEGER),
+                            COALESCE(AVG(NULLIF(temp, 0)), 0.0), AVG(cpu_steal)
+                     FROM metric WHERE node_id=?1 AND ts>=?2 GROUP BY ts/?3 ORDER BY ts/?3",
+                )?;
+                let rows = stmt.query_map(params![node_id, span.since, span.step], row)?;
+                return Ok(rows.collect::<Result<_, _>>()?);
+            }
+            return Self::metrics_from_chunks_and_raw(&conn, node_id, span);
         }
         let rolled = rolled(&conn)?.unwrap_or(i64::MIN);
         let mut stmt = conn.prepare_cached(
@@ -2858,6 +3309,44 @@ impl Db {
             .query_map([], |r| r.get(0))?
             .collect::<Result<_, _>>()?;
         for node in nodes {
+            {
+                let mut m_read = tx.prepare_cached(
+                    "SELECT ts, cpu, cpu_max, mem_used, swap_used, disk_used, net_rx, net_tx,
+                            net_rx_max, net_tx_max, tcp, udp, procs, disk_read, disk_write, temp, cpu_steal
+                     FROM metric WHERE node_id=?1 AND ts>=?2 AND ts<?2+3600 ORDER BY ts",
+                )?;
+                let samples: Vec<crate::tsdb::MetricSample> = m_read
+                    .query_map(params![node, hour], |r| {
+                        Ok(crate::tsdb::MetricSample {
+                            ts: r.get(0)?,
+                            cpu: r.get(1)?,
+                            cpu_max: r.get(2)?,
+                            mem_used: r.get(3)?,
+                            swap_used: r.get(4)?,
+                            disk_used: r.get(5)?,
+                            net_rx: r.get(6)?,
+                            net_tx: r.get(7)?,
+                            net_rx_max: r.get(8)?,
+                            net_tx_max: r.get(9)?,
+                            tcp: r.get(10)?,
+                            udp: r.get(11)?,
+                            procs: r.get(12)?,
+                            disk_read: r.get(13)?,
+                            disk_write: r.get(14)?,
+                            temp: r.get(15)?,
+                            cpu_steal: r.get(16)?,
+                        })
+                    })?
+                    .collect::<rusqlite::Result<_>>()?;
+                if !samples.is_empty() {
+                    let blob = crate::tsdb::encode_chunk(&samples);
+                    tx.prepare_cached(
+                        "INSERT OR REPLACE INTO metric_chunk (node_id, hour_ts, samples, data)
+                         VALUES (?1, ?2, ?3, ?4)",
+                    )?
+                    .execute(params![node, hour, samples.len() as i64, blob])?;
+                }
+            }
             let mut probes: std::collections::BTreeMap<i64, Tally> = Default::default();
             let mut read = tx.prepare_cached(
                 "SELECT task_id, latency FROM ping_record
@@ -2936,6 +3425,7 @@ impl Db {
             .query_map([], |r| r.get(0))?
             .collect::<Result<_, _>>()?;
         let minutes = now - keep_days.min(DETAIL_DAYS) * 86_400;
+        let chunk_cutoff = minutes.div_euclid(3_600) * 3_600;
         let hours = now - keep_days * 86_400;
         let mut pruned = 0;
         for id in nodes {
@@ -2963,8 +3453,230 @@ impl Db {
                     let_waiters_in();
                 }
             }
+            if !halted() {
+                let conn = self.conn();
+                let before_chunk = chunk_cutoff.min(rolled(&conn)?.unwrap_or(i64::MIN));
+                pruned += conn
+                    .prepare_cached("DELETE FROM metric_chunk WHERE node_id = ?1 AND hour_ts < ?2")?
+                    .execute(params![id, before_chunk])?;
+                drop(conn);
+                let_waiters_in();
+            }
         }
         Ok(pruned)
+    }
+
+    /// Compacts folded `metric` rows older than `now - hot_secs` that already
+    /// have a Gorilla-encoded `metric_chunk` row. Leaves recent hot rows in
+    /// `metric` untouched and never deletes unfolded hours.
+    pub fn compact_chunks(&self, now: i64, hot_secs: i64) -> Result<usize> {
+        let nodes: Vec<i64> = self
+            .conn()
+            .prepare_cached("SELECT id FROM node")?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        let cutoff = (now - hot_secs.max(0)).div_euclid(3_600) * 3_600;
+        let mut compacted = 0usize;
+        for id in nodes {
+            if halted() {
+                return Ok(compacted);
+            }
+            let hours: Vec<i64> = {
+                let conn = self.conn();
+                let Some(rolled_at) = rolled(&conn)? else { continue };
+                let before = cutoff.min(rolled_at);
+                let first: Option<i64> = conn
+                    .prepare_cached("SELECT MIN(ts) FROM metric WHERE node_id = ?1")?
+                    .query_row([id], |r| r.get(0))?;
+                let Some(first_ts) = first.filter(|&ts| ts < before) else { continue };
+                let from_hour = first_ts.div_euclid(3_600) * 3_600;
+                conn.prepare_cached(
+                    "SELECT hour_ts FROM metric_chunk
+                     WHERE node_id = ?1 AND hour_ts >= ?2 AND hour_ts < ?3
+                     ORDER BY hour_ts",
+                )?
+                .query_map(params![id, from_hour, before], |r| r.get(0))?
+                .collect::<Result<_, _>>()?
+            };
+            for hour_ts in hours {
+                if halted() {
+                    return Ok(compacted);
+                }
+                let deleted = self
+                    .conn()
+                    .prepare_cached(
+                        "DELETE FROM metric WHERE node_id = ?1 AND ts >= ?2 AND ts < ?2 + 3600",
+                    )?
+                    .execute(params![id, hour_ts])?;
+                compacted += deleted;
+                if deleted > 0 {
+                    let_waiters_in();
+                }
+            }
+        }
+        Ok(compacted)
+    }
+
+    fn metrics_from_chunks_and_raw(
+        conn: &Connection,
+        node_id: i64,
+        span: Span,
+    ) -> Result<Vec<serde_json::Value>> {
+        let mut merged: std::collections::BTreeMap<i64, crate::tsdb::MetricSample> =
+            std::collections::BTreeMap::new();
+        {
+            let mut c_stmt = conn.prepare_cached(
+                "SELECT data FROM metric_chunk
+                 WHERE node_id = ?1 AND hour_ts + 3600 > ?2
+                 ORDER BY hour_ts",
+            )?;
+            let mut c_rows = c_stmt.query(params![node_id, span.since])?;
+            while let Some(r) = c_rows.next()? {
+                let blob: Vec<u8> = r.get(0)?;
+                for s in crate::tsdb::decode_chunk(&blob)? {
+                    if s.ts >= span.since {
+                        merged.insert(s.ts, s);
+                    }
+                }
+            }
+        }
+        {
+            let mut m_stmt = conn.prepare_cached(
+                "SELECT ts, cpu, cpu_max, mem_used, swap_used, disk_used, net_rx, net_tx,
+                        net_rx_max, net_tx_max, tcp, udp, procs, disk_read, disk_write, temp, cpu_steal
+                 FROM metric WHERE node_id = ?1 AND ts >= ?2 ORDER BY ts",
+            )?;
+            let mut m_rows = m_stmt.query(params![node_id, span.since])?;
+            while let Some(r) = m_rows.next()? {
+                let s = crate::tsdb::MetricSample {
+                    ts: r.get(0)?,
+                    cpu: r.get(1)?,
+                    cpu_max: r.get(2)?,
+                    mem_used: r.get(3)?,
+                    swap_used: r.get(4)?,
+                    disk_used: r.get(5)?,
+                    net_rx: r.get(6)?,
+                    net_tx: r.get(7)?,
+                    net_rx_max: r.get(8)?,
+                    net_tx_max: r.get(9)?,
+                    tcp: r.get(10)?,
+                    udp: r.get(11)?,
+                    procs: r.get(12)?,
+                    disk_read: r.get(13)?,
+                    disk_write: r.get(14)?,
+                    temp: r.get(15)?,
+                    cpu_steal: r.get(16)?,
+                };
+                merged.insert(s.ts, s);
+            }
+        }
+        let step = span.step.max(1);
+        struct BucketAcc {
+            min_ts: i64,
+            count: i64,
+            sum_cpu: f64,
+            max_cpu: f64,
+            sum_mem: i128,
+            sum_swap: i128,
+            sum_disk: i128,
+            sum_rx: i128,
+            sum_tx: i128,
+            max_rx: i64,
+            max_tx: i64,
+            sum_tcp: i128,
+            sum_udp: i128,
+            sum_procs: i128,
+            sum_dread: i128,
+            sum_dwrite: i128,
+            sum_temp: f64,
+            temp_count: i64,
+            sum_steal: f64,
+        }
+        let mut buckets: std::collections::BTreeMap<i64, BucketAcc> = std::collections::BTreeMap::new();
+        for s in merged.into_values() {
+            let key = s.ts / step;
+            let rx_top = s.net_rx.max(s.net_rx_max);
+            let tx_top = s.net_tx.max(s.net_tx_max);
+            let cpu_top = s.cpu.max(s.cpu_max);
+            let entry = buckets.entry(key).or_insert_with(|| BucketAcc {
+                min_ts: s.ts,
+                count: 0,
+                sum_cpu: 0.0,
+                max_cpu: cpu_top,
+                sum_mem: 0,
+                sum_swap: 0,
+                sum_disk: 0,
+                sum_rx: 0,
+                sum_tx: 0,
+                max_rx: rx_top,
+                max_tx: tx_top,
+                sum_tcp: 0,
+                sum_udp: 0,
+                sum_procs: 0,
+                sum_dread: 0,
+                sum_dwrite: 0,
+                sum_temp: 0.0,
+                temp_count: 0,
+                sum_steal: 0.0,
+            });
+            if s.ts < entry.min_ts {
+                entry.min_ts = s.ts;
+            }
+            entry.count += 1;
+            entry.sum_cpu += s.cpu;
+            if cpu_top > entry.max_cpu {
+                entry.max_cpu = cpu_top;
+            }
+            entry.sum_mem += i128::from(s.mem_used);
+            entry.sum_swap += i128::from(s.swap_used);
+            entry.sum_disk += i128::from(s.disk_used);
+            entry.sum_rx += i128::from(s.net_rx);
+            entry.sum_tx += i128::from(s.net_tx);
+            if rx_top > entry.max_rx {
+                entry.max_rx = rx_top;
+            }
+            if tx_top > entry.max_tx {
+                entry.max_tx = tx_top;
+            }
+            entry.sum_tcp += i128::from(s.tcp);
+            entry.sum_udp += i128::from(s.udp);
+            entry.sum_procs += i128::from(s.procs);
+            entry.sum_dread += i128::from(s.disk_read);
+            entry.sum_dwrite += i128::from(s.disk_write);
+            if s.temp != 0.0 {
+                entry.sum_temp += s.temp;
+                entry.temp_count += 1;
+            }
+            entry.sum_steal += s.cpu_steal;
+        }
+        let mut out = Vec::with_capacity(buckets.len());
+        for (_, b) in buckets {
+            let cnt_f = b.count as f64;
+            let avg_trunc = |sum: i128| -> i64 { (sum as f64 / cnt_f) as i64 };
+            let avg_round = |sum: i128| -> i64 { (sum as f64 / cnt_f).round() as i64 };
+            let temp = if b.temp_count > 0 { b.sum_temp / b.temp_count as f64 } else { 0.0 };
+            out.push(serde_json::json!({
+                "ts": (b.min_ts / step) * step,
+                "cpu": b.sum_cpu / cnt_f,
+                "mem_used": avg_trunc(b.sum_mem),
+                "disk_used": avg_trunc(b.sum_disk),
+                "net_rx": avg_trunc(b.sum_rx),
+                "net_tx": avg_trunc(b.sum_tx),
+                "net_rx_max": b.max_rx,
+                "net_tx_max": b.max_tx,
+                "cpu_max": b.max_cpu,
+                "minutes": b.count,
+                "swap_used": avg_trunc(b.sum_swap),
+                "tcp": avg_round(b.sum_tcp),
+                "udp": avg_round(b.sum_udp),
+                "procs": avg_round(b.sum_procs),
+                "disk_read": avg_trunc(b.sum_dread),
+                "disk_write": avg_trunc(b.sum_dwrite),
+                "temp": temp,
+                "cpu_steal": b.sum_steal / cnt_f,
+            }));
+        }
+        Ok(out)
     }
 
     // ---- ping ----
@@ -3492,10 +4204,15 @@ impl Db {
         // a minute row can predate the hourly tier while a rollup catches up.
         let oldest = oldest(conn, &["metric_hour", "ping_hour", "metric", "ping_record"])?;
         let mut rows = serde_json::Map::new();
+        let mut metric_chunks = 0i64;
         for table in TABLES {
             let n: i64 = conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))?;
+            if table == "metric_chunk" {
+                metric_chunks = n;
+            }
             rows.insert(table.to_owned(), serde_json::json!(n));
         }
+        let tsdb_compact = self.get("tsdb_compact").as_deref() != Some("off");
         Ok(serde_json::json!({
             "path": file,
             "size": bytes_of(&file),
@@ -3506,6 +4223,8 @@ impl Db {
             // a clock eight hours off would shift the span by up to a day.
             "oldest_ago": oldest.map(|t| (Utc::now().timestamp() - t).max(0)),
             "retention": retention,
+            "metric_chunks": metric_chunks,
+            "tsdb_compact": tsdb_compact,
             "rows": rows,
         }))
     }
@@ -3685,23 +4404,47 @@ impl Db {
     // ---- sessions ----
 
     pub fn create_session(&self, token_hash: &str, expires_at: i64) -> Result<()> {
+        self.create_user_session(token_hash, expires_at, 0, "admin", "admin", "")
+    }
+
+    pub fn create_user_session(
+        &self,
+        token_hash: &str,
+        expires_at: i64,
+        user_id: i64,
+        username: &str,
+        role: &str,
+        allowed_groups: &str,
+    ) -> Result<()> {
         self.conn().execute(
-            "INSERT OR REPLACE INTO session (token_hash, expires_at) VALUES (?1, ?2)",
-            params![token_hash, expires_at],
+            "INSERT OR REPLACE INTO session
+               (token_hash, expires_at, user_id, username, role, allowed_groups)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![token_hash, expires_at, user_id, username, role, allowed_groups],
         )?;
         if let Ok(mut sessions) = self.sessions.write() {
-            sessions.insert(token_hash.to_owned(), expires_at);
+            sessions.insert(
+                token_hash.to_owned(),
+                SessionMeta {
+                    expires_at,
+                    user_id,
+                    username: username.to_owned(),
+                    role: role.to_owned(),
+                    allowed_groups: allowed_groups.to_owned(),
+                },
+            );
         }
         Ok(())
     }
 
-    pub fn session_valid(&self, token_hash: &str) -> bool {
+    pub fn session_meta(&self, token_hash: &str) -> Option<SessionMeta> {
         let now = Utc::now().timestamp();
-        if let Ok(sessions) = self.sessions.read() {
-            sessions.get(token_hash).is_some_and(|&exp| exp > now)
-        } else {
-            false
-        }
+        let sessions = self.sessions.read().ok()?;
+        sessions.get(token_hash).filter(|m| m.expires_at > now).cloned()
+    }
+
+    pub fn session_valid(&self, token_hash: &str) -> bool {
+        self.session_meta(token_hash).is_some()
     }
 
     /// Live sessions, newest first. Expired rows are filtered here rather than
@@ -3709,7 +4452,11 @@ impl Db {
     pub fn sessions(&self) -> Result<Vec<(String, i64)>> {
         let now = Utc::now().timestamp();
         let mut rows: Vec<(String, i64)> = if let Ok(sessions) = self.sessions.read() {
-            sessions.iter().filter(|(_, &exp)| exp > now).map(|(k, &exp)| (k.clone(), exp)).collect()
+            sessions
+                .iter()
+                .filter(|(_, m)| m.expires_at > now)
+                .map(|(k, m)| (k.clone(), m.expires_at))
+                .collect()
         } else {
             Vec::new()
         };
@@ -3721,6 +4468,17 @@ impl Db {
         self.conn().execute("DELETE FROM session WHERE token_hash=?1", [token_hash])?;
         if let Ok(mut sessions) = self.sessions.write() {
             sessions.remove(token_hash);
+        }
+        Ok(())
+    }
+
+    pub fn drop_user_sessions(&self, user_id: i64) -> Result<()> {
+        if user_id <= 0 {
+            return Ok(());
+        }
+        self.conn().execute("DELETE FROM session WHERE user_id = ?1", [user_id])?;
+        if let Ok(mut sessions) = self.sessions.write() {
+            sessions.retain(|_, m| m.user_id != user_id);
         }
         Ok(())
     }
@@ -3762,7 +4520,7 @@ impl Db {
         let now = Utc::now().timestamp();
         self.conn().execute("DELETE FROM session WHERE expires_at <= ?1", [now])?;
         if let Ok(mut sessions) = self.sessions.write() {
-            sessions.retain(|_, &mut exp| exp > now);
+            sessions.retain(|_, m| m.expires_at > now);
         }
         Ok(())
     }
@@ -4185,6 +4943,63 @@ impl Db {
         Ok(out)
     }
 
+    /// Summarizes recent ICMP vs TCP/HTTP probe outcomes per node over each
+    /// probe's rolling window (`clamp(interval * 3, 180, 900)` seconds) for
+    /// 3-state network blockage diagnosis (`port_blocked`, `ip_blocked`).
+    pub fn probe_diag_summary(&self, now: i64) -> Result<HashMap<i64, ProbeDiagSummary>> {
+        let mut reader = self.reader();
+        let conn = reader.transaction()?;
+        let assignments: Vec<(i64, i64, String, i64)> = conn
+            .prepare_cached(
+                "SELECT pn.node_id, t.id, t.kind, t.interval
+                 FROM ping_node pn
+                 JOIN ping_task t ON t.id = pn.task_id",
+            )?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<Result<_, _>>()?;
+        if assignments.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut rec_stmt = conn.prepare_cached(
+            "SELECT latency FROM ping_record
+             WHERE node_id = ?1 AND ts >= ?2 AND task_id = ?3",
+        )?;
+        let mut out: HashMap<i64, ProbeDiagSummary> = HashMap::new();
+        for (node_id, task_id, kind, interval) in assignments {
+            let window = (interval.saturating_mul(3)).clamp(180, 900);
+            let since = now.saturating_sub(window);
+            let mut rows = rec_stmt.query(params![node_id, since, task_id])?;
+            let mut samples = 0u32;
+            let mut answered = 0u32;
+            while let Some(r) = rows.next()? {
+                let lat: i64 = r.get(0)?;
+                samples += 1;
+                if lat >= 0 {
+                    answered += 1;
+                }
+            }
+            if samples < 2 {
+                continue;
+            }
+            let summary = out.entry(node_id).or_default();
+            summary.total += 1;
+            if answered == 0 {
+                summary.dead += 1;
+            }
+            if kind == "icmp" {
+                if answered > 0 {
+                    summary.icmp_ok += 1;
+                }
+            } else {
+                summary.tcp_http_total += 1;
+                if answered == 0 {
+                    summary.tcp_http_dead += 1;
+                }
+            }
+        }
+        Ok(out)
+    }
+
     // ---- named notification channels & WebAuthn passkeys ----
 
     pub const MAX_NOTIFY_CHANNELS: i64 = 64;
@@ -4466,7 +5281,8 @@ impl Db {
     pub fn status_pages(&self) -> Result<Vec<StatusPageRow>> {
         let conn = self.reader();
         let mut stmt = conn.prepare_cached(
-            "SELECT id, slug, title, subtitle, logo_url, groups, node_ids, show_hardware, show_matrix, created_at
+            "SELECT id, slug, title, subtitle, logo_url, groups, node_ids, show_hardware, show_matrix,
+                    custom_domain, created_at
              FROM status_page ORDER BY id",
         )?;
         let rows = stmt.query_map([], row_to_status_page)?;
@@ -4477,26 +5293,54 @@ impl Db {
         Ok(self
             .reader()
             .prepare_cached(
-                "SELECT id, slug, title, subtitle, logo_url, groups, node_ids, show_hardware, show_matrix, created_at
+                "SELECT id, slug, title, subtitle, logo_url, groups, node_ids, show_hardware, show_matrix,
+                        custom_domain, created_at
                  FROM status_page WHERE slug = ?1",
             )?
             .query_row([slug], row_to_status_page)
             .optional()?)
     }
 
+    pub fn status_page_by_domain(&self, domain: &str) -> Result<Option<StatusPageRow>> {
+        let norm = domain.trim().to_ascii_lowercase();
+        if norm.is_empty() {
+            return Ok(None);
+        }
+        Ok(self
+            .reader()
+            .prepare_cached(
+                "SELECT id, slug, title, subtitle, logo_url, groups, node_ids, show_hardware, show_matrix,
+                        custom_domain, created_at
+                 FROM status_page WHERE custom_domain = ?1 LIMIT 1",
+            )?
+            .query_row([norm], row_to_status_page)
+            .optional()?)
+    }
+
     pub fn create_status_page(&self, input: &StatusPageInput) -> Result<i64> {
         let node_csv = format_id_csv(&input.node_ids);
+        let custom_domain = input.custom_domain.trim().to_ascii_lowercase();
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         let count: i64 = tx.query_row("SELECT COUNT(*) FROM status_page", [], |r| r.get(0))?;
         if count >= Self::MAX_STATUS_PAGES {
             refuse!("状态页最多创建 {} 个", Self::MAX_STATUS_PAGES);
         }
+        if !custom_domain.is_empty() {
+            let taken: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM status_page WHERE custom_domain = ?1)",
+                [&custom_domain],
+                |r| r.get(0),
+            )?;
+            if taken {
+                refuse!("该自定义域名已被其他状态页绑定");
+            }
+        }
         let id = next_id(&tx, "status_page")?;
         tx.execute(
             "INSERT INTO status_page (id, slug, title, subtitle, logo_url, groups, node_ids,
-                                      show_hardware, show_matrix, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                                      show_hardware, show_matrix, custom_domain, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 id,
                 input.slug,
@@ -4507,6 +5351,7 @@ impl Db {
                 node_csv,
                 i64::from(input.show_hardware),
                 i64::from(input.show_matrix),
+                custom_domain,
                 Utc::now().timestamp(),
             ],
         )
@@ -4526,12 +5371,24 @@ impl Db {
 
     pub fn update_status_page(&self, id: i64, input: &StatusPageInput) -> Result<bool> {
         let node_csv = format_id_csv(&input.node_ids);
-        let changed = self
-            .conn()
+        let custom_domain = input.custom_domain.trim().to_ascii_lowercase();
+        let conn = self.conn();
+        if !custom_domain.is_empty() {
+            let taken: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM status_page WHERE custom_domain = ?1 AND id <> ?2)",
+                params![&custom_domain, id],
+                |r| r.get(0),
+            )?;
+            if taken {
+                refuse!("该自定义域名已被其他状态页绑定");
+            }
+        }
+        let changed = conn
             .execute(
                 "UPDATE status_page
                  SET slug = ?2, title = ?3, subtitle = ?4, logo_url = ?5,
-                     groups = ?6, node_ids = ?7, show_hardware = ?8, show_matrix = ?9
+                     groups = ?6, node_ids = ?7, show_hardware = ?8, show_matrix = ?9,
+                     custom_domain = ?10
                  WHERE id = ?1",
                 params![
                     id,
@@ -4543,6 +5400,7 @@ impl Db {
                     node_csv,
                     i64::from(input.show_hardware),
                     i64::from(input.show_matrix),
+                    custom_domain,
                 ],
             )
             .map_err(|e| match e.sqlite_error_code() {
@@ -4766,6 +5624,684 @@ impl Db {
         }
         Ok(true)
     }
+
+    // ---- v5.0: RBAC sub-accounts, domain watches, push monitors, status subscribers, DDNS & WebPush ----
+
+    pub const MAX_PANEL_USERS: i64 = 64;
+    pub const MAX_DOMAIN_WATCHES: i64 = 128;
+    pub const MAX_PUSH_MONITORS: i64 = 128;
+    pub const MAX_STATUS_SUBSCRIBERS: i64 = 500;
+    pub const MAX_DDNS_RULES: i64 = 128;
+    pub const MAX_WEBPUSH_SUBS: i64 = 500;
+
+    pub fn panel_users(&self) -> Result<Vec<PanelUserRow>> {
+        let conn = self.reader();
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, username, role, allowed_groups, created_at, last_login_at
+             FROM panel_user ORDER BY id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(PanelUserRow {
+                id: r.get(0)?,
+                username: r.get(1)?,
+                role: r.get(2)?,
+                allowed_groups: r.get(3)?,
+                created_at: r.get(4)?,
+                last_login_at: r.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn panel_user_by_username(&self, username: &str) -> Result<Option<PanelUserRecord>> {
+        let norm = username.trim().to_ascii_lowercase();
+        if norm.is_empty() {
+            return Ok(None);
+        }
+        Ok(self
+            .reader()
+            .prepare_cached(
+                "SELECT id, username, password_hash, role, allowed_groups
+                 FROM panel_user WHERE username = ?1",
+            )?
+            .query_row([norm], |r| {
+                Ok(PanelUserRecord {
+                    id: r.get(0)?,
+                    username: r.get(1)?,
+                    password_hash: r.get(2)?,
+                    role: r.get(3)?,
+                    allowed_groups: r.get(4)?,
+                })
+            })
+            .optional()?)
+    }
+
+    pub fn create_panel_user(
+        &self,
+        username: &str,
+        password_hash: &str,
+        role: &str,
+        allowed_groups: &str,
+    ) -> Result<i64> {
+        let norm = username.trim().to_ascii_lowercase();
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let count: i64 = tx.query_row("SELECT COUNT(*) FROM panel_user", [], |r| r.get(0))?;
+        if count >= Self::MAX_PANEL_USERS {
+            refuse!("子账号最多创建 {} 个", Self::MAX_PANEL_USERS);
+        }
+        let id = next_id(&tx, "panel_user")?;
+        tx.execute(
+            "INSERT INTO panel_user (id, username, password_hash, role, allowed_groups, created_at, last_login_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0)",
+            params![id, norm, password_hash, role, allowed_groups, Utc::now().timestamp()],
+        )
+        .map_err(|e| match e.sqlite_error_code() {
+            Some(rusqlite::ErrorCode::ConstraintViolation) => {
+                anyhow::Error::from(e).context(crate::Shown("该用户名已存在".to_owned()))
+            }
+            _ => e.into(),
+        })?;
+        tx.commit()?;
+        self.settings
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert("panel_user_id_issued".to_owned(), id.to_string());
+        Ok(id)
+    }
+
+    pub fn update_panel_user(&self, id: i64, input: &PanelUserInput) -> Result<bool> {
+        let norm = input.username.trim().to_ascii_lowercase();
+        let replace_pw = input.password_hash.is_some();
+        let pw_val = input.password_hash.as_deref().unwrap_or("");
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let changed = tx
+            .execute(
+                "UPDATE panel_user
+                 SET username = ?2,
+                     password_hash = CASE WHEN ?3 THEN ?4 ELSE password_hash END,
+                     role = ?5,
+                     allowed_groups = ?6
+                 WHERE id = ?1",
+                params![id, norm, replace_pw, pw_val, input.role, input.allowed_groups],
+            )
+            .map_err(|e| match e.sqlite_error_code() {
+                Some(rusqlite::ErrorCode::ConstraintViolation) => {
+                    anyhow::Error::from(e).context(crate::Shown("该用户名已存在".to_owned()))
+                }
+                _ => e.into(),
+            })?;
+        if changed == 0 {
+            return Ok(false);
+        }
+        if replace_pw {
+            tx.execute("DELETE FROM session WHERE user_id = ?1", [id])?;
+        } else {
+            tx.execute(
+                "UPDATE session SET username = ?2, role = ?3, allowed_groups = ?4 WHERE user_id = ?1",
+                params![id, norm, input.role, input.allowed_groups],
+            )?;
+        }
+        tx.commit()?;
+        drop(conn);
+        if let Ok(mut sessions) = self.sessions.write() {
+            if replace_pw {
+                sessions.retain(|_, m| m.user_id != id);
+            } else {
+                for m in sessions.values_mut().filter(|m| m.user_id == id) {
+                    m.username = norm.clone();
+                    m.role.clone_from(&input.role);
+                    m.allowed_groups.clone_from(&input.allowed_groups);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    pub fn touch_panel_user_login(&self, id: i64, now: i64) -> Result<()> {
+        self.conn().execute(
+            "UPDATE panel_user SET last_login_at = ?2 WHERE id = ?1",
+            params![id, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_panel_user(&self, id: i64) -> Result<bool> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM session WHERE user_id = ?1", [id])?;
+        let changed = tx.execute("DELETE FROM panel_user WHERE id = ?1", [id])?;
+        tx.commit()?;
+        drop(conn);
+        if let Ok(mut sessions) = self.sessions.write() {
+            sessions.retain(|_, m| m.user_id != id);
+        }
+        Ok(changed > 0)
+    }
+
+    pub fn domain_watches(&self) -> Result<Vec<DomainWatchRow>> {
+        let conn = self.reader();
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, name, domain, port, expect_dns, interval_secs, domain_days, cert_days,
+                    chain_ok, dns_ok, resolved_ips, last_error, last_check_at, alert_days, created_at
+             FROM domain_watch ORDER BY id",
+        )?;
+        let rows = stmt.query_map([], row_to_domain_watch)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn domain_watch(&self, id: i64) -> Result<Option<DomainWatchRow>> {
+        Ok(self
+            .reader()
+            .prepare_cached(
+                "SELECT id, name, domain, port, expect_dns, interval_secs, domain_days, cert_days,
+                        chain_ok, dns_ok, resolved_ips, last_error, last_check_at, alert_days, created_at
+                 FROM domain_watch WHERE id = ?1",
+            )?
+            .query_row([id], row_to_domain_watch)
+            .optional()?)
+    }
+
+    pub fn create_domain_watch(&self, input: &DomainWatchInput) -> Result<i64> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let count: i64 = tx.query_row("SELECT COUNT(*) FROM domain_watch", [], |r| r.get(0))?;
+        if count >= Self::MAX_DOMAIN_WATCHES {
+            refuse!("域名监控最多创建 {} 个", Self::MAX_DOMAIN_WATCHES);
+        }
+        let id = next_id(&tx, "domain_watch")?;
+        tx.execute(
+            "INSERT INTO domain_watch
+               (id, name, domain, port, expect_dns, interval_secs, alert_days, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                id,
+                input.name,
+                input.domain,
+                i64::from(input.port),
+                input.expect_dns,
+                input.interval_secs,
+                input.alert_days,
+                Utc::now().timestamp(),
+            ],
+        )?;
+        tx.commit()?;
+        self.settings
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert("domain_watch_id_issued".to_owned(), id.to_string());
+        Ok(id)
+    }
+
+    pub fn update_domain_watch(&self, id: i64, input: &DomainWatchInput) -> Result<bool> {
+        let changed = self.conn().execute(
+            "UPDATE domain_watch
+             SET domain_days = CASE WHEN domain = ?3 THEN domain_days ELSE NULL END,
+                 cert_days = CASE WHEN domain = ?3 AND port = ?4 THEN cert_days ELSE NULL END,
+                 last_check_at = CASE WHEN domain = ?3 AND port = ?4 AND expect_dns = ?5 THEN last_check_at ELSE 0 END,
+                 name = ?2, domain = ?3, port = ?4, expect_dns = ?5, interval_secs = ?6, alert_days = ?7
+             WHERE id = ?1",
+            params![
+                id,
+                input.name,
+                input.domain,
+                i64::from(input.port),
+                input.expect_dns,
+                input.interval_secs,
+                input.alert_days,
+            ],
+        )?;
+        Ok(changed > 0)
+    }
+
+    pub fn save_domain_watch_result(&self, id: i64, res: &DomainWatchCheckResult) -> Result<bool> {
+        let changed = self.conn().execute(
+            "UPDATE domain_watch
+             SET domain_days = COALESCE(?2, domain_days),
+                 cert_days = ?3,
+                 chain_ok = ?4,
+                 dns_ok = ?5,
+                 resolved_ips = ?6,
+                 last_error = ?7,
+                 last_check_at = ?8
+             WHERE id = ?1",
+            params![
+                id,
+                res.domain_days,
+                res.cert_days,
+                i64::from(res.chain_ok),
+                i64::from(res.dns_ok),
+                res.resolved_ips,
+                res.last_error,
+                res.checked_at,
+            ],
+        )?;
+        Ok(changed > 0)
+    }
+
+    pub fn delete_domain_watch(&self, id: i64) -> Result<bool> {
+        let changed = self.conn().execute("DELETE FROM domain_watch WHERE id = ?1", [id])?;
+        Ok(changed > 0)
+    }
+
+    pub fn push_monitors(&self, reveal_token: bool) -> Result<Vec<PushMonitorRow>> {
+        let conn = self.reader();
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, name, token_enc, group_name, interval_secs, grace_secs, last_push_at,
+                    last_status, last_ping_ms, last_msg, down_since, notify, created_at
+             FROM push_monitor ORDER BY id",
+        )?;
+        let rows = stmt.query_map([], |r| row_to_push_monitor(r, &self.keyring, reveal_token))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn push_monitor(&self, id: i64, reveal_token: bool) -> Result<Option<PushMonitorRow>> {
+        Ok(self
+            .reader()
+            .prepare_cached(
+                "SELECT id, name, token_enc, group_name, interval_secs, grace_secs, last_push_at,
+                        last_status, last_ping_ms, last_msg, down_since, notify, created_at
+                 FROM push_monitor WHERE id = ?1",
+            )?
+            .query_row([id], |r| row_to_push_monitor(r, &self.keyring, reveal_token))
+            .optional()?)
+    }
+
+    pub fn create_push_monitor(&self, input: &PushMonitorInput) -> Result<(i64, String)> {
+        let raw_bytes = rand::random::<[u8; 20]>();
+        let token = format!("pm_{}", hex::encode(raw_bytes));
+        let token_hash = sha256_hex(&token);
+        let token_enc = self.keyring.seal(&token)?;
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let count: i64 = tx.query_row("SELECT COUNT(*) FROM push_monitor", [], |r| r.get(0))?;
+        if count >= Self::MAX_PUSH_MONITORS {
+            refuse!("被动心跳监控最多创建 {} 个", Self::MAX_PUSH_MONITORS);
+        }
+        let id = next_id(&tx, "push_monitor")?;
+        tx.execute(
+            "INSERT INTO push_monitor
+               (id, name, token_hash, token_enc, group_name, interval_secs, grace_secs, notify, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                id,
+                input.name,
+                token_hash,
+                token_enc,
+                input.group_name,
+                input.interval_secs,
+                input.grace_secs,
+                i64::from(input.notify),
+                Utc::now().timestamp(),
+            ],
+        )?;
+        tx.commit()?;
+        self.settings
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert("push_monitor_id_issued".to_owned(), id.to_string());
+        Ok((id, token))
+    }
+
+    pub fn update_push_monitor(&self, id: i64, input: &PushMonitorInput) -> Result<bool> {
+        let changed = self.conn().execute(
+            "UPDATE push_monitor
+             SET name = ?2, group_name = ?3, interval_secs = ?4, grace_secs = ?5, notify = ?6
+             WHERE id = ?1",
+            params![
+                id,
+                input.name,
+                input.group_name,
+                input.interval_secs,
+                input.grace_secs,
+                i64::from(input.notify),
+            ],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Records an external push heartbeat for `token`. Returns
+    /// `Some((updated_row, previous_down_since))` when matched.
+    pub fn record_push_ping(
+        &self,
+        token: &str,
+        status: &str,
+        latency: Option<i64>,
+        msg: &str,
+        now: i64,
+    ) -> Result<Option<(PushMonitorRow, i64)>> {
+        if token.is_empty() || token.len() > 128 {
+            return Ok(None);
+        }
+        let want = sha256_hex(token);
+        let conn = self.conn();
+        let found: Option<(PushMonitorRow, String)> = conn
+            .prepare_cached(
+                "SELECT id, name, token_enc, group_name, interval_secs, grace_secs, last_push_at,
+                        last_status, last_ping_ms, last_msg, down_since, notify, created_at, token_hash
+                 FROM push_monitor WHERE token_hash = ?1",
+            )?
+            .query_row([&want], |r| {
+                let row = row_to_push_monitor(r, &self.keyring, false)?;
+                let stored_hash: String = r.get(13)?;
+                Ok((row, stored_hash))
+            })
+            .optional()?;
+        let Some((mut row, stored_hash)) = found else {
+            return Ok(None);
+        };
+        if !crate::auth::constant_eq(stored_hash.as_bytes(), want.as_bytes()) {
+            return Ok(None);
+        }
+        let prev_down = row.down_since;
+        let clean_msg = reported_text(msg, 240);
+        let next_down = if status == "fail" {
+            if prev_down > 0 { prev_down } else { now }
+        } else {
+            0
+        };
+        conn.execute(
+            "UPDATE push_monitor
+             SET last_push_at = ?2, last_status = ?3, last_ping_ms = ?4, last_msg = ?5, down_since = ?6
+             WHERE id = ?1",
+            params![row.id, now, status, latency, &clean_msg, next_down],
+        )?;
+        row.last_push_at = now;
+        row.last_status = status.to_owned();
+        row.last_ping_ms = latency;
+        row.last_msg = clean_msg;
+        row.down_since = next_down;
+        Ok(Some((row, prev_down)))
+    }
+
+    pub fn set_push_monitor_down(&self, id: i64, down_since: i64, status: &str) -> Result<()> {
+        self.conn().execute(
+            "UPDATE push_monitor SET down_since = ?2, last_status = ?3 WHERE id = ?1",
+            params![id, down_since, status],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_push_monitor(&self, id: i64) -> Result<bool> {
+        let changed = self.conn().execute("DELETE FROM push_monitor WHERE id = ?1", [id])?;
+        Ok(changed > 0)
+    }
+
+    pub fn status_subscribers(&self, page_slug: Option<&str>) -> Result<Vec<StatusSubscriberRow>> {
+        let conn = self.reader();
+        if let Some(slug) = page_slug {
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, page_slug, kind, target_enc, target_mask, created_at
+                 FROM status_subscriber WHERE page_slug = ?1 OR page_slug = '' ORDER BY id DESC",
+            )?;
+            let rows = stmt.query_map([slug], |r| {
+                let enc: String = r.get(3)?;
+                Ok(StatusSubscriberRow {
+                    id: r.get(0)?,
+                    page_slug: r.get(1)?,
+                    kind: r.get(2)?,
+                    target: self.keyring.open(&enc),
+                    target_mask: r.get(4)?,
+                    created_at: r.get(5)?,
+                })
+            })?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        } else {
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, page_slug, kind, target_enc, target_mask, created_at
+                 FROM status_subscriber ORDER BY id DESC",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                let enc: String = r.get(3)?;
+                Ok(StatusSubscriberRow {
+                    id: r.get(0)?,
+                    page_slug: r.get(1)?,
+                    kind: r.get(2)?,
+                    target: self.keyring.open(&enc),
+                    target_mask: r.get(4)?,
+                    created_at: r.get(5)?,
+                })
+            })?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        }
+    }
+
+    pub fn create_status_subscriber(&self, page_slug: &str, kind: &str, target: &str) -> Result<i64> {
+        let sealed = self.keyring.seal(target)?;
+        let target_mask = mask_subscriber_target(target);
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        {
+            let mut stmt = tx.prepare(
+                "SELECT id, target_enc FROM status_subscriber WHERE page_slug = ?1 AND kind = ?2",
+            )?;
+            let mut rows = stmt.query(params![page_slug, kind])?;
+            while let Some(r) = rows.next()? {
+                let existing_id: i64 = r.get(0)?;
+                let enc: String = r.get(1)?;
+                if self.keyring.open(&enc) == target {
+                    return Ok(existing_id);
+                }
+            }
+        }
+        let count: i64 = tx.query_row("SELECT COUNT(*) FROM status_subscriber", [], |r| r.get(0))?;
+        if count >= Self::MAX_STATUS_SUBSCRIBERS {
+            refuse!("状态页订阅数量已达上限");
+        }
+        let id = next_id(&tx, "status_subscriber")?;
+        tx.execute(
+            "INSERT INTO status_subscriber (id, page_slug, kind, target_enc, target_mask, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![id, page_slug, kind, sealed, target_mask, Utc::now().timestamp()],
+        )?;
+        tx.commit()?;
+        self.settings
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert("status_subscriber_id_issued".to_owned(), id.to_string());
+        Ok(id)
+    }
+
+    pub fn delete_status_subscriber(&self, id: i64) -> Result<bool> {
+        let changed = self.conn().execute("DELETE FROM status_subscriber WHERE id = ?1", [id])?;
+        Ok(changed > 0)
+    }
+
+    pub fn ddns_rules(&self) -> Result<Vec<DdnsRuleRow>> {
+        let conn = self.reader();
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, node_id, provider, zone_id, record_name, token_enc, ip_mode,
+                    last_ip, last_sync_at, last_error, enabled, created_at
+             FROM ddns_rule ORDER BY id",
+        )?;
+        let rows = stmt.query_map([], |r| row_to_ddns_rule(r, &self.keyring))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn ddns_rules_for_node(&self, node_id: i64) -> Result<Vec<DdnsRuleRow>> {
+        let conn = self.reader();
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, node_id, provider, zone_id, record_name, token_enc, ip_mode,
+                    last_ip, last_sync_at, last_error, enabled, created_at
+             FROM ddns_rule WHERE node_id = ?1 AND enabled <> 0 ORDER BY id",
+        )?;
+        let rows = stmt.query_map([node_id], |r| row_to_ddns_rule(r, &self.keyring))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn ddns_rule(&self, id: i64) -> Result<Option<DdnsRuleRow>> {
+        Ok(self
+            .reader()
+            .prepare_cached(
+                "SELECT id, node_id, provider, zone_id, record_name, token_enc, ip_mode,
+                        last_ip, last_sync_at, last_error, enabled, created_at
+                 FROM ddns_rule WHERE id = ?1",
+            )?
+            .query_row([id], |r| row_to_ddns_rule(r, &self.keyring))
+            .optional()?)
+    }
+
+    pub fn create_ddns_rule(&self, input: &DdnsRuleInput) -> Result<i64> {
+        let sealed = self.keyring.seal(&input.token)?;
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let count: i64 = tx.query_row("SELECT COUNT(*) FROM ddns_rule", [], |r| r.get(0))?;
+        if count >= Self::MAX_DDNS_RULES {
+            refuse!("DDNS 规则最多创建 {} 条", Self::MAX_DDNS_RULES);
+        }
+        let id = next_id(&tx, "ddns_rule")?;
+        tx.execute(
+            "INSERT INTO ddns_rule
+               (id, node_id, provider, zone_id, record_name, token_enc, ip_mode, enabled, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                id,
+                input.node_id,
+                input.provider,
+                input.zone_id,
+                input.record_name,
+                sealed,
+                input.ip_mode,
+                i64::from(input.enabled),
+                Utc::now().timestamp(),
+            ],
+        )
+        .map_err(|e| match e.sqlite_error_code() {
+            Some(rusqlite::ErrorCode::ConstraintViolation) => {
+                anyhow::Error::from(e).context(crate::Shown("绑定的节点不存在".to_owned()))
+            }
+            _ => e.into(),
+        })?;
+        tx.commit()?;
+        self.settings
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert("ddns_rule_id_issued".to_owned(), id.to_string());
+        Ok(id)
+    }
+
+    pub fn update_ddns_rule(&self, id: i64, input: &DdnsRuleInput) -> Result<bool> {
+        let replace_tok = !input.token.is_empty();
+        let sealed = if replace_tok { self.keyring.seal(&input.token)? } else { String::new() };
+        let changed = self
+            .conn()
+            .execute(
+                "UPDATE ddns_rule
+                 SET node_id = ?2,
+                     provider = ?3,
+                     zone_id = ?4,
+                     record_name = ?5,
+                     token_enc = CASE WHEN ?6 THEN ?7 ELSE token_enc END,
+                     ip_mode = ?8,
+                     enabled = ?9
+                 WHERE id = ?1",
+                params![
+                    id,
+                    input.node_id,
+                    input.provider,
+                    input.zone_id,
+                    input.record_name,
+                    replace_tok,
+                    sealed,
+                    input.ip_mode,
+                    i64::from(input.enabled),
+                ],
+            )
+            .map_err(|e| match e.sqlite_error_code() {
+                Some(rusqlite::ErrorCode::ConstraintViolation) => {
+                    anyhow::Error::from(e).context(crate::Shown("绑定的节点不存在".to_owned()))
+                }
+                _ => e.into(),
+            })?;
+        Ok(changed > 0)
+    }
+
+    pub fn save_ddns_sync_result(&self, id: i64, ip: &str, synced_at: i64, error: &str) -> Result<()> {
+        self.conn().execute(
+            "UPDATE ddns_rule
+             SET last_ip = CASE WHEN ?2 <> '' THEN ?2 ELSE last_ip END,
+                 last_sync_at = ?3,
+                 last_error = ?4
+             WHERE id = ?1",
+            params![id, ip, synced_at, error],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_ddns_rule(&self, id: i64) -> Result<bool> {
+        let changed = self.conn().execute("DELETE FROM ddns_rule WHERE id = ?1", [id])?;
+        Ok(changed > 0)
+    }
+
+    pub fn webpush_subs(&self, scope: &str) -> Result<Vec<WebPushSubRow>> {
+        let conn = self.reader();
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, scope, endpoint, p256dh, auth, created_at
+             FROM webpush_sub WHERE scope = ?1 ORDER BY id",
+        )?;
+        let rows = stmt.query_map([scope], |r| {
+            let p256dh_enc: String = r.get(3)?;
+            let auth_enc: String = r.get(4)?;
+            Ok(WebPushSubRow {
+                id: r.get(0)?,
+                scope: r.get(1)?,
+                endpoint: r.get(2)?,
+                p256dh: self.keyring.open(&p256dh_enc),
+                auth: self.keyring.open(&auth_enc),
+                created_at: r.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn upsert_webpush_sub(&self, scope: &str, endpoint: &str, p256dh: &str, auth: &str) -> Result<i64> {
+        let p256dh_enc = self.keyring.seal(p256dh)?;
+        let auth_enc = self.keyring.seal(auth)?;
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        if let Some(existing_id) = tx
+            .query_row("SELECT id FROM webpush_sub WHERE endpoint = ?1", [endpoint], |r| r.get::<_, i64>(0))
+            .optional()?
+        {
+            tx.execute(
+                "UPDATE webpush_sub SET scope = ?2, p256dh = ?3, auth = ?4 WHERE id = ?1",
+                params![existing_id, scope, p256dh_enc, auth_enc],
+            )?;
+            tx.commit()?;
+            return Ok(existing_id);
+        }
+        let count: i64 = tx.query_row("SELECT COUNT(*) FROM webpush_sub", [], |r| r.get(0))?;
+        if count >= Self::MAX_WEBPUSH_SUBS {
+            tx.execute(
+                "DELETE FROM webpush_sub
+                 WHERE id NOT IN (SELECT id FROM webpush_sub ORDER BY id DESC LIMIT ?1)",
+                [Self::MAX_WEBPUSH_SUBS - 1],
+            )?;
+        }
+        let id = next_id(&tx, "webpush_sub")?;
+        tx.execute(
+            "INSERT INTO webpush_sub (id, scope, endpoint, p256dh, auth, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![id, scope, endpoint, p256dh_enc, auth_enc, Utc::now().timestamp()],
+        )?;
+        tx.commit()?;
+        self.settings
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert("webpush_sub_id_issued".to_owned(), id.to_string());
+        Ok(id)
+    }
+
+    pub fn delete_webpush_sub_by_endpoint(&self, endpoint: &str) -> Result<bool> {
+        let changed = self.conn().execute("DELETE FROM webpush_sub WHERE endpoint = ?1", [endpoint])?;
+        Ok(changed > 0)
+    }
+
+    pub fn delete_webpush_sub(&self, id: i64) -> Result<bool> {
+        let changed = self.conn().execute("DELETE FROM webpush_sub WHERE id = ?1", [id])?;
+        Ok(changed > 0)
+    }
 }
 
 fn parse_id_csv(csv: &str) -> Vec<i64> {
@@ -4819,7 +6355,89 @@ fn row_to_status_page(r: &rusqlite::Row<'_>) -> rusqlite::Result<StatusPageRow> 
         node_ids: parse_id_csv(&node_csv),
         show_hardware: r.get::<_, i64>(7)? != 0,
         show_matrix: r.get::<_, i64>(8)? != 0,
-        created_at: r.get(9)?,
+        custom_domain: r.get(9)?,
+        created_at: r.get(10)?,
+    })
+}
+
+fn mask_subscriber_target(target: &str) -> String {
+    if let Ok(url) = reqwest::Url::parse(target.trim()) {
+        let host = url.host_str().unwrap_or("webhook");
+        let path_head: String = url.path().chars().take(18).collect();
+        return format!("{}://{}{}…••••", url.scheme(), host, path_head);
+    }
+    let head: String = target.trim().chars().take(16).collect();
+    format!("{head}…••••")
+}
+
+fn row_to_domain_watch(r: &rusqlite::Row<'_>) -> rusqlite::Result<DomainWatchRow> {
+    Ok(DomainWatchRow {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        domain: r.get(2)?,
+        port: r.get::<_, i64>(3)?.clamp(1, 65535) as u16,
+        expect_dns: r.get(4)?,
+        interval_secs: r.get(5)?,
+        domain_days: r.get(6)?,
+        cert_days: r.get(7)?,
+        chain_ok: r.get::<_, Option<i64>>(8)?.map(|v| v != 0),
+        dns_ok: r.get::<_, Option<i64>>(9)?.map(|v| v != 0),
+        resolved_ips: r.get(10)?,
+        last_error: r.get(11)?,
+        last_check_at: r.get(12)?,
+        alert_days: r.get(13)?,
+        created_at: r.get(14)?,
+    })
+}
+
+fn row_to_push_monitor(
+    r: &rusqlite::Row<'_>,
+    keyring: &Keyring,
+    reveal_token: bool,
+) -> rusqlite::Result<PushMonitorRow> {
+    let token_enc: String = r.get(2)?;
+    let token = if reveal_token { keyring.open(&token_enc) } else { String::new() };
+    let push_url = if token.is_empty() {
+        String::new()
+    } else {
+        format!("/api/push/{token}")
+    };
+    Ok(PushMonitorRow {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        token,
+        push_url,
+        group_name: r.get(3)?,
+        interval_secs: r.get(4)?,
+        grace_secs: r.get(5)?,
+        last_push_at: r.get(6)?,
+        last_status: r.get(7)?,
+        last_ping_ms: r.get(8)?,
+        last_msg: r.get(9)?,
+        down_since: r.get(10)?,
+        notify: r.get::<_, i64>(11)? != 0,
+        created_at: r.get(12)?,
+    })
+}
+
+fn row_to_ddns_rule(r: &rusqlite::Row<'_>, keyring: &Keyring) -> rusqlite::Result<DdnsRuleRow> {
+    let token_enc: String = r.get(5)?;
+    let token = keyring.open(&token_enc);
+    let token_set = !token.is_empty();
+    Ok(DdnsRuleRow {
+        id: r.get(0)?,
+        node_id: r.get(1)?,
+        provider: r.get(2)?,
+        zone_id: r.get(3)?,
+        record_name: r.get(4)?,
+        token,
+        token_set,
+        ip_mode: r.get(6)?,
+        last_ip: r.get(7)?,
+        last_sync_at: r.get(8)?,
+        last_error: r.get(9)?,
+        enabled: r.get::<_, i64>(10)? != 0,
+        created_at: r.get(11)?,
     })
 }
 
@@ -4928,7 +6546,7 @@ fn issued(conn: &Connection, table: &str) -> Result<i64> {
 }
 
 /// The tables whose ids [`next_id`] issues.
-pub(crate) const ID_TABLES: [&str; 7] = [
+pub(crate) const ID_TABLES: [&str; 13] = [
     "node",
     "ping_task",
     "notify_channel",
@@ -4936,6 +6554,12 @@ pub(crate) const ID_TABLES: [&str; 7] = [
     "status_page",
     "incident",
     "api_key",
+    "domain_watch",
+    "push_monitor",
+    "panel_user",
+    "status_subscriber",
+    "ddns_rule",
+    "webpush_sub",
 ];
 
 fn setting(conn: &Connection, key: &str) -> Result<Option<String>> {
@@ -4960,7 +6584,8 @@ fn put_setting(conn: &Connection, key: &str, value: &str) -> Result<()> {
 const NODE_COLUMNS: &str = "id, name, public, sort, price, currency, billing_cycle, expires_at, remark, \
      public_remark, traffic_limit, traffic_base, traffic_mode, traffic_reset_day, traffic_reset_time, billing_timezone, hostname, os, kernel, arch, virt, cpu_name, \
      cpu_cores, mem_total, swap_total, disk_total, agent_version, ip, ip_other, ipv4, ipv6, country, country_pin, \
-     group_name, ipv4_pin, ipv6_pin, last_seen, notify, down_since, token, mute_until, watch_targets, probe_extra";
+     group_name, ipv4_pin, ipv6_pin, last_seen, notify, down_since, token, mute_until, watch_targets, probe_extra, \
+     rbl_hits, rbl_checked_at";
 
 fn row_to_node(r: &rusqlite::Row<'_>, keyring: &Keyring) -> Node {
     // A struct expression evaluates its fields in the order written, which is
@@ -5014,6 +6639,8 @@ fn row_to_node(r: &rusqlite::Row<'_>, keyring: &Keyring) -> Node {
         mute_until: n(),
         watch_targets: s(),
         probe_extra: n(),
+        rbl_hits: s(),
+        rbl_checked_at: n(),
     };
     debug_assert_eq!(next.get(), r.as_ref().column_count(), "row_to_node reads every column of NODE_COLUMNS");
     node
@@ -5129,6 +6756,7 @@ mod tests {
             (&n.ipv6_pin, "ipv6_pin"),
             (&n.token, "token"),
             (&n.watch_targets, "watch_targets"),
+            (&n.rbl_hits, "rbl_hits"),
         ];
         let mut checked: Vec<&str> = text.iter().map(|t| t.1).collect();
         for (got, want) in text {
@@ -5148,6 +6776,7 @@ mod tests {
             (n.down_since, "down_since"),
             (n.mute_until, "mute_until"),
             (n.probe_extra, "probe_extra"),
+            (n.rbl_checked_at, "rbl_checked_at"),
         ];
         checked.extend(numbers.iter().map(|t| t.1));
         for (got, want) in numbers {
@@ -7419,6 +9048,7 @@ mod tests {
                 node_ids: vec![id],
                 show_hardware: false,
                 show_matrix: true,
+                custom_domain: String::new(),
             })
             .unwrap();
         assert_eq!(db.status_page_by_slug("prod-apac").unwrap().unwrap().id, sp_id);
@@ -7457,5 +9087,97 @@ mod tests {
         assert!(db.api_keys().unwrap()[0].last_used_at > 0);
         assert!(db.delete_api_key(created_key.id).unwrap());
         assert!(!db.verify_api_key(&created_key.key, "metrics").unwrap());
+    }
+
+    #[test]
+    fn v19_tsdb_chunks_compaction_dedup_and_v5_tables_work() {
+        let db = db();
+        let id = db
+            .create_node(&Node { name: "homelab-1".into(), group: "Homelab".into(), ..Default::default() }, "tok")
+            .unwrap();
+
+        let now_ts = utc("2026-12-02 10:00:00").timestamp();
+        let base_hour = (now_ts - 6 * 3_600).div_euclid(3_600) * 3_600;
+
+        // Insert 5 hours (300 minutes) of varied metrics, plus 15 hot minutes in the current hour.
+        for m in 0..300 {
+            let ts = base_hour + m * 60;
+            let sample = serde_json::json!({
+                "cpu": 15.25 + (m % 7) as f64 * 1.5,
+                "cpu_max": 45.5,
+                "mem_used": 2_000_000_000i64 + m * 4096,
+                "swap_used": 1024,
+                "disk_used": 20_000_000_000i64,
+                "net_rx": 120_000 + m * 100,
+                "net_tx": 80_000 + m * 50,
+                "net_rx_max": 250_000,
+                "net_tx_max": 190_000,
+                "tcp": 42 + (m % 5),
+                "udp": 8,
+                "procs": 160,
+                "disk_read": 8192,
+                "disk_write": 16384,
+                "temp": if m % 3 == 0 { 0.0 } else { 54.5 },
+                "cpu_steal": 0.75,
+            });
+            db.insert_metric(id, ts, &sample).unwrap();
+        }
+        for m in 0..15 {
+            let ts = now_ts - (15 - m) * 60;
+            db.insert_metric(id, ts, &serde_json::json!({"cpu": 22.0, "mem_used": 2_100_000_000i64}))
+                .unwrap();
+        }
+
+        let before_rollup = db.metrics(id, Span::minutes(base_hour, 300)).unwrap();
+        let folded = db.roll_up(now_ts, 30).unwrap();
+        assert!(folded >= 4);
+        assert!(db.stats().unwrap()["metric_chunks"].as_i64().unwrap() >= 4);
+
+        // Before compaction (both metric_chunk and metric populated -> deduped seamlessly).
+        let before_compact = db.metrics(id, Span::minutes(base_hour, 300)).unwrap();
+        assert_eq!(before_rollup, before_compact);
+
+        // Compact folded hours older than 2 hours -> deletes raw metric rows, preserves exact query output!
+        let compacted = db.compact_chunks(now_ts, 7_200).unwrap();
+        assert!(compacted >= 180, "compacted={compacted}");
+        let after_compact = db.metrics(id, Span::minutes(base_hour, 300)).unwrap();
+        assert_eq!(before_rollup, after_compact, "Gorilla TSDB chunk unpacking must match raw SQLite 1:1");
+
+        // RBAC panel_user + session role metadata
+        let uid = db.create_panel_user("Alice", "argon2-hash", "operator", "Homelab,APAC").unwrap();
+        let rec = db.panel_user_by_username("ALICE").unwrap().unwrap();
+        assert_eq!((rec.id, rec.role.as_str(), rec.allowed_groups.as_str()), (uid, "operator", "Homelab,APAC"));
+        db.create_user_session("sess-op", now_ts + 3600, uid, "alice", "operator", "Homelab,APAC").unwrap();
+        assert_eq!(db.session_meta("sess-op").unwrap().role, "operator");
+        db.delete_panel_user(uid).unwrap();
+        assert!(db.session_meta("sess-op").is_none(), "deleting user revokes sessions immediately");
+
+        // Push monitor webhook & status page custom domain
+        let (pm_id, pm_tok) = db
+            .create_push_monitor(&PushMonitorInput {
+                name: "Nightly Backup".into(),
+                group_name: "Homelab".into(),
+                interval_secs: 300,
+                grace_secs: 60,
+                notify: true,
+            })
+            .unwrap();
+        let (pm_row, prev_down) = db.record_push_ping(&pm_tok, "ok", Some(85), "done", now_ts).unwrap().unwrap();
+        assert_eq!((pm_row.id, pm_row.last_ping_ms, prev_down), (pm_id, Some(85), 0));
+
+        let sp_id = db
+            .create_status_page(&StatusPageInput {
+                slug: "homelab".into(),
+                title: "Homelab".into(),
+                subtitle: String::new(),
+                logo_url: String::new(),
+                groups: "Homelab".into(),
+                node_ids: vec![id],
+                show_hardware: true,
+                show_matrix: true,
+                custom_domain: "Status.Example.COM".into(),
+            })
+            .unwrap();
+        assert_eq!(db.status_page_by_domain("status.example.com").unwrap().unwrap().id, sp_id);
     }
 }

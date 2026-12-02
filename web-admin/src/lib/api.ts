@@ -55,6 +55,28 @@ export type UnlockInfo = {
   status: "ok" | "org" | "no" | string
 }
 
+export type PveInfo = {
+  lxc_running: number
+  lxc_total: number
+  qemu_running: number
+  qemu_total: number
+}
+
+export type UpsInfo = {
+  charge_pct: number
+  load_pct: number
+  power_w: number
+  runtime_secs: number
+  status: string
+}
+
+export type ZfsPool = {
+  alloc: number
+  health: string
+  name: string
+  size: number
+}
+
 export type Metrics = {
   /** The agent's `--iface`, empty for the default rules; absent from an agent predating it. */
   iface?: string
@@ -79,10 +101,14 @@ export type Metrics = {
   containers?: ContainerInfo[]
   gpus?: GpuInfo[]
   oom_kills?: number
+  pve?: PveInfo | null
   routes?: RouteInfo[]
   services?: ServiceStatus[]
   smart?: SmartInfo[]
+  ssh_failed?: number | null
   unlocks?: UnlockInfo[]
+  ups?: UpsInfo | null
+  zfs?: ZfsPool[]
   net_rx: number
   net_tx: number
   total_rx: number
@@ -169,8 +195,31 @@ export type Node = {
   notify?: boolean
   /** v4.0: Watched services/processes/ports, e.g. "systemd:nginx, proc:xray, port:443". */
   watch_targets?: string | string[]
-  /** v4.0: Bitmask 1 = route check, 2 = streaming/AI unlock check, 3 = both. */
+  /** v5.0: Bitmask 1 = route, 2 = unlock, 4 = ssh_audit, 8 = homelab. */
   probe_extra?: number
+  /** v5.0: Network diagnosis state when non-empty ("port_blocked" | "ip_blocked" | "true_down"). */
+  net_diag?: string
+  /** v5.0: Active DNSBL / RBL blocklist hits, omitted or empty when clean. */
+  rbl_hits?: string[]
+  rbl_checked_at?: number
+}
+
+export type UserRole = "admin" | "operator" | "viewer"
+
+export type Me = {
+  authed: boolean
+  role?: UserRole
+  username?: string
+  allowed_groups?: string[]
+  github?: boolean
+  github_enabled?: boolean
+  totp_enabled?: boolean
+  passkey_enabled?: boolean
+  oidc_enabled?: boolean
+  oidc_name?: string
+  site_name: string
+  public_page: boolean
+  site: string
 }
 
 export type PingKind = "tcp" | "http" | "icmp"
@@ -335,11 +384,20 @@ export type StatusPageItem = {
   title: string
   subtitle: string
   logo_url: string
+  custom_domain?: string
   node_ids?: number[]
   nodes?: number[]
   show_hardware: boolean
   show_matrix: boolean
   created_at?: number
+}
+
+export type StatusSubscriber = {
+  id: number
+  page_slug: string
+  kind: string
+  target_mask: string
+  created_at: number
 }
 
 export type IncidentSeverity = "info" | "warning" | "critical"
@@ -379,6 +437,125 @@ export type ApiKeyItem = {
   scopes: string
   created_at: number
   last_used_at?: number | null
+}
+
+export type PanelUser = {
+  id: number
+  username: string
+  role: UserRole
+  allowed_groups: string | string[]
+  created_at: number
+  last_login_at?: number
+}
+
+export type PanelUserPayload = {
+  username?: string
+  password?: string
+  role: UserRole
+  allowed_groups: string
+}
+
+export type DomainWatch = {
+  id: number
+  name: string
+  domain: string
+  port: number
+  expect_dns: string
+  interval_secs: number
+  domain_days?: number | null
+  cert_days?: number | null
+  chain_ok?: boolean | number | null
+  dns_ok?: boolean | number | null
+  resolved_ips?: string
+  last_error?: string
+  last_check_at?: number
+  alert_days: number
+  created_at?: number
+}
+
+export type DomainWatchPayload = {
+  name: string
+  domain: string
+  port: number
+  expect_dns: string
+  interval_secs: number
+  alert_days: number
+}
+
+export type PushMonitor = {
+  id: number
+  name: string
+  token?: string
+  push_url?: string
+  url?: string
+  interval_secs: number
+  grace_secs: number
+  last_push_at: number
+  last_status: string
+  last_ping_ms?: number | null
+  last_msg?: string
+  down_since?: number
+  created_at?: number
+}
+
+export type PushMonitorPayload = {
+  name: string
+  interval_secs: number
+  grace_secs: number
+}
+
+export type DdnsProvider = "cloudflare" | "dnspod" | "aliyun" | "webhook"
+export type DdnsIpMode = "ipv4" | "ipv6" | "both"
+
+export type DdnsRule = {
+  id: number
+  node_id: number
+  provider: DdnsProvider
+  zone_id: string
+  record_name: string
+  token_set?: boolean
+  ip_mode: DdnsIpMode
+  last_ip: string
+  last_sync_at: number
+  last_error: string
+  enabled: boolean | number
+  created_at?: number
+}
+
+export type DdnsRulePayload = {
+  node_id: number
+  provider: DdnsProvider
+  zone_id: string
+  record_name: string
+  token?: string
+  ip_mode: DdnsIpMode
+  enabled: boolean
+}
+
+export type GitopsFormat = "yaml" | "json"
+
+export type GitopsImportResult = {
+  ok: boolean
+  applied?: Record<string, number>
+}
+
+export type DbInfo = {
+  path: string
+  size: number
+  wal: number
+  free: number
+  oldest_ago: number | null
+  retention: number
+  rows: Record<string, number>
+  metric_chunks?: number
+  tsdb_compact?: boolean
+}
+
+export type RemoteBackupResult = {
+  ok: boolean
+  bytes?: number
+  target?: string
+  message?: string
 }
 
 /** Every group in use, in the order of the first node carrying it: the node order decides the group order. */
@@ -816,6 +993,239 @@ export async function upload<T>(
 
 export async function batchNodes(body: BatchNodesRequest): Promise<void> {
   await api("/nodes/batch", { method: "POST", body: JSON.stringify(body) })
+}
+
+/** v5.0: Login with primary emergency password or RBAC sub-account (`username`). */
+export async function login(password: string, username?: string, totpCode?: string): Promise<void> {
+  const user = username?.trim() ?? ""
+  const code = totpCode?.trim() ?? ""
+  await api("/auth/login", {
+    method: "POST",
+    body: JSON.stringify({
+      password,
+      ...(user ? { username: user } : {}),
+      ...(code ? { totp_code: code } : {}),
+    }),
+  })
+}
+
+export function normalizeGroupsCsv(raw: string | string[] | undefined): string {
+  const items = Array.isArray(raw) ? raw : (raw ?? "").split(",")
+  return [...new Set(items.map((g) => g.trim()).filter(Boolean))].join(",")
+}
+
+export async function listUsers(): Promise<PanelUser[]> {
+  const res = await api<{ users?: PanelUser[] } | PanelUser[]>("/users")
+  return Array.isArray(res) ? res : (res.users ?? [])
+}
+
+export async function createUser(body: {
+  username: string
+  password: string
+  role: UserRole
+  allowed_groups: string
+}): Promise<PanelUser | { id: number }> {
+  return api("/users", { method: "POST", body: JSON.stringify(body) })
+}
+
+export async function updateUser(id: number, body: PanelUserPayload): Promise<void> {
+  await api(`/users/${id}`, { method: "PUT", body: JSON.stringify(body) })
+}
+
+export async function deleteUser(id: number): Promise<void> {
+  await api(`/users/${id}`, { method: "DELETE" })
+}
+
+export async function listDomainWatches(): Promise<DomainWatch[]> {
+  const res = await api<{ watches?: DomainWatch[]; domain_watches?: DomainWatch[] } | DomainWatch[]>("/domain-watches")
+  return Array.isArray(res) ? res : (res.watches ?? res.domain_watches ?? [])
+}
+
+export async function createDomainWatch(body: DomainWatchPayload): Promise<DomainWatch> {
+  return api("/domain-watches", { method: "POST", body: JSON.stringify(body) })
+}
+
+export async function updateDomainWatch(id: number, body: DomainWatchPayload): Promise<DomainWatch | void> {
+  return api(`/domain-watches/${id}`, { method: "PUT", body: JSON.stringify(body) })
+}
+
+export async function deleteDomainWatch(id: number): Promise<void> {
+  await api(`/domain-watches/${id}`, { method: "DELETE" })
+}
+
+export async function checkDomainWatch(id: number): Promise<DomainWatch | { ok?: boolean }> {
+  return api(`/domain-watches/${id}/check`, { method: "POST", body: "{}" })
+}
+
+export async function listPushMonitors(): Promise<PushMonitor[]> {
+  const res = await api<{ monitors?: PushMonitor[]; push_monitors?: PushMonitor[] } | PushMonitor[]>("/push-monitors")
+  return Array.isArray(res) ? res : (res.monitors ?? res.push_monitors ?? [])
+}
+
+export async function createPushMonitor(body: PushMonitorPayload): Promise<PushMonitor> {
+  return api("/push-monitors", { method: "POST", body: JSON.stringify(body) })
+}
+
+export async function deletePushMonitor(id: number): Promise<void> {
+  await api(`/push-monitors/${id}`, { method: "DELETE" })
+}
+
+export function pushMonitorCurl(site: string, monitor: Pick<PushMonitor, "token" | "push_url" | "url">): string {
+  const origin = site.replace(/\/$/, "")
+  const rawUrl =
+    monitor.push_url?.trim()
+    || monitor.url?.trim()
+    || (monitor.token?.trim() ? `${origin}/api/push/${monitor.token.trim()}` : `${origin}/api/push/<TOKEN>`)
+  const fullUrl = rawUrl.startsWith("/") ? `${origin}${rawUrl}` : rawUrl
+  const withQuery = fullUrl.includes("?") ? fullUrl : `${fullUrl}?status=ok`
+  return `curl -fsS "${withQuery}"`
+}
+
+export async function listDdnsRules(nodeId?: number): Promise<DdnsRule[]> {
+  const res = await api<{ rules?: DdnsRule[]; ddns_rules?: DdnsRule[] } | DdnsRule[]>("/ddns-rules")
+  const list = Array.isArray(res) ? res : (res.rules ?? res.ddns_rules ?? [])
+  return nodeId !== undefined ? list.filter((r) => r.node_id === nodeId) : list
+}
+
+export async function createDdnsRule(body: DdnsRulePayload): Promise<DdnsRule> {
+  return api("/ddns-rules", { method: "POST", body: JSON.stringify(body) })
+}
+
+export async function updateDdnsRule(id: number, body: Partial<DdnsRulePayload>): Promise<DdnsRule | void> {
+  return api(`/ddns-rules/${id}`, { method: "PUT", body: JSON.stringify(body) })
+}
+
+export async function deleteDdnsRule(id: number): Promise<void> {
+  await api(`/ddns-rules/${id}`, { method: "DELETE" })
+}
+
+export async function syncDdnsRule(id: number): Promise<{ ok?: boolean; ip?: string; last_ip?: string; error?: string }> {
+  return api(`/ddns-rules/${id}/sync`, { method: "POST", body: "{}" })
+}
+
+export async function checkNodeRbl(id: number): Promise<{ ok?: boolean; rbl_hits?: string[]; hits?: string[]; checked_at?: number }> {
+  return api(`/nodes/${id}/rbl-check`, { method: "POST", body: "{}" })
+}
+
+export async function listStatusSubscribers(): Promise<StatusSubscriber[]> {
+  const res = await api<{ subscribers?: StatusSubscriber[]; status_subscribers?: StatusSubscriber[] } | StatusSubscriber[]>(
+    "/admin/status-subscribers",
+  )
+  return Array.isArray(res) ? res : (res.subscribers ?? res.status_subscribers ?? [])
+}
+
+export async function deleteStatusSubscriber(id: number): Promise<void> {
+  await api(`/admin/status-subscribers/${id}`, { method: "DELETE" })
+}
+
+export async function exportGitops(format: GitopsFormat): Promise<string> {
+  const res = await send(`/api/admin/gitops/export?format=${encodeURIComponent(format)}`)
+  if (!res.ok) throw await failure(res)
+  const text = await res.text()
+  if (format === "yaml" && text.trimStart().startsWith("{")) {
+    try {
+      const parsed = JSON.parse(text) as { content?: string }
+      if (typeof parsed.content === "string") return parsed.content
+    } catch {
+      // Keep raw text when not a JSON wrapper.
+    }
+  }
+  return text
+}
+
+export async function importGitops(format: GitopsFormat, content: string): Promise<GitopsImportResult> {
+  return api("/admin/gitops/import", {
+    method: "POST",
+    body: JSON.stringify({ format, content }),
+  })
+}
+
+export async function getVapidPublicKey(): Promise<{ public_key: string }> {
+  const res = await api<{ public_key?: string; vapid_public_key?: string; key?: string }>("/webpush/vapid-public-key")
+  return { public_key: res.public_key ?? res.vapid_public_key ?? res.key ?? "" }
+}
+
+export async function subscribeWebPush(body: {
+  scope?: string
+  endpoint: string
+  keys: { p256dh: string; auth: string }
+}): Promise<{ ok?: boolean }> {
+  return api("/webpush/subscribe", {
+    method: "POST",
+    body: JSON.stringify({ scope: "admin", ...body }),
+  })
+}
+
+export async function testWebPush(): Promise<{ ok?: boolean; sent?: number }> {
+  return api("/webpush/test", { method: "POST", body: "{}" })
+}
+
+export function scriptableEndpoint(site: string, key = ""): string {
+  const origin = site.replace(/\/$/, "")
+  const cleanKey = key.trim()
+  return cleanKey
+    ? `${origin}/api/v1/scriptable.js?key=${encodeURIComponent(cleanKey)}`
+    : `${origin}/api/v1/scriptable.js`
+}
+
+export async function fetchScriptableWidget(key = ""): Promise<string> {
+  const cleanKey = key.trim()
+  const qs = cleanKey ? `?key=${encodeURIComponent(cleanKey)}` : ""
+  const res = await send(`/api/v1/scriptable.js${qs}`)
+  if (!res.ok) throw await failure(res)
+  return res.text()
+}
+
+export function buildScriptableWidget(site: string, apiKey = "lp_YOUR_READONLY_KEY"): string {
+  const origin = site.replace(/\/$/, "")
+  const token = apiKey.trim() || "lp_YOUR_READONLY_KEY"
+  return [
+    "// Lee-probe v5.0 iOS Scriptable 桌面小组件",
+    `const HUB_URL = ${JSON.stringify(origin)};`,
+    `const API_KEY = ${JSON.stringify(token)};`,
+    "",
+    "const req = new Request(`${HUB_URL}/api/v1/fleet`);",
+    "req.headers = { Authorization: `Bearer ${API_KEY}` };",
+    "req.timeoutInterval = 8;",
+    "const data = await req.loadJSON();",
+    "const nodes = Array.isArray(data.nodes) ? data.nodes : [];",
+    "const online = nodes.filter((n) => n.online).length;",
+    "",
+    "const w = new ListWidget();",
+    "w.backgroundColor = new Color('#0f172a');",
+    "w.setPadding(12, 14, 12, 14);",
+    "",
+    "const head = w.addText(`${data.site_name || 'Lee-probe'} · ${online}/${nodes.length} 在线`);",
+    "head.font = Font.boldSystemFont(13);",
+    "head.textColor = new Color('#f8fafc');",
+    "w.addSpacer(6);",
+    "",
+    "for (const n of nodes.slice(0, 4)) {",
+    "  const row = w.addStack();",
+    "  row.layoutHorizontally();",
+    "  const dot = row.addText(n.online ? '● ' : '○ ');",
+    "  dot.font = Font.systemFont(11);",
+    "  dot.textColor = new Color(n.online ? '#10b981' : '#ef4444');",
+    "  const name = row.addText(n.name);",
+    "  name.font = Font.mediumSystemFont(11);",
+    "  name.textColor = new Color('#e2e8f0');",
+    "  name.lineLimit = 1;",
+    "  row.addSpacer();",
+    "  const cpu = n.metrics ? `${Math.round(n.metrics.cpu)}%` : '--';",
+    "  const stat = row.addText(cpu);",
+    "  stat.font = Font.monospacedSystemFont(11, 'regular');",
+    "  stat.textColor = new Color('#94a3b8');",
+    "  w.addSpacer(3);",
+    "}",
+    "",
+    "if (config.runsInWidget) Script.setWidget(w);",
+    "else await w.presentMedium();",
+    "Script.complete();",
+  ].join("\n")
+}
+
+export async function triggerRemoteBackup(): Promise<RemoteBackupResult> {
+  return api("/db/backup-remote", { method: "POST", body: "{}" })
 }
 
 /**

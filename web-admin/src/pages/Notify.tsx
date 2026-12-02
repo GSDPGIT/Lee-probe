@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from "react"
-import { CalendarClock, ChevronRight, FileText, Pencil, Plus, RefreshCw, RotateCcw, Route, Send, Trash2 } from "lucide-react"
+import { BellRing, CalendarClock, ChevronRight, FileText, Pencil, Plus, RefreshCw, RotateCcw, Route, Send, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 
-import { ConfirmDialog, Field, OptionRow, Segments, TEXTAREA } from "@/components/common"
+import { AdvancedFold, ConfirmDialog, Field, OptionRow, Segments, TEXTAREA } from "@/components/common"
 import { NodePicker } from "@/components/pickers"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -16,14 +16,18 @@ import {
   type AlertLogItem,
   api,
   batchNodes,
+  getVapidPublicKey,
   groupsOf,
   type Node,
   type NotifyChannel,
   type NotifyChannelKind,
   type NotifyChannelPayload,
+  subscribeWebPush,
+  testWebPush,
   useStaticNodes,
 } from "@/lib/api"
 import { NOTIFY_BASE_RULES, NOTIFY_RESOURCE_RULES, normalizeNotifyPatch, useSettings } from "@/lib/settings"
+import { fromBase64Url } from "@/lib/webauthn"
 
 type PlatformMeta = {
   label: string
@@ -122,6 +126,11 @@ const EVENT_CATEGORIES: { key: string; label: string }[] = [
   { key: "hardware", label: "容器与硬盘健康" },
   { key: "service", label: "服务守护" },
   { key: "oom", label: "内核 OOM" },
+  { key: "ssh", label: "SSH 安全审计" },
+  { key: "rbl", label: "IP 黑名单 (RBL)" },
+  { key: "domain", label: "域名与 DNS" },
+  { key: "push", label: "心跳看门狗" },
+  { key: "homelab", label: "宿主机深采" },
   { key: "digest", label: "定期简报" },
   { key: "login", label: "面板登录" },
 ]
@@ -963,6 +972,129 @@ function AlertLogsPanel() {
   )
 }
 
+function WebPushFold() {
+  const supported =
+    typeof window !== "undefined"
+    && "serviceWorker" in navigator
+    && "PushManager" in window
+    && "Notification" in window
+
+  const [subscribed, setSubscribed] = useState(false)
+  const [subscribing, setSubscribing] = useState(false)
+  const [testing, setTesting] = useState(false)
+
+  const checkExisting = useCallback(() => {
+    if (!supported) return
+    navigator.serviceWorker
+      .getRegistration()
+      .then((reg) => reg?.pushManager.getSubscription())
+      .then((sub) => setSubscribed(!!sub))
+      .catch(() => {})
+  }, [supported])
+
+  useEffect(() => {
+    checkExisting()
+  }, [checkExisting])
+
+  async function handleSubscribe() {
+    if (!supported) {
+      toast.error("当前浏览器或非 HTTPS 环境不支持 Web Push 原生推送")
+      return
+    }
+    setSubscribing(true)
+    try {
+      const perm = await Notification.requestPermission()
+      if (perm !== "granted") {
+        toast.error("未授予系统通知权限，请在浏览器地址栏允许通知后重试")
+        return
+      }
+      await navigator.serviceWorker.register("/sw.js")
+      const reg = await navigator.serviceWorker.ready
+      const { public_key } = await getVapidPublicKey()
+      if (!public_key) {
+        toast.error("Hub 未返回有效的 VAPID 公钥")
+        return
+      }
+      const sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: fromBase64Url(public_key),
+      })
+      const raw = sub.toJSON()
+      const p256dh = raw.keys?.p256dh ?? ""
+      const auth = raw.keys?.auth ?? ""
+      if (!p256dh || !auth) {
+        toast.error("浏览器生成的推送密钥不完整")
+        return
+      }
+      await subscribeWebPush({
+        scope: "admin",
+        endpoint: sub.endpoint,
+        keys: { p256dh, auth },
+      })
+      setSubscribed(true)
+      toast.success("已开启此设备的浏览器原生 Web Push 锁屏推送")
+    } catch (err) {
+      toast.error((err as Error).message || "订阅 Web Push 失败")
+    } finally {
+      setSubscribing(false)
+    }
+  }
+
+  async function handleTestPush() {
+    setTesting(true)
+    try {
+      const res = await testWebPush()
+      toast.success(
+        typeof res.sent === "number"
+          ? `测试锁屏通知已发送（投递 ${res.sent} 台已订阅设备）`
+          : "测试锁屏通知已发出",
+      )
+    } catch (err) {
+      toast.error((err as Error).message)
+    } finally {
+      setTesting(false)
+    }
+  }
+
+  return (
+    <AdvancedFold
+      title="浏览器原生 Web Push 锁屏推送"
+      summary="基于标准 VAPID 协议与 PWA Service Worker，无需安装第三方 App 即可在桌面及 iOS 主屏幕锁屏接收告警"
+      badge={
+        <Badge variant={subscribed ? "secondary" : "outline"} className="font-normal">
+          {subscribed ? "本机已订阅" : "本机未订阅"}
+        </Badge>
+      }
+      onOpen={checkExisting}
+    >
+      {supported ? (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="flex items-center gap-1.5 text-xs leading-relaxed text-muted-foreground">
+            <BellRing className="size-3.5 shrink-0" />
+            <span>
+              iOS Safari 请先「添加到主屏幕」后打开订阅；macOS / Windows / Android 现代浏览器可直接一键开启。
+            </span>
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" disabled={subscribing} onClick={handleSubscribe}>
+              <BellRing className="size-3.5" />
+              {subscribing ? "正在请求浏览器授权…" : subscribed ? "重新同步本机订阅" : "一键开启此设备锁屏推送"}
+            </Button>
+            <Button size="sm" variant="secondary" disabled={testing} onClick={handleTestPush}>
+              <Send className="size-3.5" />
+              {testing ? "推送中…" : "发送测试锁屏通知"}
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <p className="text-xs text-muted-foreground">
+          当前环境不支持 Web Push API，请通过 HTTPS 域名或 localhost 访问后台（iOS 需添加到主屏幕以 PWA 运行）。
+        </p>
+      )}
+    </AdvancedFold>
+  )
+}
+
 export function Notify() {
   const { s, set, save } = useSettings()
   const [view, setView] = useState<"config" | "logs">("config")
@@ -1041,8 +1173,13 @@ export function Notify() {
         notify_oom: s?.notify_oom === "off" ? "off" : "on",
         notify_container: s?.notify_container === "on" ? "on" : "off",
         notify_smart: s?.notify_smart === "off" ? "off" : "on",
+        notify_ssh: s?.notify_ssh === "off" ? "off" : "on",
+        notify_rbl: s?.notify_rbl === "off" ? "off" : "on",
+        notify_domain: s?.notify_domain === "off" ? "off" : "on",
+        notify_push: s?.notify_push === "off" ? "off" : "on",
+        notify_homelab: s?.notify_homelab === "off" ? "off" : "on",
       },
-      "负载、服务守护与硬件健康规则已保存",
+      "负载、服务守护与安全/宿主机规则已保存",
     )
   }
 
@@ -1072,6 +1209,8 @@ export function Notify() {
       ) : (
         <>
           <MultiChannelMatrix />
+
+          <WebPushFold />
 
           {/* Fleet Butler Digest Card */}
           <Card className="gap-4 p-5">
@@ -1289,6 +1428,65 @@ export function Notify() {
             />
           </OptionRow>
         </div>
+
+        <AdvancedFold
+          variant="inline"
+          title="安全审计、域名看门狗与宿主机深采事件开关"
+          summary="控制 SSH 爆破/Root 登录、IP 黑名单 (RBL)、域名证书链、心跳看门狗与 PVE/ZFS/UPS 异常提醒"
+        >
+          <div className="grid gap-3 sm:grid-cols-2">
+            <OptionRow
+              title="SSH 安全审计告警 (notify_ssh)"
+              hint="检测到外部异常 Root 登录或高频 SSH 暴力破解风险时推送通知"
+              toggle
+            >
+              <Switch
+                checked={s.notify_ssh !== "off"}
+                onCheckedChange={(v) => set("notify_ssh", v ? "on" : "off")}
+              />
+            </OptionRow>
+            <OptionRow
+              title="IP 黑名单命中告警 (notify_rbl)"
+              hint="节点公网 IP 新增命中主流 DNSBL / RBL 黑名单时告警"
+              toggle
+            >
+              <Switch
+                checked={s.notify_rbl !== "off"}
+                onCheckedChange={(v) => set("notify_rbl", v ? "on" : "off")}
+              />
+            </OptionRow>
+            <OptionRow
+              title="域名到期 / DNS 防劫持 / 证书链告警 (notify_domain)"
+              hint="RDAP 注册临期、中间证书链缺失或权威 DNS 解析偏离期望 IP 时告警"
+              toggle
+            >
+              <Switch
+                checked={s.notify_domain !== "off"}
+                onCheckedChange={(v) => set("notify_domain", v ? "on" : "off")}
+              />
+            </OptionRow>
+            <OptionRow
+              title="被动心跳看门狗失联告警 (notify_push)"
+              hint="Push Monitor / Cron 打卡任务超出期望周期与宽限缓冲仍未上报时告警"
+              toggle
+            >
+              <Switch
+                checked={s.notify_push !== "off"}
+                onCheckedChange={(v) => set("notify_push", v ? "on" : "off")}
+              />
+            </OptionRow>
+            <OptionRow
+              title="Homelab 宿主机告警 (notify_homelab)"
+              hint="ZFS 存储池降级 (DEGRADED/FAULTED) 或 UPS 切换电池供电 (OB/LB) 时立即告警"
+              toggle
+            >
+              <Switch
+                checked={s.notify_homelab !== "off"}
+                onCheckedChange={(v) => set("notify_homelab", v ? "on" : "off")}
+              />
+            </OptionRow>
+          </div>
+        </AdvancedFold>
 
         <div>
           <Button size="sm" onClick={saveResourceAndHardwareRules}>

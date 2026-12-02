@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from "react"
-import { CheckCircle2, Clock, ExternalLink, Globe, Megaphone, Pencil, Plus, Rss, Trash2 } from "lucide-react"
+import { BellRing, CheckCircle2, Clock, ExternalLink, Globe, Megaphone, Pencil, Plus, Rss, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 
-import { ConfirmDialog, copy, Field, OptionRow, Segments, TEXTAREA } from "@/components/common"
+import { AdvancedFold, ConfirmDialog, copy, Field, OptionRow, Segments, TEXTAREA } from "@/components/common"
 import { NodePicker } from "@/components/pickers"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -13,11 +13,14 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch"
 import {
   api,
+  deleteStatusSubscriber,
   type IncidentItem,
   type IncidentSeverity,
   type IncidentStatus,
+  listStatusSubscribers,
   type Node,
   type StatusPageItem,
+  type StatusSubscriber,
   useStaticNodes,
 } from "@/lib/api"
 
@@ -84,6 +87,7 @@ function StatusPageDialog({
   const [title, setTitle] = useState(initial.title ?? "")
   const [subtitle, setSubtitle] = useState(initial.subtitle ?? "")
   const [logoUrl, setLogoUrl] = useState(initial.logo_url ?? "")
+  const [customDomain, setCustomDomain] = useState(initial.custom_domain ?? "")
   const [chosen, setChosen] = useState<Set<number>>(() => new Set(pageNodesOf(initial)))
   const [showHardware, setShowHardware] = useState(initial.show_hardware ?? false)
   const [showMatrix, setShowMatrix] = useState(initial.show_matrix ?? true)
@@ -109,11 +113,18 @@ function StatusPageDialog({
     }
     if (!title.trim()) return toast.error("请填写状态页标题")
 
+    const cleanDomain = customDomain
+      .trim()
+      .toLowerCase()
+      .replace(/^https?:\/\//i, "")
+      .replace(/\/.*$/, "")
+
     const body = {
       slug: cleanSlug,
       title: title.trim(),
       subtitle: subtitle.trim(),
       logo_url: logoUrl.trim(),
+      custom_domain: cleanDomain,
       node_ids: ticked,
       nodes: ticked,
       show_hardware: showHardware,
@@ -187,6 +198,20 @@ function StatusPageDialog({
                 value={logoUrl}
                 onChange={(e) => setLogoUrl(e.target.value)}
                 placeholder="https://example.com/logo.svg"
+              />
+            </Field>
+            <Field
+              label="自定义绑定域名 CNAME（可选）"
+              hint="将该域名 CNAME 解析至 Hub 并配置反代后，根路径直接渲染此分身状态页"
+              className="sm:col-span-2"
+            >
+              <Input
+                maxLength={190}
+                spellCheck={false}
+                className="font-mono text-xs lowercase"
+                value={customDomain}
+                onChange={(e) => setCustomDomain(e.target.value)}
+                placeholder="status.example.com"
               />
             </Field>
           </div>
@@ -393,6 +418,98 @@ function IncidentDialog({
   )
 }
 
+function StatusSubscribersFold() {
+  const [subscribers, setSubscribers] = useState<StatusSubscriber[]>([])
+  const [deleting, setDeleting] = useState<StatusSubscriber | null>(null)
+  const [removing, setRemoving] = useState(false)
+
+  const load = useCallback(() => {
+    listStatusSubscribers()
+      .then(setSubscribers)
+      .catch(() => {})
+  }, [])
+
+  useEffect(() => {
+    load()
+  }, [load])
+
+  async function confirmRemove() {
+    if (!deleting) return
+    setRemoving(true)
+    try {
+      await deleteStatusSubscriber(deleting.id)
+      toast.success("已移除该访客故障订阅")
+      setDeleting(null)
+      load()
+    } catch (err) {
+      toast.error((err as Error).message)
+    } finally {
+      setRemoving(false)
+    }
+  }
+
+  return (
+    <AdvancedFold
+      title="访客故障订阅列表"
+      summary="查看并管理公开状态页访客登记的故障与维护公告 Webhook 订阅（目标地址在库内加密存储并脱敏展示）"
+      badge={
+        <Badge variant={subscribers.length > 0 ? "secondary" : "outline"} className="tnum font-normal">
+          {subscribers.length} 个活跃订阅
+        </Badge>
+      }
+      onOpen={load}
+    >
+      {subscribers.length > 0 ? (
+        <div className="divide-y rounded-xl border bg-muted/15 px-3.5">
+          {subscribers.map((sub) => (
+            <div key={sub.id} className="flex flex-wrap items-center justify-between gap-3 py-2.5 text-xs">
+              <div className="min-w-0 space-y-0.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <BellRing className="size-3.5 shrink-0 text-muted-foreground" />
+                  <Badge variant="secondary" className="font-mono text-[10px] font-normal">
+                    {sub.page_slug ? `/s/${sub.page_slug}` : "全局状态页"}
+                  </Badge>
+                  <Badge variant="outline" className="px-1.5 py-0 text-[10px] font-normal uppercase">
+                    {sub.kind}
+                  </Badge>
+                  <code className="truncate font-mono text-foreground">{sub.target_mask}</code>
+                </div>
+                <div className="tnum text-muted-foreground">
+                  订阅于 {new Date(sub.created_at * 1000).toLocaleString("zh-CN")}
+                </div>
+              </div>
+              <Button
+                size="icon"
+                variant="ghost"
+                title="移除此订阅"
+                aria-label="移除此订阅"
+                onClick={() => setDeleting(sub)}
+              >
+                <Trash2 className="size-3.5 text-destructive" />
+              </Button>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="rounded-xl border border-dashed py-6 text-center text-xs text-muted-foreground">
+          暂无访客登记 Webhook 故障订阅。访客可在分身状态页自助订阅故障进展通知。
+        </div>
+      )}
+
+      {deleting && (
+        <ConfirmDialog
+          title="移除该访客故障订阅？"
+          description={`移除后发布或更新故障公告时将不再向 ${deleting.target_mask} 推送通知。`}
+          confirmLabel="确认移除"
+          busy={removing}
+          onClose={() => setDeleting(null)}
+          onConfirm={confirmRemove}
+        />
+      )}
+    </AdvancedFold>
+  )
+}
+
 export function StatusPages({ site }: { site: string }) {
   const { nodes } = useStaticNodes()
   const [section, setSection] = useState<"pages" | "incidents">("pages")
@@ -567,7 +684,14 @@ export function StatusPages({ site }: { site: string }) {
                         <Globe className="size-4 shrink-0 text-muted-foreground" />
                         <h3 className="truncate font-medium">{p.title}</h3>
                       </div>
-                      <code className="block truncate font-mono text-xs text-muted-foreground">/s/{p.slug}</code>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <code className="block truncate font-mono text-xs text-muted-foreground">/s/{p.slug}</code>
+                        {p.custom_domain && (
+                          <Badge variant="outline" className="font-mono text-[10px] font-normal">
+                            CNAME: {p.custom_domain}
+                          </Badge>
+                        )}
+                      </div>
                     </div>
                     <Badge variant={p.show_hardware ? "outline" : "secondary"} className="shrink-0 font-normal">
                       {p.show_hardware ? "含硬件详情" : "纯客户脱敏视图"}
@@ -695,6 +819,8 @@ export function StatusPages({ site }: { site: string }) {
           )}
         </div>
       )}
+
+      <StatusSubscribersFold />
 
       {editingPage && (
         <StatusPageDialog

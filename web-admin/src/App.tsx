@@ -4,24 +4,20 @@ import { Toaster } from "sonner"
 
 import { Admin } from "@/components/Admin"
 import { Login } from "@/components/Login"
+import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { TooltipProvider } from "@/components/ui/tooltip"
-import { api, provisionRefusal, refreshNodes, useNodesStatus } from "@/lib/api"
+import { api, type Me, provisionRefusal, refreshNodes, useNodesStatus, type UserRole } from "@/lib/api"
 
-export type Me = {
-  authed: boolean
-  github?: boolean
-  github_enabled?: boolean
-  totp_enabled?: boolean
-  passkey_enabled?: boolean
-  oidc_enabled?: boolean
-  oidc_name?: string
-  site_name: string
-  public_page: boolean
-  site: string
-}
+export type { Me }
 type ThemeMode = "light" | "dark" | "system"
+
+const ROLE_LABELS: Record<UserRole, string> = {
+  admin: "Admin",
+  operator: "Operator",
+  viewer: "Viewer",
+}
 
 // `/admin` alone is not a page. The hub redirects it to the first section; this
 // applies the same alias where no such redirect ran, and drops a trailing slash
@@ -130,10 +126,11 @@ function AuthedMain({
   loadMe: () => void
 }) {
   const { ready, admin, error } = useNodesStatus()
+  const role: UserRole = me.role ?? "admin"
 
   useEffect(() => {
-    if (me.authed && admin === false) loadMe()
-  }, [admin, me.authed, loadMe])
+    if (me.authed && role === "admin" && admin === false) loadMe()
+  }, [admin, me.authed, role, loadMe])
 
   return (
     <main className="mx-auto max-w-7xl space-y-5 px-4 py-6">
@@ -144,6 +141,7 @@ function AuthedMain({
         <Admin
           path={path}
           go={go}
+          role={role}
           site={me.site || location.origin}
           refusal={provisionRefusal(location.origin, me.site)}
           totpEnabled={!!me.totp_enabled}
@@ -193,6 +191,10 @@ export default function App() {
     location.href = "/"
   }
 
+  const role: UserRole = me.role ?? "admin"
+  const isSubAccount = role !== "admin" || Boolean(me.username && me.username !== "admin")
+  const groupHint = me.allowed_groups?.length ? `授权分组：${me.allowed_groups.join("、")}` : "授权范围：全部分组"
+
   return (
     <TooltipProvider delayDuration={300}>
       <div className="min-h-svh">
@@ -202,6 +204,12 @@ export default function App() {
               {me.site_name || "Lee-probe"}
             </a>
             <span className="rounded-md bg-muted px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">后台</span>
+            {isSubAccount && (
+              <Badge variant="outline" title={groupHint} className="font-normal">
+                {ROLE_LABELS[role]}
+                {me.username && me.username !== "admin" ? ` · ${me.username}` : ""}
+              </Badge>
+            )}
             <div className="flex-1" />
             <Button variant="ghost" size="sm" asChild>
               <a href="/">

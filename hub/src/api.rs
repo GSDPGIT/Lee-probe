@@ -15,26 +15,113 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tracing::{debug, info, warn};
 
-use crate::agent_ws::Agent;
+use crate::agent_ws::{self, Agent};
 use crate::auth::{
-    authed, client_ip, current_session, hash_password, issue_session, issued_at, random_token, with_cookies,
+    authed, client_ip, current_session, hash_password, issue_session, issued_at, random_token,
+    session_user, with_cookies,
 };
 use crate::db::{self, Db, Node, NodePatch, PingTask, Traffic, TrafficPatch};
 use crate::zone::Zone;
-use crate::{agent_ws, App, Shared};
+pub use crate::{App, Shared};
 
-/// Present only on requests carrying a valid session. Handlers taking it cannot
-/// be reached unauthenticated, so the check cannot be omitted.
+pub type BodyResult<T> = Result<Json<T>, JsonRejection>;
+pub(crate) use fail as err;
+
+impl db::SessionMeta {
+    /// Whether this session may access resources belonging to `group`.
+    /// Primary `admin` sessions and sub-accounts with empty or `"*"` `allowed_groups`
+    /// have fleet-wide group visibility; otherwise `group` must match one of the
+    /// comma-separated group names (case-insensitively).
+    pub fn allows_group(&self, group: &str) -> bool {
+        if self.role == "admin" {
+            return true;
+        }
+        let allowed = self.allowed_groups.trim();
+        if allowed.is_empty() || allowed == "*" {
+            return true;
+        }
+        let target = group.trim();
+        allowed
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .any(|g| g == "*" || (!target.is_empty() && g.eq_ignore_ascii_case(target)))
+    }
+
+    pub fn allowed_groups_list(&self) -> Vec<String> {
+        self.allowed_groups
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "*")
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+/// Present only on requests carrying a valid `admin` session. Handlers taking it
+/// cannot be reached unauthenticated or by `operator` / `viewer` sub-accounts.
 pub struct Admin;
 
 impl FromRequestParts<Shared> for Admin {
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, app: &Shared) -> Result<Self, Self::Rejection> {
-        if authed(app, &parts.headers) {
-            Ok(Admin)
-        } else {
-            Err(answer(StatusCode::UNAUTHORIZED, "登录已失效，请重新登录"))
+        match session_user(app, &parts.headers) {
+            Some(m) if m.role == "admin" => Ok(Admin),
+            Some(_) => Err(answer(StatusCode::FORBIDDEN, "当前账号权限不足（需要管理员权限）")),
+            None => Err(answer(StatusCode::UNAUTHORIZED, "登录已失效，请重新登录")),
+        }
+    }
+}
+
+/// Present on requests carrying a live `admin` or `operator` session.
+#[derive(Debug, Clone)]
+pub struct OperatorUser(pub db::SessionMeta);
+
+impl OperatorUser {
+    pub fn admin() -> Self {
+        Self(db::SessionMeta {
+            expires_at: i64::MAX,
+            user_id: 0,
+            username: "admin".into(),
+            role: "admin".into(),
+            allowed_groups: String::new(),
+        })
+    }
+}
+
+impl FromRequestParts<Shared> for OperatorUser {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, app: &Shared) -> Result<Self, Self::Rejection> {
+        match session_user(app, &parts.headers) {
+            Some(m) if matches!(m.role.as_str(), "admin" | "operator") => Ok(Self(m)),
+            Some(_) => Err(answer(StatusCode::FORBIDDEN, "只读账号无权执行此操作")),
+            None => Err(answer(StatusCode::UNAUTHORIZED, "登录已失效，请重新登录")),
+        }
+    }
+}
+
+/// Present on requests carrying any live panel session (`admin`, `operator`, or `viewer`).
+#[derive(Debug, Clone)]
+pub struct ViewerUser(pub db::SessionMeta);
+
+impl ViewerUser {
+    pub fn from_headers(app: &App, headers: &HeaderMap) -> Option<Self> {
+        if from_other_origin(headers) {
+            return None;
+        }
+        session_user(app, headers).map(Self)
+    }
+}
+
+impl FromRequestParts<Shared> for ViewerUser {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, app: &Shared) -> Result<Self, Self::Rejection> {
+        match session_user(app, &parts.headers) {
+            Some(m) => Ok(Self(m)),
+            None => Err(answer(StatusCode::UNAUTHORIZED, "登录已失效，请重新登录")),
         }
     }
 }
@@ -193,7 +280,7 @@ pub async fn plain_errors(response: Response) -> Response {
 /// entire lifetime traffic, plus the four traffic figures `node_view` fills in.
 /// The panel additionally sees `iface`.
 /// In sorted order, the order [`MetricsView`] writes them in.
-pub(crate) const PUBLIC_METRICS: [&str; 34] = [
+pub(crate) const PUBLIC_METRICS: [&str; 38] = [
     "containers",
     "containers_running",
     "containers_total",
@@ -216,9 +303,11 @@ pub(crate) const PUBLIC_METRICS: [&str; 34] = [
     "net_tx",
     "oom_kills",
     "procs",
+    "pve",
     "routes",
     "services",
     "smart",
+    "ssh_failed",
     "swap_total",
     "swap_used",
     "tcp",
@@ -227,7 +316,9 @@ pub(crate) const PUBLIC_METRICS: [&str; 34] = [
     "total_tx",
     "udp",
     "unlocks",
+    "ups",
     "uptime",
+    "zfs",
 ];
 
 /// The addresses the panel shows for a node, each with where it comes from: at
@@ -337,6 +428,8 @@ struct NodeView<'a> {
     month_used: i64,
     mute_until: i64,
     name: &'a str,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    net_diag: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     notify: Option<bool>,
     online: bool,
@@ -346,6 +439,8 @@ struct NodeView<'a> {
     probe_extra: Option<i64>,
     public: bool,
     public_remark: &'a str,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    rbl_hits: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     remark: Option<&'a str>,
     sla_30d: Option<f64>,
@@ -404,7 +499,15 @@ impl Serialize for MetricsView<'_> {
             if self.strip_hardware
                 && matches!(
                     key,
-                    "containers" | "containers_running" | "containers_total" | "disks" | "gpus" | "smart"
+                    "containers"
+                        | "containers_running"
+                        | "containers_total"
+                        | "disks"
+                        | "gpus"
+                        | "pve"
+                        | "smart"
+                        | "ups"
+                        | "zfs"
                 )
             {
                 continue;
@@ -428,6 +531,10 @@ impl Serialize for MetricsView<'_> {
                 if let Some(gpus) = self.report.gpus() {
                     map.serialize_entry(key, gpus)?;
                 }
+            } else if key == "pve" {
+                if let Some(pve) = self.report.pve() {
+                    map.serialize_entry(key, pve)?;
+                }
             } else if key == "routes" {
                 if let Some(routes) = self.report.routes() {
                     map.serialize_entry(key, routes)?;
@@ -443,6 +550,14 @@ impl Serialize for MetricsView<'_> {
             } else if key == "unlocks" {
                 if let Some(unlocks) = self.report.unlocks() {
                     map.serialize_entry(key, unlocks)?;
+                }
+            } else if key == "ups" {
+                if let Some(ups) = self.report.ups() {
+                    map.serialize_entry(key, ups)?;
+                }
+            } else if key == "zfs" {
+                if let Some(zfs) = self.report.zfs() {
+                    map.serialize_entry(key, zfs)?;
                 }
             } else if let Some(value) = self.report.figure(key) {
                 map.serialize_entry(key, value)?;
@@ -463,6 +578,7 @@ fn node_view<'a>(
     full: bool,
     now: DateTime<Utc>,
     hub: &Zone,
+    probe_diag: Option<db::ProbeDiagSummary>,
 ) -> NodeView<'a> {
     // The three capacities arrive in every `Metrics`. The stored figure follows the
     // reports a minute at a time and as the session ends, so it lags a disk mounted
@@ -481,6 +597,15 @@ fn node_view<'a>(
     // connected but not yet reporting, which is not a timestamp, so it falls
     // back to the stored value and "offline since" survives the gap.
     let last_seen = current.map(|a| a.last_seen).filter(|t| *t > 0).unwrap_or(node.last_seen);
+    let online = current.is_some();
+    let net_diag = crate::netdiag::diagnose_node(
+        online,
+        last_seen,
+        node.down_since,
+        node.mute_until,
+        now.timestamp(),
+        probe_diag,
+    );
     // Address and private notes never leave the panel. The token is not here at
     // all: the panel reads it from `node_token` as it shows the install command.
     let private = |value: &'a str| full.then_some(value);
@@ -565,14 +690,16 @@ fn node_view<'a>(
         month_used: traffic.month_used(&node.traffic_mode),
         mute_until: node.mute_until,
         name: &node.name,
+        net_diag,
         notify: full.then_some(node.notify),
-        online: current.is_some(),
+        online,
         os: &node.os,
         price: node.price,
         probe_extra: full.then_some(node.probe_extra),
         public: node.public,
         // Written by the operator for visitors, unlike `remark`.
         public_remark: &node.public_remark,
+        rbl_hits: crate::netdiag::parse_rbl_hits(&node.rbl_hits),
         remark: private(&node.remark),
         sla_30d: sla.0,
         sort: node.sort,
@@ -593,11 +720,14 @@ fn node_view<'a>(
     }
 }
 
-/// 60-second memory cache of 30-day SLA percentages and 30-day health bars.
+/// 60-second memory cache of 30-day SLA percentages, 30-day health bars, and
+/// 15-second probe blockage diagnosis summaries.
 #[derive(Default)]
 pub struct SlaCache {
     at_sec: i64,
     by_node: std::collections::HashMap<i64, db::NodeSla>,
+    diag_at_sec: i64,
+    diag_by_node: std::collections::HashMap<i64, db::ProbeDiagSummary>,
 }
 
 fn sla_for_nodes(
@@ -619,6 +749,20 @@ fn sla_for_nodes(
     fresh
 }
 
+fn diag_for_nodes(app: &App, now_sec: i64) -> std::collections::HashMap<i64, db::ProbeDiagSummary> {
+    if let Ok(cache) = app.sla_cache.read() {
+        if cache.diag_at_sec != 0 && (0..15).contains(&(now_sec - cache.diag_at_sec)) {
+            return cache.diag_by_node.clone();
+        }
+    }
+    let fresh = app.db.probe_diag_summary(now_sec).unwrap_or_default();
+    if let Ok(mut cache) = app.sla_cache.write() {
+        cache.diag_at_sec = now_sec;
+        cache.diag_by_node = fresh.clone();
+    }
+    fresh
+}
+
 /// Runs `f` on the views of every node the audience may see. One traffic query
 /// and one read of the agents for the whole list, since this is what every
 /// visitor to the public page loads; the views borrow from both, so the read is
@@ -635,6 +779,7 @@ fn with_visible_nodes<T>(
     let hub = app.db.hub_zone();
     let now = Utc::now();
     let sla = sla_for_nodes(app, now, &hub);
+    let diag = diag_for_nodes(app, now.timestamp());
     let agents = app.agents.read().unwrap_or_else(|e| e.into_inner());
     let none = Traffic::default();
     let views: Vec<_> = nodes
@@ -649,14 +794,75 @@ fn with_visible_nodes<T>(
                 full,
                 now,
                 &hub,
+                diag.get(&n.id).copied(),
             )
         })
         .collect();
     Ok(f(&views))
 }
 
+/// Renders node views for a non-admin RBAC sub-account (`operator` or `viewer`),
+/// granting visibility to both public and private nodes in `meta.allowed_groups`
+/// while withholding admin-only fields (`ip`, `remark`, `hostname`).
+fn with_scoped_nodes<T>(
+    app: &App,
+    meta: &db::SessionMeta,
+    f: impl FnOnce(&[NodeView<'_>]) -> T,
+) -> Result<T, anyhow::Error> {
+    let nodes = app.db.nodes()?;
+    let traffic = app.db.all_traffic();
+    let hub = app.db.hub_zone();
+    let now = Utc::now();
+    let sla = sla_for_nodes(app, now, &hub);
+    let diag = diag_for_nodes(app, now.timestamp());
+    let agents = app.agents.read().unwrap_or_else(|e| e.into_inner());
+    let none = Traffic::default();
+    let views: Vec<_> = nodes
+        .iter()
+        .filter(|n| meta.allows_group(&n.group))
+        .map(|n| {
+            node_view(
+                n,
+                agents.get(&n.id),
+                traffic.get(&n.id).unwrap_or(&none),
+                sla.get(&n.id).copied().unwrap_or((None, None)),
+                false,
+                now,
+                &hub,
+                diag.get(&n.id).copied(),
+            )
+        })
+        .collect();
+    Ok(f(&views))
+}
+
+fn scoped_snapshot(app: &App, meta: &db::SessionMeta) -> String {
+    #[derive(serde::Serialize)]
+    struct ScopedSnapshot<'a, 'b> {
+        admin: bool,
+        nodes: &'a [NodeView<'b>],
+    }
+    with_scoped_nodes(app, meta, |views| {
+        serde_json::to_string(&ScopedSnapshot { admin: false, nodes: views }).unwrap_or_default()
+    })
+    .unwrap_or_else(|_| r#"{"admin":false,"nodes":[]}"#.to_owned())
+}
+
 pub async fn nodes(State(app): State<Shared>, headers: HeaderMap) -> Response {
-    let full = !from_other_origin(&headers) && authed(&app, &headers);
+    let viewer = ViewerUser::from_headers(&app, &headers);
+    if let Some(ViewerUser(meta)) = &viewer {
+        if meta.role != "admin" {
+            return (
+                [
+                    (header::CONTENT_TYPE, "application/json"),
+                    (header::CACHE_CONTROL, "no-store, no-transform"),
+                ],
+                scoped_snapshot(&app, meta),
+            )
+                .into_response();
+        }
+    }
+    let full = viewer.is_some();
     if !full && !app.public_page() {
         return cors_public(answer(StatusCode::UNAUTHORIZED, "需要登录后查看"));
     }
@@ -708,35 +914,6 @@ fn default_hours() -> i64 {
     6
 }
 
-/// How many history windows are built concurrently.
-///
-/// `span` bounds what one request costs; this bounds how many may run,
-/// closing the same gap `main::RELAY_GATE` and `auth::PASSWORD_GATE` close on
-/// the other two paths an anonymous caller can make expensive. This is the most
-/// expensive of the three: a week of probe results is a scan of 98 ms at four
-/// 60-second probes and 486 ms at eight 10-second ones, growing with the probes
-/// the admin configured rather than with anything the caller sends.
-///
-/// The scans run on the database's read-only connection, so the agents' writes
-/// do not wait on them, and they serialise on that one connection instead. Four,
-/// because a fifth in flight buys no throughput and only lengthens the wait
-/// behind the others: what the number sets is how long a chart can wait, four
-/// scans of the slower kind being 2 s, while leaving room for several people
-/// opening charts simultaneously.
-///
-/// Refused rather than queued, as in `auth`: a queue admits the same flood,
-/// merely later, and each request waiting in it holds a blocking thread.
-///
-/// **This gate is ineffective without the `spawn_blocking` below.** The body of
-/// this handler never awaits, so a permit taken and dropped within it is held
-/// only while a worker thread is actually running the handler -- at most one per
-/// worker, three on this hub. Measured at eight: 120 concurrent requests, zero
-/// refusals, the panel still at 14 s. This is the same constraint
-/// `PASSWORD_CHECKS` is sized against, approached from the other side: not a
-/// value too high for the machine, but a handler that cannot hold more permits
-/// than the machine has threads. Moving the scan off the runtime is what makes
-/// "in flight" meaningful, and is what every other heavy query here already
-/// does.
 const HISTORY_SLOTS: usize = 4;
 static HISTORY_GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(HISTORY_SLOTS);
 
@@ -746,10 +923,11 @@ pub async fn metrics(
     Path(id): Path<i64>,
     Query(w): Query<Window>,
 ) -> Response {
-    let full = !from_other_origin(&headers) && authed(&app, &headers);
-    if !readable(&app, full, id) {
+    let viewer = ViewerUser::from_headers(&app, &headers);
+    if !readable_by(&app, viewer.as_ref(), id) {
         return cors_public(answer(StatusCode::UNAUTHORIZED, "需要登录后查看"));
     }
+    let authed_viewer = viewer.is_some();
     // After the two point lookups above, so an unauthorised caller is told so
     // rather than asked to retry later.
     let Ok(_permit) = HISTORY_GATE.try_acquire() else {
@@ -773,7 +951,7 @@ pub async fn metrics(
         Ok(body) => Json(body).into_response(),
         Err(e) => fail(e),
     };
-    if full { res } else { cors_public(res) }
+    if authed_viewer { res } else { cors_public(res) }
 }
 
 #[derive(Deserialize)]
@@ -792,8 +970,8 @@ pub async fn latency_matrix(
     headers: HeaderMap,
     Query(w): Query<MatrixWindow>,
 ) -> Response {
-    let full = !from_other_origin(&headers) && authed(&app, &headers);
-    if !full && !app.public_page() {
+    let viewer = ViewerUser::from_headers(&app, &headers);
+    if viewer.is_none() && !app.public_page() {
         return cors_public(answer(StatusCode::UNAUTHORIZED, "需要登录后查看"));
     }
     let Ok(_permit) = HISTORY_GATE.try_acquire() else {
@@ -801,7 +979,21 @@ pub async fn latency_matrix(
     };
     let hours = w.hours.clamp(1, app.db.retention_days() * 24);
     let now = Utc::now().timestamp();
-    let built = tokio::task::spawn_blocking(move || app.db.latency_matrix(hours, full, now)).await;
+    let built = tokio::task::spawn_blocking(move || match viewer {
+        Some(ViewerUser(meta)) if meta.role == "admin" => app.db.latency_matrix(hours, true, now),
+        Some(ViewerUser(meta)) => {
+            let allowed_ids: std::collections::HashSet<i64> = app
+                .db
+                .nodes()?
+                .into_iter()
+                .filter(|n| meta.allows_group(&n.group))
+                .map(|n| n.id)
+                .collect();
+            app.db.latency_matrix_filtered(hours, false, now, Some(&allowed_ids))
+        }
+        None => app.db.latency_matrix(hours, false, now),
+    })
+    .await;
     let res = match built.map_err(|e| anyhow::anyhow!(e)).and_then(|r| r) {
         Ok(body) => Json(body).into_response(),
         Err(e) => fail(e),
@@ -1092,6 +1284,15 @@ fn readable(app: &App, full: bool, id: i64) -> bool {
     full || (app.public_page() && app.db.node(id).ok().flatten().is_some_and(|n| n.public))
 }
 
+fn readable_by(app: &App, viewer: Option<&ViewerUser>, id: i64) -> bool {
+    match viewer {
+        Some(ViewerUser(meta)) if meta.role != "admin" => {
+            app.db.node(id).ok().flatten().is_some_and(|n| meta.allows_group(&n.group))
+        }
+        other => readable(app, other.is_some(), id),
+    }
+}
+
 /// Per-connection read buffer for both WebSocket surfaces. The 128 KiB default
 /// would be tens of megabytes across a few hundred agents, for frames a few
 /// hundred bytes long.
@@ -1211,33 +1412,44 @@ fn live_gzip(app: &App) -> axum::body::Bytes {
 
 /// Drops the cached frames so the next push rebuilds. Without it a node just
 /// added in the panel would disappear from the list until the frame expires.
-fn invalidate_snapshot(app: &App) {
+pub(crate) fn invalidate_snapshot(app: &App) {
     for frame in write_snapshot(app).iter_mut() {
         frame.at = 0;
     }
     if let Ok(mut sla) = app.sla_cache.write() {
         sla.at_sec = 0;
+        sla.diag_at_sec = 0;
     }
 }
 
 /// What one tick of a browser stream may send: the admin frame while the session
 /// that opened it remains live, the public frame while the status page remains
 /// open to anonymous callers, and nothing once either ceases to hold.
-///
-/// Both are checked every tick rather than at the handshake alone, because a
-/// socket outlives both answers. The admin frame carries every node's address
-/// and private notes, so one outliving its session would keep disclosing them
-/// after the session was revoked -- the gap `reset_token` closes on the agent
-/// side by dropping its sender. The public frame is what an operator withdraws by
-/// switching the status page off, and a socket opened a minute earlier would
-/// continue sending it for as long as the tab stayed open: `live_ws` refuses new
-/// anonymous connections from that moment and `nodes` answers them 401, leaving
-/// this the only remaining route. Whatever the handshake tested must be tested
-/// here as well.
 fn stream_audience(app: &App, session: Option<&str>) -> Option<bool> {
     match session {
-        Some(hash) => app.db.session_valid(hash).then_some(true),
+        Some(hash) => app.db.session_meta(hash).map(|m| m.role == "admin"),
         None => app.public_page().then_some(false),
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum LiveAudience {
+    Public,
+    Admin,
+    Scoped(db::SessionMeta),
+}
+
+fn resolve_live_audience(app: &App, session: Option<&str>) -> Option<LiveAudience> {
+    match session {
+        Some(hash) => {
+            let meta = app.db.session_meta(hash)?;
+            if meta.role == "admin" {
+                Some(LiveAudience::Admin)
+            } else {
+                Some(LiveAudience::Scoped(meta))
+            }
+        }
+        None => stream_audience(app, None).map(|_| LiveAudience::Public),
     }
 }
 
@@ -1253,24 +1465,11 @@ pub struct Stream {
     delta: Option<String>,
 }
 
-/// How many anonymous streams may be open at once. The fourth bound of the
-/// anonymous paths, beside `HISTORY_GATE`, `main::RELAY_GATE` and
-/// `auth::PASSWORD_GATE`: a stream holds a descriptor and a task for as long as
-/// its page stays open, and at a hundred nodes sends about 7 KB/s of compressed
-/// frames, 55 KB/s to a page that does not ask for gzip. A thousand pages are
-/// 7 to 55 MB/s outbound. Beyond it a page falls back to polling `/api/nodes`,
-/// whose rendered frame every viewer shares.
 const PUBLIC_STREAMS: usize = 1000;
 static PUBLIC_STREAM_GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(PUBLIC_STREAMS);
 
-/// A send that blocks this long has no reader left: the pages treat 10 s
-/// without a frame as a lost stream and open another. A peer that vanished
-/// without a FIN would otherwise keep its slot until TCP gives up, about
-/// 15 minutes.
 const SEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// The slot a new stream holds until it ends. A session is the operator's own
-/// and is not counted, so whoever holds one can always open the panel.
 fn stream_slot(session: Option<&str>) -> Result<Option<tokio::sync::SemaphorePermit<'static>>, ()> {
     if session.is_some() {
         return Ok(None);
@@ -1278,14 +1477,6 @@ fn stream_slot(session: Option<&str>) -> Result<Option<tokio::sync::SemaphorePer
     PUBLIC_STREAM_GATE.try_acquire().map(Some).map_err(|_| ())
 }
 
-/// Whom a stream handshake speaks for: `Some(Some(digest))` for a session,
-/// `Some(None)` for a visitor, `None` for one the closed status page turns away.
-///
-/// The digest rather than the result: signing out must reach a stream already
-/// running, and only the row it names can report whether it has.
-/// A sibling subdomain's script opens this with the cookie too, and a WebSocket
-/// is not held back by CORS: it would read the admin frame. Such a handshake is
-/// answered as an anonymous one.
 fn stream_viewer(app: &App, headers: &HeaderMap) -> Option<Option<String>> {
     let session = current_session(headers)
         .filter(|_| !from_other_origin(headers))
@@ -1293,9 +1484,6 @@ fn stream_viewer(app: &App, headers: &HeaderMap) -> Option<Option<String>> {
     (session.is_some() || app.public_page()).then_some(session)
 }
 
-/// Live stream for the browser. Each connection runs its own timer -- simpler to
-/// reason about than a fan-out channel -- over a shared snapshot, so a timer
-/// costs no more than a send.
 pub async fn live_ws(
     State(app): State<Shared>,
     headers: HeaderMap,
@@ -1391,11 +1579,32 @@ async fn stream_live(app: Shared, mut socket: WebSocket, session: Option<String>
                 },
             }
         }
-        let Some(full) = stream_audience(&app, session.as_deref()) else { break };
-        let frame = if gzip {
-            Message::Binary(live_gzip_for(&app, full))
-        } else {
-            Message::Text(live_snapshot(&app, full))
+        let Some(audience) = resolve_live_audience(&app, session.as_deref()) else { break };
+        let frame = match audience {
+            LiveAudience::Public => {
+                if gzip {
+                    Message::Binary(live_gzip_for(&app, false))
+                } else {
+                    Message::Text(live_snapshot(&app, false))
+                }
+            }
+            LiveAudience::Admin => {
+                if gzip {
+                    Message::Binary(live_gzip_for(&app, true))
+                } else {
+                    Message::Text(live_snapshot(&app, true))
+                }
+            }
+            LiveAudience::Scoped(meta) => {
+                let text = scoped_snapshot(&app, &meta);
+                if gzip {
+                    let mut packed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+                    let _ = std::io::Write::write_all(&mut packed, text.as_bytes());
+                    Message::Binary(packed.finish().unwrap_or_default().into())
+                } else {
+                    Message::Text(text.into())
+                }
+            }
         };
         if !matches!(tokio::time::timeout(SEND_TIMEOUT, socket.send(frame)).await, Ok(Ok(()))) {
             break;
@@ -1485,10 +1694,14 @@ struct SlowMetricsDigest<'a> {
     gpus: Option<&'a [agent_ws::GpuInfo]>,
     mem_cached: Option<&'a serde_json::Number>,
     oom_kills: Option<&'a serde_json::Number>,
+    pve: Option<&'a agent_ws::PveInfo>,
     routes: Option<&'a [agent_ws::RouteInfo]>,
     services: Option<&'a [agent_ws::ServiceStatus]>,
     smart: Option<&'a [agent_ws::SmartInfo]>,
+    ssh_failed: Option<&'a serde_json::Number>,
     unlocks: Option<&'a [agent_ws::UnlockInfo]>,
+    ups: Option<&'a agent_ws::UpsInfo>,
+    zfs: Option<&'a [agent_ws::ZfsPool]>,
 }
 
 fn node_delta_hashes(v: &NodeView<'_>) -> (u64, u64) {
@@ -1524,6 +1737,7 @@ fn node_delta_hashes(v: &NodeView<'_>) -> (u64, u64) {
         month_start: &'b str,
         mute_until: i64,
         name: &'b str,
+        net_diag: &'b str,
         notify: Option<bool>,
         online: bool,
         os: &'b str,
@@ -1531,6 +1745,7 @@ fn node_delta_hashes(v: &NodeView<'_>) -> (u64, u64) {
         probe_extra: Option<i64>,
         public: bool,
         public_remark: &'b str,
+        rbl_hits: &'a [String],
         remark: Option<&'b str>,
         sla_30d: Option<f64>,
         sort: i64,
@@ -1577,10 +1792,14 @@ fn node_delta_hashes(v: &NodeView<'_>) -> (u64, u64) {
             gpus: r.gpus(),
             mem_cached: r.figure("mem_cached"),
             oom_kills: r.figure("oom_kills"),
+            pve: r.pve(),
             routes: r.routes(),
             services: r.services(),
             smart: r.smart(),
+            ssh_failed: r.figure("ssh_failed"),
             unlocks: r.unlocks(),
+            ups: r.ups(),
+            zfs: r.zfs(),
         }
     });
 
@@ -1618,6 +1837,7 @@ fn node_delta_hashes(v: &NodeView<'_>) -> (u64, u64) {
             month_start: v.month_start,
             mute_until: v.mute_until,
             name: v.name,
+            net_diag: v.net_diag,
             notify: v.notify,
             online: v.online,
             os: v.os,
@@ -1625,6 +1845,7 @@ fn node_delta_hashes(v: &NodeView<'_>) -> (u64, u64) {
             probe_extra: v.probe_extra,
             public: v.public,
             public_remark: v.public_remark,
+            rbl_hits: &v.rbl_hits,
             remark: v.remark,
             sla_30d: v.sla_30d,
             sort: v.sort,
@@ -1668,6 +1889,122 @@ struct DeltaState {
     incidents_hash: u64,
 }
 
+fn build_delta_frame_from_views(
+    views: &[NodeView<'_>],
+    incidents: &[db::IncidentRow],
+    inc_hash: u64,
+    now_ts: i64,
+    admin: bool,
+    state: &mut DeltaState,
+) -> String {
+    if !state.initialized {
+        state.initialized = true;
+        state.nodes.clear();
+        for v in views {
+            state.nodes.insert(v.id, node_delta_hashes(v));
+        }
+        state.incidents_hash = inc_hash;
+        #[derive(Serialize)]
+        struct SnapshotMsg<'a, 'b> {
+            #[serde(rename = "type")]
+            kind: &'static str,
+            admin: bool,
+            nodes: &'a [NodeView<'b>],
+            incidents: &'a [db::IncidentRow],
+        }
+        return serde_json::to_string(&SnapshotMsg {
+            kind: "snapshot",
+            admin,
+            nodes: views,
+            incidents,
+        })
+        .unwrap_or_default();
+    }
+
+    #[derive(Serialize)]
+    struct DeltaUpsert<'a, 'b> {
+        id: i64,
+        online: bool,
+        last_seen: i64,
+        last_seen_ago: Option<i64>,
+        mute_until: i64,
+        day_rx: i64,
+        day_tx: i64,
+        month_rx: i64,
+        month_tx: i64,
+        month_used: i64,
+        total_rx: i64,
+        total_tx: i64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        fast: Option<DeltaFast<'b>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        node: Option<&'a NodeView<'b>>,
+    }
+
+    #[derive(Serialize)]
+    struct DeltaMsg<'a, 'b> {
+        #[serde(rename = "type")]
+        kind: &'static str,
+        admin: bool,
+        ts: i64,
+        upserts: Vec<DeltaUpsert<'a, 'b>>,
+        removed: Vec<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        incidents: Option<&'a [db::IncidentRow]>,
+    }
+
+    let mut next_map = std::collections::HashMap::with_capacity(views.len());
+    let mut upserts = Vec::new();
+    for v in views {
+        let (slow_h, fast_h) = node_delta_hashes(v);
+        next_map.insert(v.id, (slow_h, fast_h));
+        match state.nodes.get(&v.id).copied() {
+            Some((prev_slow, prev_fast)) if prev_slow == slow_h && prev_fast == fast_h => {}
+            prev => {
+                let include_full_node = prev.is_none_or(|(prev_slow, _)| prev_slow != slow_h);
+                upserts.push(DeltaUpsert {
+                    id: v.id,
+                    online: v.online,
+                    last_seen: v.last_seen,
+                    last_seen_ago: v.last_seen_ago,
+                    mute_until: v.mute_until,
+                    day_rx: v.day_rx,
+                    day_tx: v.day_tx,
+                    month_rx: v.month_rx,
+                    month_tx: v.month_tx,
+                    month_used: v.month_used,
+                    total_rx: v.total_rx,
+                    total_tx: v.total_tx,
+                    fast: v.metrics.as_ref().map(|mv| DeltaFast::from_report(mv.report)),
+                    node: include_full_node.then_some(v),
+                });
+            }
+        }
+    }
+
+    let mut removed: Vec<i64> = state
+        .nodes
+        .keys()
+        .copied()
+        .filter(|id| !next_map.contains_key(id))
+        .collect();
+    removed.sort_unstable();
+    state.nodes = next_map;
+
+    let inc_changed = state.incidents_hash != inc_hash;
+    state.incidents_hash = inc_hash;
+
+    serde_json::to_string(&DeltaMsg {
+        kind: "delta",
+        admin,
+        ts: now_ts,
+        upserts,
+        removed,
+        incidents: inc_changed.then_some(incidents),
+    })
+    .unwrap_or_default()
+}
+
 fn build_delta_frame(app: &App, full: bool, state: &mut DeltaState) -> String {
     let now_ts = Utc::now().timestamp();
     let incidents = app.db.public_incidents(None, now_ts).unwrap_or_default();
@@ -1676,112 +2013,20 @@ fn build_delta_frame(app: &App, full: bool, state: &mut DeltaState) -> String {
     let inc_hash = inc_hasher.0;
 
     with_visible_nodes(app, full, |views| {
-        if !state.initialized {
-            state.initialized = true;
-            state.nodes.clear();
-            for v in views {
-                state.nodes.insert(v.id, node_delta_hashes(v));
-            }
-            state.incidents_hash = inc_hash;
-            #[derive(Serialize)]
-            struct SnapshotMsg<'a, 'b> {
-                #[serde(rename = "type")]
-                kind: &'static str,
-                admin: bool,
-                nodes: &'a [NodeView<'b>],
-                incidents: &'a [db::IncidentRow],
-            }
-            return serde_json::to_string(&SnapshotMsg {
-                kind: "snapshot",
-                admin: full,
-                nodes: views,
-                incidents: &incidents,
-            })
-            .unwrap_or_default();
-        }
+        build_delta_frame_from_views(views, &incidents, inc_hash, now_ts, full, state)
+    })
+    .unwrap_or_default()
+}
 
-        #[derive(Serialize)]
-        struct DeltaUpsert<'a, 'b> {
-            id: i64,
-            online: bool,
-            last_seen: i64,
-            last_seen_ago: Option<i64>,
-            mute_until: i64,
-            day_rx: i64,
-            day_tx: i64,
-            month_rx: i64,
-            month_tx: i64,
-            month_used: i64,
-            total_rx: i64,
-            total_tx: i64,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            fast: Option<DeltaFast<'b>>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            node: Option<&'a NodeView<'b>>,
-        }
+fn build_scoped_delta_frame(app: &App, meta: &db::SessionMeta, state: &mut DeltaState) -> String {
+    let now_ts = Utc::now().timestamp();
+    let incidents = app.db.public_incidents(None, now_ts).unwrap_or_default();
+    let mut inc_hasher = Fnv1a::default();
+    let _ = serde_json::to_writer(&mut inc_hasher, &incidents);
+    let inc_hash = inc_hasher.0;
 
-        #[derive(Serialize)]
-        struct DeltaMsg<'a, 'b> {
-            #[serde(rename = "type")]
-            kind: &'static str,
-            admin: bool,
-            ts: i64,
-            upserts: Vec<DeltaUpsert<'a, 'b>>,
-            removed: Vec<i64>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            incidents: Option<&'a [db::IncidentRow]>,
-        }
-
-        let mut next_map = std::collections::HashMap::with_capacity(views.len());
-        let mut upserts = Vec::new();
-        for v in views {
-            let (slow_h, fast_h) = node_delta_hashes(v);
-            next_map.insert(v.id, (slow_h, fast_h));
-            match state.nodes.get(&v.id).copied() {
-                Some((prev_slow, prev_fast)) if prev_slow == slow_h && prev_fast == fast_h => {}
-                prev => {
-                    let include_full_node = prev.is_none_or(|(prev_slow, _)| prev_slow != slow_h);
-                    upserts.push(DeltaUpsert {
-                        id: v.id,
-                        online: v.online,
-                        last_seen: v.last_seen,
-                        last_seen_ago: v.last_seen_ago,
-                        mute_until: v.mute_until,
-                        day_rx: v.day_rx,
-                        day_tx: v.day_tx,
-                        month_rx: v.month_rx,
-                        month_tx: v.month_tx,
-                        month_used: v.month_used,
-                        total_rx: v.total_rx,
-                        total_tx: v.total_tx,
-                        fast: v.metrics.as_ref().map(|mv| DeltaFast::from_report(mv.report)),
-                        node: include_full_node.then_some(v),
-                    });
-                }
-            }
-        }
-
-        let mut removed: Vec<i64> = state
-            .nodes
-            .keys()
-            .copied()
-            .filter(|id| !next_map.contains_key(id))
-            .collect();
-        removed.sort_unstable();
-        state.nodes = next_map;
-
-        let inc_changed = state.incidents_hash != inc_hash;
-        state.incidents_hash = inc_hash;
-
-        serde_json::to_string(&DeltaMsg {
-            kind: "delta",
-            admin: full,
-            ts: now_ts,
-            upserts,
-            removed,
-            incidents: inc_changed.then_some(incidents.as_slice()),
-        })
-        .unwrap_or_default()
+    with_scoped_nodes(app, meta, |views| {
+        build_delta_frame_from_views(views, &incidents, inc_hash, now_ts, false, state)
     })
     .unwrap_or_default()
 }
@@ -1789,7 +2034,7 @@ fn build_delta_frame(app: &App, full: bool, state: &mut DeltaState) -> String {
 async fn stream_live_delta(app: Shared, mut socket: WebSocket, session: Option<String>, gzip: bool) {
     let mut rx = subscribe_live(&app);
     let mut state = DeltaState::default();
-    let mut prev_full: Option<bool> = None;
+    let mut prev_key: Option<(u8, String)> = None;
     let mut first = true;
     loop {
         if first {
@@ -1807,12 +2052,21 @@ async fn stream_live_delta(app: Shared, mut socket: WebSocket, session: Option<S
                 },
             }
         }
-        let Some(full) = stream_audience(&app, session.as_deref()) else { break };
-        if prev_full != Some(full) {
+        let Some(audience) = resolve_live_audience(&app, session.as_deref()) else { break };
+        let cur_key = match &audience {
+            LiveAudience::Public => (0u8, String::new()),
+            LiveAudience::Admin => (1u8, String::new()),
+            LiveAudience::Scoped(m) => (2u8, format!("{}:{}", m.role, m.allowed_groups)),
+        };
+        if prev_key.as_ref() != Some(&cur_key) {
             state = DeltaState::default();
-            prev_full = Some(full);
+            prev_key = Some(cur_key);
         }
-        let text = build_delta_frame(&app, full, &mut state);
+        let text = match &audience {
+            LiveAudience::Public => build_delta_frame(&app, false, &mut state),
+            LiveAudience::Admin => build_delta_frame(&app, true, &mut state),
+            LiveAudience::Scoped(meta) => build_scoped_delta_frame(&app, meta, &mut state),
+        };
         if text.is_empty() {
             continue;
         }
@@ -1983,8 +2237,8 @@ fn billing_error(currency: Option<&mut String>, cycle: Option<&mut String>) -> O
 }
 
 fn probe_config_error(watch_targets: Option<&mut String>, probe_extra: Option<i64>) -> Option<&'static str> {
-    if probe_extra.is_some_and(|v| !(0..=3).contains(&v)) {
-        return Some("扩展探测开关取值只能在 0 到 3 之间");
+    if probe_extra.is_some_and(|v| !(0..=15).contains(&v)) {
+        return Some("扩展探测开关取值只能在 0 到 15 之间");
     }
     if let Some(targets) = watch_targets {
         if targets.len() > 1024 || targets.chars().any(char::is_control) {
@@ -2129,10 +2383,20 @@ fn pins(node: &mut NodePatch) -> Option<&'static str> {
 }
 
 pub async fn me(State(app): State<Shared>, headers: HeaderMap) -> Response {
-    let full = !from_other_origin(&headers) && authed(&app, &headers);
+    let viewer = ViewerUser::from_headers(&app, &headers);
+    let authed_now = viewer.is_some();
+    let (role, username, allowed_groups) = match &viewer {
+        Some(ViewerUser(meta)) => (meta.role.clone(), meta.username.clone(), meta.allowed_groups_list()),
+        None => (String::new(), String::new(), Vec::new()),
+    };
+    let github = app.db.get("github_client_id").is_some_and(|v| !v.is_empty());
     let body = Json(json!({
-        "authed": full,
-        "github": app.db.get("github_client_id").is_some_and(|v| !v.is_empty()),
+        "authed": authed_now,
+        "role": role,
+        "username": username,
+        "allowed_groups": allowed_groups,
+        "github": github,
+        "github_enabled": github,
         "totp_enabled": crate::auth::totp_enabled(&app),
         "passkey_enabled": app.db.has_passkeys(),
         "oidc_enabled": crate::auth::oidc_enabled(&app),
@@ -2142,7 +2406,7 @@ pub async fn me(State(app): State<Shared>, headers: HeaderMap) -> Response {
         "history_days": app.db.retention_days(),
         "site": app.site,
     }));
-    if full { body.into_response() } else { cors_public(body) }
+    if authed_now { body.into_response() } else { cors_public(body) }
 }
 
 pub async fn create_node(
@@ -2371,13 +2635,76 @@ pub async fn close_register(_: Admin, State(app): State<Shared>) -> Response {
     }
 }
 
-pub async fn update_node(
-    _: Admin,
+fn is_mute_only_patch(p: &NodePatch) -> bool {
+    let NodePatch {
+        name,
+        public,
+        price,
+        currency,
+        billing_cycle,
+        expires_at,
+        remark,
+        public_remark,
+        traffic_limit,
+        traffic_base,
+        traffic_mode,
+        traffic_reset_day,
+        traffic_reset_time,
+        billing_timezone,
+        notify,
+        country_pin,
+        ipv4_pin,
+        ipv6_pin,
+        group,
+        mute_until,
+        watch_targets,
+        probe_extra,
+    } = p;
+    mute_until.is_some()
+        && name.is_none()
+        && public.is_none()
+        && price.is_none()
+        && currency.is_none()
+        && billing_cycle.is_none()
+        && expires_at.is_none()
+        && remark.is_none()
+        && public_remark.is_none()
+        && traffic_limit.is_none()
+        && traffic_base.is_none()
+        && traffic_mode.is_none()
+        && traffic_reset_day.is_none()
+        && traffic_reset_time.is_none()
+        && billing_timezone.is_none()
+        && notify.is_none()
+        && country_pin.is_none()
+        && ipv4_pin.is_none()
+        && ipv6_pin.is_none()
+        && group.is_none()
+        && watch_targets.is_none()
+        && probe_extra.is_none()
+}
+
+pub async fn update_node_as(
+    user: OperatorUser,
     State(app): State<Shared>,
     Path(id): Path<i64>,
     body: Result<Json<NodePatch>, JsonRejection>,
 ) -> Response {
     let Ok(Json(mut node)) = body else { return bad("节点数据格式不对") };
+    if user.0.role != "admin" {
+        if !is_mute_only_patch(&node) {
+            return answer(StatusCode::FORBIDDEN, "运维账号仅允许修改节点维护静默状态");
+        }
+        match app.db.node(id) {
+            Ok(Some(existing)) => {
+                if !user.0.allows_group(&existing.group) {
+                    return answer(StatusCode::FORBIDDEN, "无权操作未授权分组的节点");
+                }
+            }
+            Ok(None) => return no_such_node(),
+            Err(e) => return fail(e),
+        }
+    }
     if let Some(message) = patch_error(&mut node) {
         return bad(message);
     }
@@ -2393,6 +2720,16 @@ pub async fn update_node(
         Ok(false) => no_such_node(),
         Err(e) => fail(e),
     }
+}
+
+#[cfg(test)]
+pub async fn update_node(
+    _: Admin,
+    state: State<Shared>,
+    path: Path<i64>,
+    body: Result<Json<NodePatch>, JsonRejection>,
+) -> Response {
+    update_node_as(OperatorUser::admin(), state, path, body).await
 }
 
 /// What a batch may set: the settings the panel applies across a selection.
@@ -2473,9 +2810,9 @@ pub struct BatchActionRequest {
 }
 
 /// `POST /api/nodes/batch`: action-based batch management (`delete`,
-/// `set_public`, `set_group`, `set_notify`, `set_billing`).
-pub async fn batch_nodes(
-    _: Admin,
+/// `set_public`, `set_group`, `set_notify`, `set_billing`, `set_mute`).
+pub async fn batch_nodes_as(
+    user: OperatorUser,
     State(app): State<Shared>,
     body: Result<Json<BatchActionRequest>, JsonRejection>,
 ) -> Response {
@@ -2486,6 +2823,25 @@ pub async fn batch_nodes(
     req.ids.dedup();
     if req.ids.is_empty() {
         return bad("没有选中节点");
+    }
+    if user.0.role != "admin" {
+        if req.action != "set_mute" {
+            return answer(StatusCode::FORBIDDEN, "运维账号仅允许批量修改维护静默状态");
+        }
+        let all_nodes = match app.db.nodes() {
+            Ok(n) => n,
+            Err(e) => return fail(e),
+        };
+        let group_by_id: std::collections::HashMap<i64, String> =
+            all_nodes.into_iter().map(|n| (n.id, n.group)).collect();
+        for id in &req.ids {
+            let Some(group) = group_by_id.get(id) else {
+                return answer(StatusCode::NOT_FOUND, "有节点已被删除，没有做任何修改；刷新后重新选择");
+            };
+            if !user.0.allows_group(group) {
+                return answer(StatusCode::FORBIDDEN, "包含未授权分组的节点，拒绝批量操作");
+            }
+        }
     }
     if req.action == "delete" {
         let ids = req.ids;
@@ -2585,6 +2941,15 @@ pub async fn batch_nodes(
     }
 }
 
+#[cfg(test)]
+pub async fn batch_nodes(
+    _: Admin,
+    state: State<Shared>,
+    body: Result<Json<BatchActionRequest>, JsonRejection>,
+) -> Response {
+    batch_nodes_as(OperatorUser::admin(), state, body).await
+}
+
 #[derive(Deserialize)]
 pub struct Order {
     ids: Vec<i64>,
@@ -2678,6 +3043,15 @@ pub async fn patch_traffic(
     }
 }
 
+pub async fn ping_tasks_view(_: ViewerUser, State(app): State<Shared>) -> Response {
+    match app.db.ping_tasks() {
+        Ok(tasks) => Json(json!({"tasks": tasks})).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+#[cfg(test)]
+#[allow(dead_code)]
 pub async fn ping_tasks(_: Admin, State(app): State<Shared>) -> Response {
     match app.db.ping_tasks() {
         Ok(tasks) => Json(json!({"tasks": tasks})).into_response(),
@@ -2791,6 +3165,18 @@ fn normalize_icmp_target(raw: &str) -> Option<String> {
         return None;
     }
     Some(domain)
+}
+
+pub(crate) fn valid_probe_target(kind: &str, target: &str) -> bool {
+    if target.is_empty() || target.len() > MAX_TARGET || target.chars().any(char::is_control) {
+        return false;
+    }
+    match kind {
+        "http" => valid_http_target(target),
+        "icmp" => normalize_icmp_target(target).is_some(),
+        "tcp" => valid_target(target),
+        _ => false,
+    }
 }
 
 pub async fn save_ping_task(_: Admin, State(app): State<Shared>, Json(mut task): Json<PingTask>) -> Response {
@@ -2925,6 +3311,19 @@ const READABLE_SETTINGS: &[&str] = &[
     "touch_icon",
     "origin_cdn_only",
     "timezone",
+    "tsdb_compact",
+    "rbl_enable",
+    "backup_schedule",
+    "backup_hour",
+    "backup_target",
+    "backup_s3_endpoint",
+    "backup_s3_region",
+    "backup_s3_bucket",
+    "backup_s3_access_key",
+    "backup_s3_prefix",
+    "backup_webdav_url",
+    "backup_webdav_user",
+    "backup_telegram_chat_id",
 ];
 
 // ---- the database itself ----
@@ -3595,8 +3994,8 @@ pub async fn theme_config(
     headers: HeaderMap,
     Path(short): Path<String>,
 ) -> Response {
-    let full = !from_other_origin(&headers) && authed(&app, &headers);
-    if !full && !app.public_page() {
+    let viewer = ViewerUser::from_headers(&app, &headers);
+    if viewer.is_none() && !app.public_page() {
         return cors_public(answer(StatusCode::UNAUTHORIZED, "需要登录后查看"));
     }
     if !crate::frontend::valid_short(&short) {
@@ -3697,6 +4096,37 @@ pub async fn settings(
     // `retention_days()` already holds the default `prune` and the data page read,
     // so it answers here as well.
     out.insert("retention_days".into(), json!(app.db.retention_days().to_string()));
+    if out.get("tsdb_compact").and_then(Value::as_str).is_none_or(str::is_empty) {
+        out.insert("tsdb_compact".into(), json!("on"));
+    }
+    if out.get("rbl_enable").and_then(Value::as_str).is_none_or(str::is_empty) {
+        out.insert("rbl_enable".into(), json!("off"));
+    }
+    if out.get("backup_schedule").and_then(Value::as_str).is_none_or(str::is_empty) {
+        out.insert("backup_schedule".into(), json!("off"));
+    }
+    if out.get("backup_hour").and_then(Value::as_str).is_none_or(str::is_empty) {
+        out.insert("backup_hour".into(), json!("3"));
+    }
+    if out.get("backup_target").and_then(Value::as_str).is_none_or(str::is_empty) {
+        out.insert("backup_target".into(), json!("s3"));
+    }
+    out.insert(
+        "backup_last_at".into(),
+        json!(app.db.get("backup_last_at").and_then(|v| v.parse::<i64>().ok()).unwrap_or(0)),
+    );
+    out.insert("backup_last_status".into(), json!(app.db.get("backup_last_status").unwrap_or_default()));
+    for secret in [
+        "backup_s3_secret_key",
+        "backup_webdav_password",
+        "backup_telegram_token",
+        "backup_passphrase",
+    ] {
+        out.insert(
+            format!("{secret}_set"),
+            json!(app.db.get(secret).is_some_and(|v| !v.is_empty())),
+        );
+    }
     out.insert(
         "github_secret_set".into(),
         json!(app.db.get("github_client_secret").is_some_and(|v| !v.is_empty())),
@@ -3845,6 +4275,26 @@ fn setting_error(app: &App, key: &str, value: &Value) -> Option<String> {
         "origin_cdn_only" if !matches!(value, "" | "on" | "off") => {
             Some("源站只允许 CDN 访问：取值是 on 或 off".into())
         }
+        "tsdb_compact" if !matches!(value, "" | "on" | "off") => {
+            Some("Gorilla 时序压缩开关取值只能是 on 或 off".into())
+        }
+        "rbl_enable" if !matches!(value, "" | "on" | "off") => {
+            Some("全局 RBL 巡检开关取值只能是 on 或 off".into())
+        }
+        "backup_schedule" if !matches!(value, "" | "off" | "daily" | "weekly") => {
+            Some("自动备份计划只能是 off、daily 或 weekly".into())
+        }
+        "backup_hour" if !(value.is_empty() || value.parse::<u32>().is_ok_and(|h| h <= 23)) => {
+            Some("自动备份执行整点要在 0 到 23 之间".into())
+        }
+        "backup_target" if !matches!(value, "" | "s3" | "webdav" | "telegram") => {
+            Some("异地备份目标只能是 s3、webdav 或 telegram".into())
+        }
+        "backup_s3_endpoint" | "backup_webdav_url"
+            if !(value.trim().is_empty() || valid_public_https_url(value)) =>
+        {
+            Some("远端存储端点地址必须是合法的公网 https:// URL".into())
+        }
         // An unchanged value passes: the whole settings card is saved at once,
         // and a stored zone the host has since lost would otherwise refuse every
         // other field with it.
@@ -3854,7 +4304,17 @@ fn setting_error(app: &App, key: &str, value: &Value) -> Option<String> {
         k if k.starts_with("notify_") || matches!(k, "digest_schedule" | "digest_hour") => {
             crate::notify::setting_error(k, value)
         }
-        k if READABLE_SETTINGS.contains(&k) || matches!(k, "github_client_secret" | "oidc_client_secret") => {
+        k if READABLE_SETTINGS.contains(&k)
+            || matches!(
+                k,
+                "github_client_secret"
+                    | "oidc_client_secret"
+                    | "backup_s3_secret_key"
+                    | "backup_webdav_password"
+                    | "backup_telegram_token"
+                    | "backup_passphrase"
+            ) =>
+        {
             None
         }
         _ => Some(format!("没有这个设置项：{key}")),
@@ -4121,6 +4581,7 @@ pub async fn public_status_page(State(app): State<Shared>, Path(slug): Path<Stri
             "title": page.title,
             "subtitle": page.subtitle,
             "logo_url": page.logo_url,
+            "custom_domain": page.custom_domain,
             "show_hardware": page.show_hardware,
             "show_matrix": page.show_matrix,
         },
@@ -4129,6 +4590,22 @@ pub async fn public_status_page(State(app): State<Shared>, Path(slug): Path<Stri
         "incidents": incidents,
         "matrix": matrix,
     })))
+}
+
+/// `GET /api/status-pages/_host`: resolves the status page mapped to the
+/// incoming `Host` header (`custom_domain` CNAME).
+pub async fn status_page_by_host(State(app): State<Shared>, headers: HeaderMap) -> Response {
+    let raw_host = headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
+    let (host, _) = split_host_port(raw_host);
+    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty() {
+        return cors_public(answer(StatusCode::NOT_FOUND, "未绑定自定义域名状态页"));
+    }
+    match app.db.status_page_by_domain(&host) {
+        Ok(Some(page)) => public_status_page(State(app), Path(page.slug)).await,
+        Ok(None) => cors_public(answer(StatusCode::NOT_FOUND, "未绑定自定义域名状态页")),
+        Err(e) => cors_public(fail(e)),
+    }
 }
 
 /// `GET /api/status-pages/{slug}/rss.xml`: RSS 2.0 incident feed for `/s/{slug}`.
@@ -4215,6 +4692,8 @@ pub struct StatusPageBody {
     subtitle: String,
     #[serde(default)]
     logo_url: String,
+    #[serde(default)]
+    custom_domain: String,
     #[serde(default, deserialize_with = "string_or_csv_vec")]
     groups: String,
     #[serde(default, deserialize_with = "id_vec_or_csv")]
@@ -4251,6 +4730,26 @@ fn validate_status_page(body: StatusPageBody) -> Result<db::StatusPageInput, &'s
             return Err("Logo 地址必须是 https:// 链接、站内相对路径或 PNG/JPEG/WebP 图标");
         }
     }
+    let custom_domain = body
+        .custom_domain
+        .trim()
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .trim_end_matches('/')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if !custom_domain.is_empty() {
+        let ok = custom_domain.len() <= 253
+            && custom_domain.contains('.')
+            && !custom_domain.contains('/')
+            && !custom_domain.contains(':')
+            && custom_domain
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-'));
+        if !ok {
+            return Err("自定义域名格式不合法（请填写类似 status.example.com 的纯域名）");
+        }
+    }
     let groups: String = body
         .groups
         .split(',')
@@ -4273,6 +4772,7 @@ fn validate_status_page(body: StatusPageBody) -> Result<db::StatusPageInput, &'s
         node_ids: body.node_ids,
         show_hardware: body.show_hardware,
         show_matrix: body.show_matrix,
+        custom_domain,
     })
 }
 
@@ -4412,7 +4912,17 @@ pub async fn admin_create_incident(
         Err(msg) => return bad(msg),
     };
     match app.db.create_incident(&input) {
-        Ok(id) => Json(json!({ "ok": true, "id": id })).into_response(),
+        Ok(id) => {
+            crate::notify::fanout_incident(
+                app.clone(),
+                input.page_slug,
+                input.title,
+                input.status,
+                input.severity,
+                input.body,
+            );
+            Json(json!({ "ok": true, "id": id })).into_response()
+        }
         Err(e) => fail(e),
     }
 }
@@ -4429,7 +4939,17 @@ pub async fn admin_update_incident(
         Err(msg) => return bad(msg),
     };
     match app.db.update_incident(id, &input) {
-        Ok(true) => Json(json!({ "ok": true, "id": id })).into_response(),
+        Ok(true) => {
+            crate::notify::fanout_incident(
+                app.clone(),
+                input.page_slug,
+                input.title,
+                input.status,
+                input.severity,
+                input.body,
+            );
+            Json(json!({ "ok": true, "id": id })).into_response()
+        }
         Ok(false) => answer(StatusCode::NOT_FOUND, "事件不存在"),
         Err(e) => fail(e),
     }
@@ -4444,6 +4964,218 @@ pub async fn admin_delete_incident(
         Ok(true) => Json(json!({ "ok": true })).into_response(),
         Ok(false) => answer(StatusCode::NOT_FOUND, "事件不存在"),
         Err(e) => fail(e),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct StatusSubscribeBody {
+    #[serde(default)]
+    kind: String,
+    target: String,
+}
+
+fn valid_public_webhook_url(raw: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(raw) else { return false };
+    if url.scheme() != "https" {
+        return false;
+    }
+    let Some(host) = url.host_str() else { return false };
+    let bare = host.trim_start_matches('[').trim_end_matches(']').trim_end_matches('.');
+    let lower = bare.to_ascii_lowercase();
+    if lower.is_empty()
+        || lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower.ends_with(".local")
+        || lower.ends_with(".internal")
+    {
+        return false;
+    }
+    if let Ok(ip) = bare.parse::<IpAddr>() {
+        return agent_ws::public(ip.to_canonical());
+    }
+    lower.contains('.')
+}
+
+/// `POST /api/status-pages/{slug}/subscribe`: visitor self-service webhook subscription.
+pub async fn subscribe_status_page(
+    State(app): State<Shared>,
+    Path(slug): Path<String>,
+    body: Result<Json<StatusSubscribeBody>, JsonRejection>,
+) -> Response {
+    let slug = slug.trim().to_ascii_lowercase();
+    if !valid_slug(&slug) {
+        return cors_public(answer(StatusCode::NOT_FOUND, "状态页不存在"));
+    }
+    match app.db.status_page_by_slug(&slug) {
+        Ok(Some(_)) => {}
+        Ok(None) => return cors_public(answer(StatusCode::NOT_FOUND, "状态页不存在")),
+        Err(e) => return cors_public(fail(e)),
+    }
+    let Ok(Json(raw)) = body else { return cors_public(bad("订阅参数格式不对")) };
+    let kind = raw.kind.trim().to_ascii_lowercase();
+    let kind = if kind.is_empty() { "webhook" } else { kind.as_str() };
+    if kind != "webhook" {
+        return cors_public(bad("目前仅支持 webhook 类型的故障通知订阅"));
+    }
+    let target = raw.target.trim();
+    if target.len() > 1024 || !valid_public_webhook_url(target) {
+        return cors_public(bad("请输入合法的公网 HTTPS Webhook 地址"));
+    }
+    match app.db.create_status_subscriber(&slug, kind, target) {
+        Ok(id) => cors_public(Json(json!({ "ok": true, "id": id }))),
+        Err(e) => cors_public(fail(e)),
+    }
+}
+
+pub async fn admin_list_status_subscribers(_: Admin, State(app): State<Shared>) -> Response {
+    match app.db.status_subscribers(None) {
+        Ok(subscribers) => Json(json!({ "subscribers": subscribers })).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+pub async fn admin_delete_status_subscriber(
+    _: Admin,
+    State(app): State<Shared>,
+    Path(id): Path<i64>,
+) -> Response {
+    match app.db.delete_status_subscriber(id) {
+        Ok(true) => Json(json!({ "ok": true })).into_response(),
+        Ok(false) => answer(StatusCode::NOT_FOUND, "订阅记录不存在"),
+        Err(e) => fail(e),
+    }
+}
+
+// ---- B7: Passive Heartbeat Push Monitors (`/api/push/{token}`) ----
+
+#[derive(Deserialize)]
+pub struct PushMonitorBody {
+    name: String,
+    #[serde(default)]
+    group_name: String,
+    #[serde(default = "default_push_interval")]
+    interval_secs: i64,
+    #[serde(default = "default_push_grace")]
+    grace_secs: i64,
+    #[serde(default = "default_true_flag")]
+    notify: bool,
+}
+
+fn default_push_interval() -> i64 {
+    300
+}
+
+fn default_push_grace() -> i64 {
+    60
+}
+
+fn default_true_flag() -> bool {
+    true
+}
+
+#[derive(Deserialize)]
+pub struct PushPingQuery {
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    ping: Option<i64>,
+    #[serde(default)]
+    msg: String,
+}
+
+pub async fn list_push_monitors(user: ViewerUser, State(app): State<Shared>) -> Response {
+    let reveal = user.0.role == "admin";
+    match app.db.push_monitors(reveal) {
+        Ok(monitors) => Json(json!({ "monitors": monitors })).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+pub async fn create_push_monitor(
+    _: Admin,
+    State(app): State<Shared>,
+    body: Result<Json<PushMonitorBody>, JsonRejection>,
+) -> Response {
+    let Ok(Json(raw)) = body else { return bad("被动心跳监控参数格式不对") };
+    let name = raw.name.trim().to_owned();
+    if name.is_empty() || name.chars().count() > 80 || name.chars().any(char::is_control) {
+        return bad("监控名称不能为空，最多 80 个字，不能含控制字符");
+    }
+    let group_name = raw.group_name.trim().to_owned();
+    if group_name.chars().count() > 64 || group_name.chars().any(char::is_control) {
+        return bad("分组名称过长或包含控制字符");
+    }
+    let input = db::PushMonitorInput {
+        name,
+        group_name,
+        interval_secs: raw.interval_secs.clamp(15, 30 * 86_400),
+        grace_secs: raw.grace_secs.clamp(5, 86_400),
+        notify: raw.notify,
+    };
+    match app.db.create_push_monitor(&input) {
+        Ok((id, token)) => Json(json!({
+            "ok": true,
+            "id": id,
+            "token": token,
+            "push_url": format!("/api/push/{token}"),
+        }))
+        .into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+pub async fn delete_push_monitor(_: Admin, State(app): State<Shared>, Path(id): Path<i64>) -> Response {
+    match app.db.delete_push_monitor(id) {
+        Ok(true) => Json(json!({ "ok": true })).into_response(),
+        Ok(false) => answer(StatusCode::NOT_FOUND, "被动心跳监控不存在"),
+        Err(e) => fail(e),
+    }
+}
+
+/// `GET|POST /api/push/{token}`: external cron/backup script heartbeat check-in.
+pub async fn push_heartbeat(
+    State(app): State<Shared>,
+    Path(token): Path<String>,
+    Query(q): Query<PushPingQuery>,
+) -> Response {
+    let status = match q.status.trim().to_ascii_lowercase().as_str() {
+        "" | "ok" | "up" => "ok",
+        "fail" | "down" | "err" | "error" => "fail",
+        _ => "ok",
+    };
+    let ping = q.ping.map(|v| v.clamp(0, 600_000));
+    let msg: String = q.msg.trim().chars().filter(|c| !c.is_control()).take(200).collect();
+    let now = Utc::now().timestamp();
+    match app.db.record_push_ping(token.trim(), status, ping, &msg, now) {
+        Ok(Some((m, prev_down))) => {
+            if prev_down > 0 && status == "ok" && m.notify && app.db.get("notify_push").as_deref() != Some("off")
+            {
+                crate::notify::emit(
+                    &app,
+                    "push",
+                    &m.name,
+                    &m.group_name,
+                    format!("🟢 被动心跳已恢复：{}", m.name),
+                    format!("监控项「{}」已重新上报正常心跳。", m.name),
+                );
+            } else if status == "fail" && m.notify && app.db.get("notify_push").as_deref() != Some("off") {
+                crate::notify::emit(
+                    &app,
+                    "push",
+                    &m.name,
+                    &m.group_name,
+                    format!("🔴 被动心跳上报异常：{}", m.name),
+                    if msg.is_empty() {
+                        format!("监控项「{}」主动报告执行失败。", m.name)
+                    } else {
+                        format!("监控项「{}」报告异常：{}", m.name, msg)
+                    },
+                );
+            }
+            cors_public(Json(json!({ "ok": true, "status": status })))
+        }
+        Ok(None) => cors_public(answer(StatusCode::NOT_FOUND, "无效的心跳令牌")),
+        Err(e) => cors_public(fail(e)),
     }
 }
 

@@ -1,0 +1,1101 @@
+//! Declarative GitOps YAML / JSON configuration export & idempotent import
+//! engine (v5.0 C12).
+//!
+//! Includes a self-contained, zero-dependency indentation-aware YAML serializer
+//! and parser tailored to `serde_json::Value` so `hub/Cargo.toml` stays lean.
+
+use std::collections::HashMap;
+
+use anyhow::{anyhow, bail, Result};
+use axum::extract::{Query, State};
+use axum::http::{header, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use crate::api::{answer, err, BodyResult, Shared};
+use crate::auth::Admin;
+use crate::db::{
+    DomainWatchInput, Node, NodePatch, PingTask, PushMonitorInput, StatusPageInput,
+};
+
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+pub struct GitOpsConfig {
+    #[serde(default = "default_version")]
+    pub version: String,
+    #[serde(default)]
+    pub nodes: Vec<GitOpsNode>,
+    #[serde(default)]
+    pub ping_tasks: Vec<GitOpsPingTask>,
+    #[serde(default)]
+    pub domain_watches: Vec<GitOpsDomainWatch>,
+    #[serde(default)]
+    pub push_monitors: Vec<GitOpsPushMonitor>,
+    #[serde(default)]
+    pub status_pages: Vec<GitOpsStatusPage>,
+}
+
+fn default_version() -> String {
+    "5.0".into()
+}
+fn yes() -> bool {
+    true
+}
+fn default_currency() -> String {
+    "USD".into()
+}
+fn default_cycle() -> String {
+    "monthly".into()
+}
+fn default_base() -> u32 {
+    1024
+}
+fn default_mode() -> String {
+    "sum".into()
+}
+fn default_day() -> u32 {
+    1
+}
+fn default_tcp() -> String {
+    "tcp".into()
+}
+fn default_interval() -> i64 {
+    60
+}
+fn default_https_port() -> u16 {
+    443
+}
+fn default_watch_interval() -> i64 {
+    3600
+}
+fn default_alert_days() -> i64 {
+    14
+}
+fn default_push_interval() -> i64 {
+    300
+}
+fn default_push_grace() -> i64 {
+    60
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct GitOpsNode {
+    pub name: String,
+    #[serde(default)]
+    pub group: String,
+    #[serde(default = "yes")]
+    pub public: bool,
+    #[serde(default)]
+    pub price: f64,
+    #[serde(default = "default_currency")]
+    pub currency: String,
+    #[serde(default = "default_cycle")]
+    pub billing_cycle: String,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+    #[serde(default)]
+    pub public_remark: String,
+    #[serde(default)]
+    pub traffic_limit: i64,
+    #[serde(default = "default_base")]
+    pub traffic_base: u32,
+    #[serde(default = "default_mode")]
+    pub traffic_mode: String,
+    #[serde(default = "default_day")]
+    pub traffic_reset_day: u32,
+    #[serde(default)]
+    pub notify: bool,
+    #[serde(default)]
+    pub watch_targets: String,
+    #[serde(default)]
+    pub probe_extra: i64,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct GitOpsPingTask {
+    pub name: String,
+    pub target: String,
+    #[serde(default = "default_tcp")]
+    pub kind: String,
+    #[serde(default = "default_interval")]
+    pub interval: i64,
+    #[serde(default)]
+    pub auto_join: bool,
+    #[serde(default)]
+    pub expect_code: i64,
+    #[serde(default)]
+    pub expect_keyword: String,
+    #[serde(default)]
+    pub nodes: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct GitOpsDomainWatch {
+    pub name: String,
+    pub domain: String,
+    #[serde(default = "default_https_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub expect_dns: String,
+    #[serde(default = "default_watch_interval", alias = "check_interval")]
+    pub interval_secs: i64,
+    #[serde(default = "default_alert_days")]
+    pub alert_days: i64,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct GitOpsPushMonitor {
+    pub name: String,
+    #[serde(default)]
+    pub group_name: String,
+    #[serde(default = "default_push_interval", alias = "interval_s")]
+    pub interval_secs: i64,
+    #[serde(default = "default_push_grace", alias = "grace_s")]
+    pub grace_secs: i64,
+    #[serde(default = "yes")]
+    pub notify: bool,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct GitOpsStatusPage {
+    pub slug: String,
+    pub title: String,
+    #[serde(default)]
+    pub subtitle: String,
+    #[serde(default)]
+    pub logo_url: String,
+    #[serde(default)]
+    pub groups: String,
+    #[serde(default)]
+    pub nodes: Vec<String>,
+    #[serde(default)]
+    pub show_hardware: bool,
+    #[serde(default = "yes")]
+    pub show_matrix: bool,
+    #[serde(default)]
+    pub custom_domain: String,
+}
+
+// ---- Pure-Rust YAML Serializer & Parser ----
+
+fn needs_yaml_quotes(s: &str) -> bool {
+    if s.is_empty() {
+        return true;
+    }
+    if s.starts_with(' ') || s.ends_with(' ') {
+        return true;
+    }
+    if matches!(
+        s.to_ascii_lowercase().as_str(),
+        "true" | "false" | "null" | "~" | "yes" | "no" | "on" | "off"
+    ) {
+        return true;
+    }
+    if s.parse::<i64>().is_ok() || s.parse::<f64>().is_ok() {
+        return true;
+    }
+    s.chars().any(|c| {
+        c.is_control()
+            || matches!(
+                c,
+                ':' | '#' | '"' | '\'' | '[' | ']' | '{' | '}' | ',' | '&' | '*' | '!' | '|'
+                    | '>' | '%' | '@' | '`' | '-' | '?'
+            )
+    })
+}
+
+fn yaml_scalar(v: &Value) -> String {
+    match v {
+        Value::Null => "null".into(),
+        Value::Bool(b) => b.to_string(),
+        Value::Number(n) => n.to_string(),
+        Value::String(s) => {
+            if !needs_yaml_quotes(s) {
+                s.clone()
+            } else {
+                let mut out = String::with_capacity(s.len() + 2);
+                out.push('"');
+                for ch in s.chars() {
+                    match ch {
+                        '"' => out.push_str("\\\""),
+                        '\\' => out.push_str("\\\\"),
+                        '\n' => out.push_str("\\n"),
+                        '\r' => out.push_str("\\r"),
+                        '\t' => out.push_str("\\t"),
+                        c => out.push(c),
+                    }
+                }
+                out.push('"');
+                out
+            }
+        }
+        Value::Array(_) => "[]".into(),
+        Value::Object(_) => "{}".into(),
+    }
+}
+
+fn write_yaml_value(out: &mut String, val: &Value, indent: usize) {
+    let pad = " ".repeat(indent);
+    match val {
+        Value::Object(map) => {
+            if map.is_empty() {
+                out.push_str("{}\n");
+                return;
+            }
+            for (k, v) in map {
+                out.push_str(&pad);
+                out.push_str(k);
+                match v {
+                    Value::Object(sub) if !sub.is_empty() => {
+                        out.push_str(":\n");
+                        write_yaml_value(out, v, indent + 2);
+                    }
+                    Value::Array(arr) if !arr.is_empty() => {
+                        out.push_str(":\n");
+                        write_yaml_value(out, v, indent + 2);
+                    }
+                    _ => {
+                        out.push_str(": ");
+                        out.push_str(&yaml_scalar(v));
+                        out.push('\n');
+                    }
+                }
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                match item {
+                    Value::Object(map) if !map.is_empty() => {
+                        let mut iter = map.iter();
+                        if let Some((first_k, first_v)) = iter.next() {
+                            out.push_str(&pad);
+                            out.push_str("- ");
+                            out.push_str(first_k);
+                            match first_v {
+                                Value::Object(s) if !s.is_empty() => {
+                                    out.push_str(":\n");
+                                    write_yaml_value(out, first_v, indent + 4);
+                                }
+                                Value::Array(a) if !a.is_empty() => {
+                                    out.push_str(":\n");
+                                    write_yaml_value(out, first_v, indent + 4);
+                                }
+                                _ => {
+                                    out.push_str(": ");
+                                    out.push_str(&yaml_scalar(first_v));
+                                    out.push('\n');
+                                }
+                            }
+                            let inner_pad = " ".repeat(indent + 2);
+                            for (k, v) in iter {
+                                out.push_str(&inner_pad);
+                                out.push_str(k);
+                                match v {
+                                    Value::Object(s) if !s.is_empty() => {
+                                        out.push_str(":\n");
+                                        write_yaml_value(out, v, indent + 4);
+                                    }
+                                    Value::Array(a) if !a.is_empty() => {
+                                        out.push_str(":\n");
+                                        write_yaml_value(out, v, indent + 4);
+                                    }
+                                    _ => {
+                                        out.push_str(": ");
+                                        out.push_str(&yaml_scalar(v));
+                                        out.push('\n');
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {
+                        out.push_str(&pad);
+                        out.push_str("- ");
+                        out.push_str(&yaml_scalar(item));
+                        out.push('\n');
+                    }
+                }
+            }
+        }
+        _ => {
+            out.push_str(&yaml_scalar(val));
+            out.push('\n');
+        }
+    }
+}
+
+pub fn to_yaml_string<T: Serialize>(value: &T) -> Result<String> {
+    let json_val = serde_json::to_value(value)?;
+    let mut out = String::from("# Lee-Probe v5.0 Declarative GitOps Configuration\n");
+    write_yaml_value(&mut out, &json_val, 0);
+    Ok(out)
+}
+
+#[derive(Debug, Clone)]
+struct YamlLine {
+    indent: usize,
+    text: String,
+}
+
+fn strip_yaml_comment(raw: &str) -> String {
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    let mut out = String::with_capacity(raw.len());
+    for (idx, ch) in raw.char_indices() {
+        if escaped {
+            escaped = false;
+            out.push(ch);
+            continue;
+        }
+        if in_double && ch == '\\' {
+            escaped = true;
+            out.push(ch);
+            continue;
+        }
+        if ch == '\'' && !in_double {
+            in_single = !in_single;
+            out.push(ch);
+            continue;
+        }
+        if ch == '"' && !in_single {
+            in_double = !in_double;
+            out.push(ch);
+            continue;
+        }
+        if ch == '#' && !in_single && !in_double {
+            if idx == 0 || raw[..idx].ends_with(char::is_whitespace) {
+                break;
+            }
+        }
+        out.push(ch);
+    }
+    out.trim_end().to_owned()
+}
+
+fn preprocess_yaml(input: &str) -> Result<Vec<YamlLine>> {
+    let mut lines = Vec::new();
+    for (line_no, raw) in input.lines().enumerate() {
+        let cleaned = strip_yaml_comment(raw);
+        let trimmed = cleaned.trim();
+        if trimmed.is_empty() || trimmed == "---" || trimmed == "..." {
+            continue;
+        }
+        let mut indent = 0usize;
+        for b in cleaned.bytes() {
+            if b == b' ' {
+                indent += 1;
+            } else if b == b'\t' {
+                bail!("YAML 第 {} 行包含 Tab 缩进，请改用空格", line_no + 1);
+            } else {
+                break;
+            }
+        }
+        lines.push(YamlLine {
+            indent,
+            text: cleaned[indent..].to_owned(),
+        });
+    }
+    Ok(lines)
+}
+
+fn split_key_value(line: &str) -> Option<(&str, &str)> {
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    let bytes = line.as_bytes();
+    for (i, ch) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if in_double && ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        if ch == '\'' && !in_double {
+            in_single = !in_single;
+        } else if ch == '"' && !in_single {
+            in_double = !in_double;
+        } else if ch == ':' && !in_single && !in_double {
+            if i + 1 == bytes.len() || bytes[i + 1] == b' ' {
+                let key = line[..i].trim();
+                let val = line[i + 1..].trim();
+                if !key.is_empty() {
+                    return Some((key, val));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn unquote_yaml_str(s: &str) -> Result<String> {
+    if s.len() >= 2 && s.starts_with('"') && s.ends_with('"') {
+        let inner = &s[1..s.len() - 1];
+        let mut out = String::with_capacity(inner.len());
+        let mut chars = inner.chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                match chars.next() {
+                    Some('"') => out.push('"'),
+                    Some('\\') => out.push('\\'),
+                    Some('n') => out.push('\n'),
+                    Some('r') => out.push('\r'),
+                    Some('t') => out.push('\t'),
+                    Some(other) => {
+                        out.push('\\');
+                        out.push(other);
+                    }
+                    None => bail!("unterminated escape in YAML string"),
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        return Ok(out);
+    }
+    if s.len() >= 2 && s.starts_with('\'') && s.ends_with('\'') {
+        return Ok(s[1..s.len() - 1].replace("''", "'"));
+    }
+    Ok(s.to_owned())
+}
+
+fn parse_yaml_scalar(raw: &str) -> Result<Value> {
+    let s = raw.trim();
+    if s == "[]" {
+        return Ok(Value::Array(Vec::new()));
+    }
+    if s == "{}" {
+        return Ok(Value::Object(Map::new()));
+    }
+    if s.starts_with('[') && s.ends_with(']') {
+        let inner = s[1..s.len() - 1].trim();
+        if inner.is_empty() {
+            return Ok(Value::Array(Vec::new()));
+        }
+        let mut items = Vec::new();
+        let mut cur = String::new();
+        let mut in_q = false;
+        let mut q_char = '\0';
+        for ch in inner.chars() {
+            if in_q {
+                cur.push(ch);
+                if ch == q_char {
+                    in_q = false;
+                }
+            } else if ch == '"' || ch == '\'' {
+                in_q = true;
+                q_char = ch;
+                cur.push(ch);
+            } else if ch == ',' {
+                items.push(parse_yaml_scalar(cur.trim())?);
+                cur.clear();
+            } else {
+                cur.push(ch);
+            }
+        }
+        if !cur.trim().is_empty() {
+            items.push(parse_yaml_scalar(cur.trim())?);
+        }
+        return Ok(Value::Array(items));
+    }
+    if (s.starts_with('"') && s.ends_with('"')) || (s.starts_with('\'') && s.ends_with('\'')) {
+        return Ok(Value::String(unquote_yaml_str(s)?));
+    }
+    match s {
+        "null" | "~" | "" => return Ok(Value::Null),
+        "true" => return Ok(Value::Bool(true)),
+        "false" => return Ok(Value::Bool(false)),
+        _ => {}
+    }
+    if let Ok(i) = s.parse::<i64>() {
+        return Ok(Value::Number(i.into()));
+    }
+    if let Ok(f) = s.parse::<f64>() {
+        if let Some(n) = serde_json::Number::from_f64(f) {
+            return Ok(Value::Number(n));
+        }
+    }
+    Ok(Value::String(s.to_owned()))
+}
+
+fn parse_yaml_block(lines: &[YamlLine], pos: &mut usize, min_indent: usize, depth: usize) -> Result<Value> {
+    if depth > 32 {
+        bail!("YAML 嵌套层级过深");
+    }
+    if *pos >= lines.len() || lines[*pos].indent < min_indent {
+        return Ok(Value::Null);
+    }
+    let block_indent = lines[*pos].indent;
+    if lines[*pos].text == "-" || lines[*pos].text.starts_with("- ") {
+        let mut arr = Vec::new();
+        while *pos < lines.len() && lines[*pos].indent == block_indent {
+            let line = &lines[*pos].text;
+            if line == "-" {
+                *pos += 1;
+                arr.push(parse_yaml_block(lines, pos, block_indent + 1, depth + 1)?);
+            } else if let Some(rest) = line.strip_prefix("- ") {
+                let rest = rest.trim();
+                if let Some((k, v)) = split_key_value(rest) {
+                    let key = unquote_yaml_str(k)?;
+                    let mut map = Map::new();
+                    *pos += 1;
+                    let val = if v.is_empty() {
+                        parse_yaml_block(lines, pos, block_indent + 2, depth + 1)?
+                    } else {
+                        parse_yaml_scalar(v)?
+                    };
+                    map.insert(key, val);
+                    while *pos < lines.len() && lines[*pos].indent > block_indent {
+                        let sub_indent = lines[*pos].indent;
+                        let sub_text = lines[*pos].text.clone();
+                        let Some((sk, sv)) = split_key_value(&sub_text) else {
+                            bail!("YAML 列表对象字段格式错误: {sub_text}");
+                        };
+                        let skey = unquote_yaml_str(sk)?;
+                        *pos += 1;
+                        let sval = if sv.is_empty() {
+                            parse_yaml_block(lines, pos, sub_indent + 1, depth + 1)?
+                        } else {
+                            parse_yaml_scalar(sv)?
+                        };
+                        map.insert(skey, sval);
+                    }
+                    arr.push(Value::Object(map));
+                } else {
+                    *pos += 1;
+                    arr.push(parse_yaml_scalar(rest)?);
+                }
+            } else {
+                break;
+            }
+        }
+        Ok(Value::Array(arr))
+    } else {
+        let mut map = Map::new();
+        while *pos < lines.len() && lines[*pos].indent == block_indent {
+            let line = lines[*pos].text.clone();
+            if line == "-" || line.starts_with("- ") {
+                break;
+            }
+            let Some((k, v)) = split_key_value(&line) else {
+                bail!("YAML 键值对格式错误: {line}");
+            };
+            let key = unquote_yaml_str(k)?;
+            *pos += 1;
+            let val = if v.is_empty() {
+                parse_yaml_block(lines, pos, block_indent + 1, depth + 1)?
+            } else {
+                parse_yaml_scalar(v)?
+            };
+            map.insert(key, val);
+        }
+        Ok(Value::Object(map))
+    }
+}
+
+pub fn parse_yaml_or_json(format_hint: &str, content: &str) -> Result<GitOpsConfig> {
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        bail!("配置内容不能为空");
+    }
+    if format_hint.eq_ignore_ascii_case("json") || trimmed.starts_with('{') {
+        let cfg: GitOpsConfig =
+            serde_json::from_str(trimmed).map_err(|e| anyhow!("JSON 解析失败: {e}"))?;
+        return Ok(cfg);
+    }
+    let lines = preprocess_yaml(trimmed)?;
+    if lines.is_empty() {
+        return Ok(GitOpsConfig::default());
+    }
+    let mut pos = 0usize;
+    let val = parse_yaml_block(&lines, &mut pos, 0, 0)?;
+    serde_json::from_value(val).map_err(|e| anyhow!("YAML 结构校验失败: {e}"))
+}
+
+// ---- Export / Import Engine ----
+
+pub fn build_export_config(app: &Shared) -> Result<GitOpsConfig> {
+    let nodes = app.db.nodes()?;
+    let id_to_name: HashMap<i64, String> = nodes.iter().map(|n| (n.id, n.name.clone())).collect();
+
+    let git_nodes = nodes
+        .iter()
+        .map(|n| GitOpsNode {
+            name: n.name.clone(),
+            group: n.group.clone(),
+            public: n.public,
+            price: n.price,
+            currency: n.currency.clone(),
+            billing_cycle: n.billing_cycle.clone(),
+            expires_at: n.expires_at.clone(),
+            public_remark: n.public_remark.clone(),
+            traffic_limit: n.traffic_limit,
+            traffic_base: n.traffic_base,
+            traffic_mode: n.traffic_mode.clone(),
+            traffic_reset_day: n.traffic_reset_day,
+            notify: n.notify,
+            watch_targets: n.watch_targets.clone(),
+            probe_extra: n.probe_extra,
+        })
+        .collect();
+
+    let ping_tasks = app
+        .db
+        .ping_tasks()?
+        .into_iter()
+        .map(|t| GitOpsPingTask {
+            name: t.name,
+            target: t.target,
+            kind: t.kind,
+            interval: t.interval,
+            auto_join: t.auto_join,
+            expect_code: t.expect_code,
+            expect_keyword: t.expect_keyword,
+            nodes: t
+                .nodes
+                .into_iter()
+                .filter_map(|nid| id_to_name.get(&nid).cloned())
+                .collect(),
+        })
+        .collect();
+
+    let domain_watches = app
+        .db
+        .domain_watches()?
+        .into_iter()
+        .map(|w| GitOpsDomainWatch {
+            name: w.name,
+            domain: w.domain,
+            port: w.port,
+            expect_dns: w.expect_dns,
+            interval_secs: w.interval_secs,
+            alert_days: w.alert_days,
+        })
+        .collect();
+
+    let push_monitors = app
+        .db
+        .push_monitors(false)?
+        .into_iter()
+        .map(|p| GitOpsPushMonitor {
+            name: p.name,
+            group_name: p.group_name,
+            interval_secs: p.interval_secs,
+            grace_secs: p.grace_secs,
+            notify: p.notify,
+        })
+        .collect();
+
+    let status_pages = app
+        .db
+        .status_pages()?
+        .into_iter()
+        .map(|sp| GitOpsStatusPage {
+            slug: sp.slug,
+            title: sp.title,
+            subtitle: sp.subtitle,
+            logo_url: sp.logo_url,
+            groups: sp.groups,
+            nodes: sp
+                .node_ids
+                .into_iter()
+                .filter_map(|nid| id_to_name.get(&nid).cloned())
+                .collect(),
+            show_hardware: sp.show_hardware,
+            show_matrix: sp.show_matrix,
+            custom_domain: sp.custom_domain,
+        })
+        .collect();
+
+    Ok(GitOpsConfig {
+        version: "5.0".into(),
+        nodes: git_nodes,
+        ping_tasks,
+        domain_watches,
+        push_monitors,
+        status_pages,
+    })
+}
+
+pub fn apply_gitops_config(app: &Shared, cfg: GitOpsConfig) -> Result<serde_json::Value> {
+    if cfg.nodes.len() > 500
+        || cfg.ping_tasks.len() > 256
+        || cfg.domain_watches.len() > 128
+        || cfg.push_monitors.len() > 128
+        || cfg.status_pages.len() > 32
+    {
+        bail!("GitOps 配置条目数量超出安全上限");
+    }
+
+    let existing_nodes = app.db.nodes()?;
+    let mut name_to_node_id: HashMap<String, i64> =
+        existing_nodes.into_iter().map(|n| (n.name, n.id)).collect();
+
+    let mut applied_nodes = 0usize;
+    for gn in cfg.nodes {
+        let name = gn.name.trim().to_owned();
+        if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
+            bail!("节点名称不合法: {name}");
+        }
+        if !(0..=15).contains(&gn.probe_extra) {
+            bail!("节点 {name} 的 probe_extra 必须在 0-15 之间");
+        }
+        let base = if gn.traffic_base == 1000 { 1000 } else { 1024 };
+        let reset_day = gn.traffic_reset_day.clamp(1, 31);
+        if let Some(&id) = name_to_node_id.get(&name) {
+            app.db.update_node(
+                id,
+                &NodePatch {
+                    name: Some(name.clone()),
+                    public: Some(gn.public),
+                    price: Some(gn.price.max(0.0)),
+                    currency: Some(gn.currency),
+                    billing_cycle: Some(gn.billing_cycle),
+                    expires_at: Some(gn.expires_at),
+                    public_remark: Some(gn.public_remark),
+                    traffic_limit: Some(gn.traffic_limit.max(0)),
+                    traffic_base: Some(base),
+                    traffic_mode: Some(gn.traffic_mode),
+                    traffic_reset_day: Some(reset_day),
+                    notify: Some(gn.notify),
+                    group: Some(gn.group),
+                    watch_targets: Some(gn.watch_targets),
+                    probe_extra: Some(gn.probe_extra),
+                    ..Default::default()
+                },
+            )?;
+            crate::agent_ws::push_node_config(app, &[id]);
+        } else {
+            let tok = crate::auth::random_token();
+            let id = app.db.create_node(
+                &Node {
+                    name: name.clone(),
+                    group: gn.group,
+                    public: gn.public,
+                    price: gn.price.max(0.0),
+                    currency: gn.currency,
+                    billing_cycle: gn.billing_cycle,
+                    expires_at: gn.expires_at,
+                    public_remark: gn.public_remark,
+                    traffic_limit: gn.traffic_limit.max(0),
+                    traffic_base: base,
+                    traffic_mode: gn.traffic_mode,
+                    traffic_reset_day: reset_day,
+                    notify: gn.notify,
+                    watch_targets: gn.watch_targets,
+                    probe_extra: gn.probe_extra,
+                    ..Default::default()
+                },
+                &tok,
+            )?;
+            name_to_node_id.insert(name, id);
+        }
+        applied_nodes += 1;
+    }
+
+    let existing_tasks: HashMap<String, i64> = app
+        .db
+        .ping_tasks()?
+        .into_iter()
+        .map(|t| (t.name, t.id))
+        .collect();
+    let mut applied_pings = 0usize;
+    for pt in cfg.ping_tasks {
+        let name = pt.name.trim().to_owned();
+        if name.is_empty() || name.chars().count() > 64 {
+            bail!("探测任务名称不合法");
+        }
+        let kind = pt.kind.trim().to_ascii_lowercase();
+        if !matches!(kind.as_str(), "tcp" | "icmp" | "http") {
+            bail!("探测任务 {name} 类型不合法: {kind}");
+        }
+        if !crate::api::valid_probe_target(&kind, pt.target.trim()) {
+            bail!("探测任务 {name} 目标地址不合法或指向非公网地址: {}", pt.target);
+        }
+        let interval = pt.interval.clamp(5, 3600);
+        let node_ids: Vec<i64> = pt
+            .nodes
+            .iter()
+            .filter_map(|n| name_to_node_id.get(n.trim()).copied())
+            .collect();
+        let existing_id = existing_tasks.get(&name).copied().unwrap_or(0);
+        app.db.save_ping_task(&PingTask {
+            id: existing_id,
+            name,
+            target: pt.target.trim().to_owned(),
+            interval,
+            nodes: node_ids,
+            auto_join: pt.auto_join,
+            kind,
+            expect_code: pt.expect_code.clamp(0, 599),
+            expect_keyword: pt.expect_keyword,
+            ..Default::default()
+        })?;
+        applied_pings += 1;
+    }
+    if applied_pings > 0 {
+        crate::agent_ws::push_ping_tasks(app, None);
+    }
+
+    let existing_watches: HashMap<String, i64> = app
+        .db
+        .domain_watches()?
+        .into_iter()
+        .map(|w| (w.name, w.id))
+        .collect();
+    let mut applied_watches = 0usize;
+    for dw in cfg.domain_watches {
+        let name = dw.name.trim().to_owned();
+        let domain = crate::netdiag::validate_watch_domain(&dw.domain)?;
+        let input = DomainWatchInput {
+            name: name.clone(),
+            domain,
+            port: if dw.port == 0 { 443 } else { dw.port },
+            expect_dns: dw.expect_dns.trim().to_owned(),
+            interval_secs: dw.interval_secs.clamp(60, 86_400),
+            alert_days: dw.alert_days.clamp(0, 365),
+        };
+        if let Some(&id) = existing_watches.get(&name) {
+            app.db.update_domain_watch(id, &input)?;
+        } else {
+            app.db.create_domain_watch(&input)?;
+        }
+        applied_watches += 1;
+    }
+
+    let existing_pms: HashMap<String, i64> = app
+        .db
+        .push_monitors(false)?
+        .into_iter()
+        .map(|p| (p.name, p.id))
+        .collect();
+    let mut applied_pms = 0usize;
+    for pm in cfg.push_monitors {
+        let name = pm.name.trim().to_owned();
+        if name.is_empty() || name.chars().count() > 64 {
+            bail!("被动心跳监控名称不合法");
+        }
+        let input = PushMonitorInput {
+            name: name.clone(),
+            group_name: pm.group_name.trim().to_owned(),
+            interval_secs: pm.interval_secs.clamp(15, 86_400),
+            grace_secs: pm.grace_secs.clamp(5, 86_400),
+            notify: pm.notify,
+        };
+        if let Some(&id) = existing_pms.get(&name) {
+            app.db.update_push_monitor(id, &input)?;
+        } else {
+            app.db.create_push_monitor(&input)?;
+        }
+        applied_pms += 1;
+    }
+
+    let existing_sps: HashMap<String, i64> = app
+        .db
+        .status_pages()?
+        .into_iter()
+        .map(|s| (s.slug, s.id))
+        .collect();
+    let mut applied_sps = 0usize;
+    for sp in cfg.status_pages {
+        let slug = sp.slug.trim().to_ascii_lowercase();
+        if slug.is_empty()
+            || slug.len() > 48
+            || !slug.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        {
+            bail!("状态页 slug 不合法: {slug}");
+        }
+        let custom_domain = sp.custom_domain.trim().to_ascii_lowercase();
+        if !custom_domain.is_empty() {
+            crate::netdiag::validate_watch_domain(&custom_domain)?;
+        }
+        let node_ids: Vec<i64> = sp
+            .nodes
+            .iter()
+            .filter_map(|n| name_to_node_id.get(n.trim()).copied())
+            .collect();
+        let input = StatusPageInput {
+            slug: slug.clone(),
+            title: sp.title.trim().to_owned(),
+            subtitle: sp.subtitle.trim().to_owned(),
+            logo_url: sp.logo_url.trim().to_owned(),
+            groups: sp.groups.trim().to_owned(),
+            node_ids,
+            show_hardware: sp.show_hardware,
+            show_matrix: sp.show_matrix,
+            custom_domain,
+        };
+        if let Some(&id) = existing_sps.get(&slug) {
+            app.db.update_status_page(id, &input)?;
+        } else {
+            app.db.create_status_page(&input)?;
+        }
+        applied_sps += 1;
+    }
+
+    app.bust_snapshot();
+    Ok(serde_json::json!({
+        "nodes": applied_nodes,
+        "ping_tasks": applied_pings,
+        "domain_watches": applied_watches,
+        "push_monitors": applied_pms,
+        "status_pages": applied_sps,
+    }))
+}
+
+// ---- HTTP Handlers ----
+
+#[derive(Deserialize, Default)]
+pub struct ExportQuery {
+    #[serde(default)]
+    pub format: String,
+}
+
+pub async fn export_gitops(
+    _: Admin,
+    State(app): State<Shared>,
+    Query(q): Query<ExportQuery>,
+) -> Response {
+    let cfg = match build_export_config(&app) {
+        Ok(c) => c,
+        Err(e) => return err(e),
+    };
+    if q.format.eq_ignore_ascii_case("json") {
+        let body = serde_json::to_string_pretty(&cfg).unwrap_or_default();
+        (
+            [
+                (header::CONTENT_TYPE, "application/json; charset=utf-8"),
+                (
+                    header::CONTENT_DISPOSITION,
+                    "attachment; filename=\"leeprobe-gitops.json\"",
+                ),
+            ],
+            body,
+        )
+            .into_response()
+    } else {
+        match to_yaml_string(&cfg) {
+            Ok(yaml) => (
+                [
+                    (header::CONTENT_TYPE, "text/yaml; charset=utf-8"),
+                    (
+                        header::CONTENT_DISPOSITION,
+                        "attachment; filename=\"leeprobe-gitops.yaml\"",
+                    ),
+                ],
+                yaml,
+            )
+                .into_response(),
+            Err(e) => err(e),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct ImportGitOpsBody {
+    #[serde(default)]
+    pub format: String,
+    pub content: String,
+}
+
+pub async fn import_gitops(
+    _: Admin,
+    State(app): State<Shared>,
+    body: BodyResult<ImportGitOpsBody>,
+) -> Response {
+    let Json(b) = match body {
+        Ok(v) => v,
+        Err(e) => return answer(StatusCode::BAD_REQUEST, e.body_text()),
+    };
+    if b.content.len() > 512 * 1024 {
+        return answer(StatusCode::BAD_REQUEST, "GitOps 配置文件体积超过 512 KiB 上限");
+    }
+    let cfg = match parse_yaml_or_json(&b.format, &b.content) {
+        Ok(c) => c,
+        Err(e) => return answer(StatusCode::BAD_REQUEST, e.to_string()),
+    };
+    match apply_gitops_config(&app, cfg) {
+        Ok(applied) => Json(serde_json::json!({ "ok": true, "applied": applied })).into_response(),
+        Err(e) => answer(StatusCode::BAD_REQUEST, e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pure_rust_yaml_round_trips_declarative_gitops_config() {
+        let sample = GitOpsConfig {
+            version: "5.0".into(),
+            nodes: vec![GitOpsNode {
+                name: "HK-Edge-01".into(),
+                group: "APAC: Prime".into(),
+                public: true,
+                price: 9.9,
+                currency: "USD".into(),
+                billing_cycle: "monthly".into(),
+                expires_at: Some("2027-06-01".into()),
+                public_remark: "CN2 GIA #1".into(),
+                traffic_limit: 1_099_511_627_776,
+                traffic_base: 1024,
+                traffic_mode: "sum".into(),
+                traffic_reset_day: 1,
+                notify: true,
+                watch_targets: "systemd:nginx,port:443".into(),
+                probe_extra: 15,
+            }],
+            ping_tasks: vec![GitOpsPingTask {
+                name: "Cloudflare Anycast".into(),
+                target: "1.1.1.1:443".into(),
+                kind: "tcp".into(),
+                interval: 60,
+                auto_join: true,
+                expect_code: 0,
+                expect_keyword: String::new(),
+                nodes: vec!["HK-Edge-01".into()],
+            }],
+            domain_watches: vec![GitOpsDomainWatch {
+                name: "Main Domain".into(),
+                domain: "status.example.com".into(),
+                port: 443,
+                expect_dns: "93.184.216.34".into(),
+                interval_secs: 3600,
+                alert_days: 14,
+            }],
+            push_monitors: vec![GitOpsPushMonitor {
+                name: "Nightly Restic".into(),
+                group_name: "Backup".into(),
+                interval_secs: 86400,
+                grace_secs: 600,
+                notify: true,
+            }],
+            status_pages: vec![GitOpsStatusPage {
+                slug: "apac-core".into(),
+                title: "APAC Core Status".into(),
+                subtitle: "24/7 Edge SLA".into(),
+                logo_url: String::new(),
+                groups: "APAC: Prime".into(),
+                nodes: vec!["HK-Edge-01".into()],
+                show_hardware: false,
+                show_matrix: true,
+                custom_domain: "status.example.com".into(),
+            }],
+        };
+
+        let yaml = to_yaml_string(&sample).unwrap();
+        let decoded = parse_yaml_or_json("yaml", &yaml).unwrap();
+        assert_eq!(decoded.nodes.len(), 1);
+        assert_eq!(decoded.nodes[0].name, "HK-Edge-01");
+        assert_eq!(decoded.nodes[0].group, "APAC: Prime");
+        assert_eq!(decoded.nodes[0].public_remark, "CN2 GIA #1");
+        assert_eq!(decoded.nodes[0].probe_extra, 15);
+        assert_eq!(decoded.ping_tasks[0].nodes, vec!["HK-Edge-01".to_owned()]);
+        assert_eq!(decoded.domain_watches[0].domain, "status.example.com");
+        assert_eq!(decoded.push_monitors[0].interval_secs, 86400);
+        assert_eq!(decoded.status_pages[0].custom_domain, "status.example.com");
+    }
+}

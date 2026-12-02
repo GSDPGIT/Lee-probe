@@ -22,13 +22,18 @@ pub const ENC_PREFIX: &str = "enc:v1:";
 
 pub struct Keyring {
     key: LessSafeKey,
+    raw: [u8; 32],
 }
 
 impl Keyring {
     pub fn from_bytes(raw: [u8; 32]) -> Result<Self> {
         let unbound =
             UnboundKey::new(&CHACHA20_POLY1305, &raw).map_err(|_| anyhow!("invalid ChaCha20-Poly1305 key"))?;
-        Ok(Self { key: LessSafeKey::new(unbound) })
+        Ok(Self { key: LessSafeKey::new(unbound), raw })
+    }
+
+    pub fn raw_bytes(&self) -> &[u8; 32] {
+        &self.raw
     }
 
     pub fn load_or_create(db_path: &str) -> Result<Self> {

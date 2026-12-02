@@ -133,6 +133,11 @@ pub fn settings(app: &App, out: &mut serde_json::Map<String, Value>) {
     out.insert("notify_smart".into(), json!(if smart_alerts(app) { "on" } else { "off" }));
     out.insert("notify_service".into(), json!(if service_alerts(app) { "on" } else { "off" }));
     out.insert("notify_oom".into(), json!(if oom_alerts(app) { "on" } else { "off" }));
+    out.insert("notify_ssh".into(), json!(if ssh_alerts(app) { "on" } else { "off" }));
+    out.insert("notify_rbl".into(), json!(if app.db.get("notify_rbl").as_deref() == Some("off") { "off" } else { "on" }));
+    out.insert("notify_domain".into(), json!(if app.db.get("notify_domain").as_deref() == Some("off") { "off" } else { "on" }));
+    out.insert("notify_push".into(), json!(if app.db.get("notify_push").as_deref() == Some("off") { "off" } else { "on" }));
+    out.insert("notify_homelab".into(), json!(if homelab_alerts(app) { "on" } else { "off" }));
     out.insert(
         "digest_schedule".into(),
         json!(
@@ -189,6 +194,11 @@ pub fn setting_error(key: &str, value: &str) -> Option<String> {
         "notify_smart" => (!matches!(value, "on" | "off")).then_some("硬盘 S.M.A.R.T. 提醒只能是 on 或 off"),
         "notify_service" => (!matches!(value, "on" | "off")).then_some("守护服务提醒只能是 on 或 off"),
         "notify_oom" => (!matches!(value, "on" | "off")).then_some("OOM 击杀提醒只能是 on 或 off"),
+        "notify_ssh" => (!matches!(value, "on" | "off")).then_some("SSH 爆破提醒只能是 on 或 off"),
+        "notify_rbl" => (!matches!(value, "on" | "off")).then_some("RBL 黑名单提醒只能是 on 或 off"),
+        "notify_domain" => (!matches!(value, "on" | "off")).then_some("域名与证书提醒只能是 on 或 off"),
+        "notify_push" => (!matches!(value, "on" | "off")).then_some("心跳看门狗提醒只能是 on 或 off"),
+        "notify_homelab" => (!matches!(value, "on" | "off")).then_some("Homelab 硬件提醒只能是 on 或 off"),
         "digest_schedule" => {
             (!matches!(value, "off" | "daily" | "weekly")).then_some("定期简报周期只能是 off、daily 或 weekly")
         }
@@ -352,13 +362,14 @@ impl Channel {
 
 fn event_category(event: &str) -> &'static str {
     match event {
-        "offline" | "online" => "offline",
+        "offline" | "online" | "push" | "push_ok" => "offline",
         "traffic" => "traffic",
         "expiry" | "renew" => "expiry",
         "cpu" | "cpu_ok" | "mem" | "mem_ok" | "disk" | "disk_ok" | "loss" | "loss_ok" => "load",
-        "cert" => "cert",
-        "container" | "smart" | "oom" => "hardware",
+        "cert" | "domain" | "domain_ok" => "cert",
+        "container" | "smart" | "oom" | "homelab" | "homelab_ok" => "hardware",
         "service" | "service_ok" => "service",
+        "ssh" | "rbl" => "security",
         "digest" => "digest",
         "login" => "login",
         _ => "other",
@@ -374,8 +385,11 @@ pub(crate) fn channel_matches(row: &NotifyChannelRow, note: &Note) -> bool {
     }
     if !row.events.trim().is_empty() {
         let cat = event_category(note.event);
+        let base_ev = note.event.strip_suffix("_ok");
         let ok = row.events.split(',').map(str::trim).filter(|s| !s.is_empty()).any(|e| {
-            e.eq_ignore_ascii_case(note.event) || e.eq_ignore_ascii_case(cat)
+            e.eq_ignore_ascii_case(note.event)
+                || e.eq_ignore_ascii_case(cat)
+                || base_ev.is_some_and(|b| e.eq_ignore_ascii_case(b))
         });
         if !ok {
             return false;
@@ -475,6 +489,9 @@ fn has_any_channel(app: &App) -> bool {
     if !legacy_channels(app).is_empty() {
         return true;
     }
+    if app.db.webpush_subs("admin").is_ok_and(|s| !s.is_empty()) {
+        return true;
+    }
     app.db
         .notify_channels()
         .is_ok_and(|rows| rows.iter().any(|r| r.enabled && channel_from_row(app, r).is_some()))
@@ -520,8 +537,10 @@ fn alert_colors(event: &str, title: &str) -> (&'static str, u32) {
         return ("green", 0x10B981);
     }
     match event {
-        "offline" | "container" | "smart" | "service" | "oom" => ("red", 0xEF4444),
-        "online" | "cpu_ok" | "mem_ok" | "disk_ok" | "loss_ok" | "service_ok" | "test" => ("green", 0x10B981),
+        "offline" | "container" | "smart" | "service" | "oom" | "homelab" | "ssh" | "rbl" | "domain"
+        | "push" => ("red", 0xEF4444),
+        "online" | "cpu_ok" | "mem_ok" | "disk_ok" | "loss_ok" | "service_ok" | "homelab_ok"
+        | "domain_ok" | "push_ok" | "test" => ("green", 0x10B981),
         "traffic" | "expiry" | "cpu" | "mem" | "disk" | "loss" | "cert" => ("orange", 0xF59E0B),
         _ => ("blue", 0x3B82F6),
     }
@@ -750,6 +769,35 @@ fn record_delivery(app: &App, channel: &Channel, note: &Note, outcome: &Result<u
     }
 }
 
+/// Validates that `raw` is a public `https://` URL (no credentials, no loopback
+/// or RFC1918/ULA literal, no `.local`/`.internal`/`localhost`), suitable for
+/// visitor status-page webhooks, Web Push endpoints, and remote backup targets.
+pub(crate) fn valid_public_https_url(raw: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(raw.trim()) else {
+        return false;
+    };
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let clean = host.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
+    if clean.is_empty()
+        || clean == "localhost"
+        || clean.ends_with(".localhost")
+        || clean.ends_with(".local")
+        || clean.ends_with(".internal")
+        || clean.ends_with(".arpa")
+    {
+        return false;
+    }
+    if let Ok(ip) = clean.parse::<IpAddr>() {
+        return crate::netdiag::is_public_ip(ip);
+    }
+    clean.contains('.')
+}
+
 /// Queues an alert without waiting, so that sign-in and housekeeping never
 /// stall behind a slow channel.
 pub fn send(app: &App, mut note: Note) {
@@ -757,6 +805,25 @@ pub fn send(app: &App, mut note: Note) {
     if let Err(mpsc::error::TrySendError::Full(note)) = app.notes.try_send(note) {
         warn!("notification queue is full; dropped {:?}", note.title);
     }
+}
+
+/// Convenience helper queuing a structured single-target alert.
+pub fn emit(app: &App, event: &'static str, node: &str, group: &str, title: String, message: String) {
+    let mut groups = Vec::new();
+    if !group.trim().is_empty() {
+        groups.push(group.trim().to_owned());
+    }
+    send(
+        app,
+        Note {
+            event,
+            node: node.to_owned(),
+            groups,
+            title,
+            message,
+            time: Utc::now().timestamp(),
+        },
+    );
 }
 
 /// Delivers queued alerts one at a time, each channel retried independently.
@@ -784,6 +851,80 @@ pub async fn deliver(app: Shared, mut inbox: mpsc::Receiver<Note>) {
                         tokio::time::sleep(RETRY).await;
                     }
                 }
+            }
+        }
+        let site = site_name(&app);
+        let push_title = format!("[{site}] {}", note.title);
+        let _ = crate::webpush::broadcast_scope(&app, "admin", &push_title, &note.message, "/admin").await;
+    }
+}
+
+/// Fans out a public status-page incident update to subscribed visitor webhooks
+/// and `<slug>` Web Push subscribers.
+pub fn fanout_incident(
+    app: Shared,
+    page_slug: String,
+    title: String,
+    status: String,
+    severity: String,
+    body: String,
+) {
+    tokio::spawn(async move {
+        let slug_filter = if page_slug.is_empty() { None } else { Some(page_slug.as_str()) };
+        if let Ok(subs) = app.db.status_subscribers(slug_filter) {
+            let payload = json!({
+                "event": "incident",
+                "page_slug": page_slug,
+                "title": title,
+                "status": status,
+                "severity": severity,
+                "body": body,
+                "ts": Utc::now().timestamp(),
+            });
+            for sub in subs {
+                if sub.kind == "webhook" && valid_public_https_url(&sub.target) {
+                    let _ = client().post(&sub.target).json(&payload).send().await;
+                }
+            }
+        }
+        if !page_slug.is_empty() {
+            let url = format!("/s/{page_slug}");
+            let summary = if body.is_empty() {
+                format!("[{status}] {title}")
+            } else {
+                format!("[{status}] {body}")
+            };
+            let _ = crate::webpush::broadcast_scope(&app, &page_slug, &title, &summary, &url).await;
+        }
+    });
+}
+
+/// Evaluates passive push monitors (`push_monitor`) every 15 seconds and emits
+/// `"push"` alerts when a cron/service misses `interval_secs + grace_secs`.
+pub fn sweep_push_monitors(app: &App, now: i64) {
+    let Ok(monitors) = app.db.push_monitors(false) else { return };
+    let push_alerts_on = app.db.get("notify_push").as_deref() != Some("off");
+    for m in monitors {
+        let budget = m.interval_secs.max(15).saturating_add(m.grace_secs.max(5));
+        let anchor = if m.last_push_at > 0 { m.last_push_at } else { m.created_at };
+        if anchor <= 0 || m.down_since > 0 {
+            continue;
+        }
+        if now.saturating_sub(anchor) > budget {
+            let _ = app.db.set_push_monitor_down(m.id, now, "down");
+            if m.notify && push_alerts_on {
+                let overdue = now.saturating_sub(anchor);
+                emit(
+                    app,
+                    "push",
+                    &m.name,
+                    &m.group_name,
+                    format!("🔴 被动心跳超时：{}", m.name),
+                    format!(
+                        "监控项「{}」已超过 {} 秒未上报心跳（期望周期 {}s + 宽限 {}s）",
+                        m.name, overdue, m.interval_secs, m.grace_secs
+                    ),
+                );
             }
         }
     }
@@ -1019,6 +1160,14 @@ fn known_event(raw: &str) -> &'static str {
         "service" => "service",
         "service_ok" => "service_ok",
         "oom" => "oom",
+        "ssh" => "ssh",
+        "rbl" => "rbl",
+        "homelab" => "homelab",
+        "homelab_ok" => "homelab_ok",
+        "domain" => "domain",
+        "domain_ok" => "domain_ok",
+        "push" => "push",
+        "push_ok" => "push_ok",
         "digest" => "digest",
         "login" => "login",
         "test" => "test",
@@ -1120,6 +1269,14 @@ fn service_alerts(app: &App) -> bool {
 
 fn oom_alerts(app: &App) -> bool {
     app.db.get("notify_oom").as_deref() != Some("off")
+}
+
+fn ssh_alerts(app: &App) -> bool {
+    app.db.get("notify_ssh").as_deref() != Some("off")
+}
+
+fn homelab_alerts(app: &App) -> bool {
+    app.db.get("notify_homelab").as_deref() != Some("off")
 }
 
 pub fn signed_in(app: &App, how: &str, ip: IpAddr) {
@@ -1448,6 +1605,8 @@ pub struct Watch {
     service_down: HashMap<i64, HashSet<String>>,
     /// Per `node_id`, `(boot_id, last_oom_kills)` baseline for OOM increment detection.
     oom_seen: HashMap<i64, (String, u64)>,
+    /// Per `node_id`, active Homelab UPS/ZFS abnormal identifiers (`ups`, `zfs:<pool>`).
+    homelab_alerted: HashMap<i64, HashSet<String>>,
     /// The traffic section of a sweep, which fails apart from the rest of it.
     steps: Recurring,
 }
@@ -1463,6 +1622,7 @@ impl Default for Watch {
             smart_alerted: HashMap::new(),
             service_down: HashMap::new(),
             oom_seen: HashMap::new(),
+            homelab_alerted: HashMap::new(),
             steps: Recurring::new("recording the traffic steps announced"),
         }
     }
@@ -1477,7 +1637,10 @@ pub async fn watch(app: Shared) {
         let steady = pace.next().await;
         let now = Utc::now().timestamp();
         // Synchronous database work, kept off the runtime threads like a report.
-        match tokio::task::block_in_place(|| sweep(&app, &mut watch, now, steady)) {
+        match tokio::task::block_in_place(|| {
+            sweep_push_monitors(&app, now);
+            sweep(&app, &mut watch, now, steady)
+        }) {
             Ok(notes) => {
                 failures.succeeded();
                 notes.into_iter().for_each(|note| send(&app, note));
@@ -1553,6 +1716,7 @@ fn sweep(app: &App, watch: &mut Watch, now: i64, steady: i64) -> Result<Vec<Note
     watch.smart_alerted.retain(|id, _| ids.contains(id));
     watch.service_down.retain(|id, _| ids.contains(id));
     watch.oom_seen.retain(|id, _| ids.contains(id));
+    watch.homelab_alerted.retain(|id, _| ids.contains(id));
     let grace = number(app, "notify_grace") * 60;
     let armed = has_any_channel(app);
     // Taken after the reads above, which a vacuum can hold for minutes: a list
@@ -1733,6 +1897,7 @@ fn sweep_thresholds(
     let check_smart = smart_alerts(app);
     let check_services = service_alerts(app);
     let check_oom = oom_alerts(app);
+    let check_homelab = homelab_alerts(app);
 
     watch.thresholds.retain(|(_, kind), _| match kind {
         MetricKind::Cpu => cpu_th > 0,
@@ -1755,6 +1920,9 @@ fn sweep_thresholds(
     if !check_oom {
         watch.oom_seen.clear();
     }
+    if !check_homelab {
+        watch.homelab_alerted.clear();
+    }
     if !armed {
         return;
     }
@@ -1768,6 +1936,7 @@ fn sweep_thresholds(
             watch.smart_alerted.remove(&node.id);
             watch.service_down.remove(&node.id);
             watch.oom_seen.remove(&node.id);
+            watch.homelab_alerted.remove(&node.id);
         } else if !live_reports.contains_key(&node.id) || node.mute_until > now {
             for kind in [MetricKind::Cpu, MetricKind::Mem, MetricKind::Disk, MetricKind::Loss] {
                 if let Some(state) = watch.thresholds.get_mut(&(node.id, kind)) {
@@ -1785,6 +1954,7 @@ fn sweep_thresholds(
     let mut smart_bad = Vec::new();
     let (mut service_bad, mut service_ok) = (Vec::new(), Vec::new());
     let mut oom_bad = Vec::new();
+    let (mut homelab_bad, mut homelab_ok) = (Vec::new(), Vec::new());
 
     for node in nodes.iter().filter(|n| n.notify && n.mute_until <= now) {
         let Some(Some(rep)) = live_reports.get(&node.id) else { continue };
@@ -1953,6 +2123,63 @@ fn sweep_thresholds(
                 watch.oom_seen.insert(node.id, (boot, kills));
             }
         }
+
+        if check_homelab {
+            let alerted = watch.homelab_alerted.entry(node.id).or_default();
+            if let Some(ups) = rep.ups() {
+                let ups_bad = ups
+                    .status
+                    .split_whitespace()
+                    .any(|tok| tok.eq_ignore_ascii_case("OB") || tok.eq_ignore_ascii_case("LB"));
+                let key = "ups".to_owned();
+                if ups_bad {
+                    if alerted.insert(key) {
+                        homelab_bad.push((
+                            node.name.as_str(),
+                            grp,
+                            format!(
+                                "UPS 切换电池供电/低电量（状态 {} · 电量 {:.0}%）",
+                                ups.status, ups.charge_pct
+                            ),
+                        ));
+                    }
+                } else if alerted.remove(&key) {
+                    homelab_ok.push((
+                        node.name.as_str(),
+                        grp,
+                        format!("UPS 市电已恢复（状态 {} · 电量 {:.0}%）", ups.status, ups.charge_pct),
+                    ));
+                }
+            }
+            if let Some(pools) = rep.zfs() {
+                for pool in pools {
+                    if pool.name.is_empty() {
+                        continue;
+                    }
+                    let key = format!("zfs:{}", pool.name);
+                    let unhealthy =
+                        !pool.health.eq_ignore_ascii_case("ONLINE") || pool.errors > 0;
+                    if unhealthy {
+                        if alerted.insert(key) {
+                            homelab_bad.push((
+                                node.name.as_str(),
+                                grp,
+                                format!(
+                                    "ZFS 存储池 {} 异常（状态 {} · 错误 {}）",
+                                    pool.name, pool.health, pool.errors
+                                ),
+                            ));
+                        }
+                    } else if alerted.remove(&key) {
+                        homelab_ok.push((
+                            node.name.as_str(),
+                            grp,
+                            format!("ZFS 存储池 {} 已恢复 ONLINE", pool.name),
+                        ));
+                    }
+                }
+            }
+        }
     }
 
     if loss_th > 0 {
@@ -1998,6 +2225,8 @@ fn sweep_thresholds(
     notes.extend(batch_grouped("service", "🚨", "守护服务异常", service_bad));
     notes.extend(batch_grouped("service", "🟢", "守护服务已恢复", service_ok));
     notes.extend(batch_grouped("oom", "💥", "内核 OOM 击杀告警", oom_bad));
+    notes.extend(batch_grouped("homelab", "🏠", "Homelab 宿主机告警", homelab_bad));
+    notes.extend(batch_grouped("homelab_ok", "🟢", "Homelab 宿主机已恢复", homelab_ok));
 
     if cert_th > 0 {
         if let Ok(tasks) = app.db.ping_tasks() {

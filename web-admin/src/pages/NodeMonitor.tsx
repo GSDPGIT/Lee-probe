@@ -42,10 +42,13 @@ import {
   type Node,
   type NodeMetricsResponse,
   type PingSeries,
+  type PveInfo,
   type RouteInfo,
   type ServiceStatus,
   type SmartInfo,
   type UnlockInfo,
+  type UpsInfo,
+  type ZfsPool,
 } from "@/lib/api"
 import { bytes, rate, uptime } from "@/lib/format"
 import { GroupInput } from "@/pages/NodeDialogs"
@@ -722,6 +725,133 @@ function RoutesAndUnlocksSection({ routes, unlocks }: { routes?: RouteInfo[]; un
   )
 }
 
+function SecurityPostureSection({
+  netDiag,
+  rblHits,
+  sshFailed,
+}: {
+  netDiag?: string
+  rblHits?: string[]
+  sshFailed?: number | null
+}) {
+  const hasDiag = Boolean(netDiag && netDiag !== "ok")
+  const hasRbl = Boolean(rblHits && rblHits.length > 0)
+  const hasSsh = typeof sshFailed === "number" && sshFailed > 0
+  if (!hasDiag && !hasRbl && !hasSsh) return null
+
+  const diagLabel =
+    netDiag === "ip_blocked"
+      ? "出口阻断 / 疑似被墙"
+      : netDiag === "port_blocked"
+        ? "服务端口阻断"
+        : netDiag === "true_down"
+          ? "全网不可达 (宕机)"
+          : netDiag
+
+  return (
+    <section className="space-y-2">
+      <h3 className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+        <ShieldAlert className="size-3.5" /> 网络安全态势与审计
+      </h3>
+      <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/20 p-3 text-xs">
+        {hasDiag && (
+          <Badge variant="outline" className="border-near/40 bg-near/10 font-normal text-near">
+            网络诊断：{diagLabel}
+          </Badge>
+        )}
+        {hasSsh && (
+          <Badge variant="outline" className="tnum font-normal">
+            SSH 累计失败拦截：{sshFailed!.toLocaleString()} 次
+          </Badge>
+        )}
+        {hasRbl &&
+          rblHits!.map((hit) => (
+            <Badge key={hit} variant="outline" className="border-over/40 bg-over/10 font-mono text-[11px] font-normal text-over">
+              RBL: {hit}
+            </Badge>
+          ))}
+      </div>
+    </section>
+  )
+}
+
+function HomelabSection({ pve, zfs, ups }: { pve?: PveInfo | null; zfs?: ZfsPool[]; ups?: UpsInfo | null }) {
+  const hasPve = Boolean(pve && (pve.lxc_total > 0 || pve.qemu_total > 0))
+  const hasZfs = Boolean(zfs && zfs.length > 0)
+  const hasUps = Boolean(ups)
+  if (!hasPve && !hasZfs && !hasUps) return null
+
+  return (
+    <section className="space-y-2.5">
+      <h3 className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+        <MemoryStick className="size-3.5" /> Homelab 宿主机遥测 (PVE / ZFS / UPS)
+      </h3>
+      <div className="grid gap-2.5 sm:grid-cols-2">
+        {hasPve && pve && (
+          <div className="space-y-1 rounded-lg border bg-muted/20 p-3 text-xs">
+            <div className="font-medium">Proxmox VE 虚拟化</div>
+            <div className="tnum text-muted-foreground">
+              QEMU 虚拟机：<span className="font-medium text-foreground">{pve.qemu_running}</span> / {pve.qemu_total}
+              {" · "}
+              LXC 容器：<span className="font-medium text-foreground">{pve.lxc_running}</span> / {pve.lxc_total}
+            </div>
+          </div>
+        )}
+        {hasUps && ups && (
+          <div className="space-y-1 rounded-lg border bg-muted/20 p-3 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-medium">UPS 不间断电源</span>
+              <Badge
+                variant="outline"
+                className={`px-1.5 py-0 text-[10px] font-normal ${
+                  ups.status.startsWith("OL")
+                    ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                    : "border-over/40 bg-over/10 text-over"
+                }`}
+              >
+                {ups.status}
+              </Badge>
+            </div>
+            <div className="tnum text-muted-foreground">
+              电量 {ups.charge_pct}% · 负载 {ups.load_pct}%
+              {ups.power_w > 0 ? ` (${ups.power_w}W)` : ""}
+              {ups.runtime_secs > 0 ? ` · 续航 ${uptime(ups.runtime_secs)}` : ""}
+            </div>
+          </div>
+        )}
+        {hasZfs &&
+          zfs!.map((pool) => {
+            const pct = pool.size > 0 ? Math.min(100, (pool.alloc / pool.size) * 100) : 0
+            const healthy = pool.health === "ONLINE"
+            return (
+              <div key={pool.name} className="space-y-1.5 rounded-lg border bg-muted/20 p-3 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <code className="font-mono font-medium">ZFS: {pool.name}</code>
+                  <Badge
+                    variant="outline"
+                    className={`px-1.5 py-0 text-[10px] font-normal ${
+                      healthy
+                        ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                        : "border-over/40 bg-over/10 text-over"
+                    }`}
+                  >
+                    {pool.health}
+                  </Badge>
+                </div>
+                <div className="h-1.5 overflow-hidden rounded-full bg-muted">
+                  <div className={`h-full rounded-full ${barTone(pct, 80, 90)}`} style={{ width: `${pct}%` }} />
+                </div>
+                <div className="tnum text-[11px] text-muted-foreground">
+                  {bytes(pool.alloc)} / {bytes(pool.size)} ({pct.toFixed(1)}%)
+                </div>
+              </div>
+            )
+          })}
+      </div>
+    </section>
+  )
+}
+
 export function NodeMonitorDrawer({
   nodeId,
   initialNode,
@@ -1018,6 +1148,14 @@ export function NodeMonitorDrawer({
             </section>
 
             <ServicesSection services={m?.services} />
+
+            <SecurityPostureSection
+              netDiag={node.net_diag}
+              rblHits={node.rbl_hits}
+              sshFailed={m?.ssh_failed}
+            />
+
+            <HomelabSection pve={m?.pve} zfs={m?.zfs} ups={m?.ups} />
 
             <RoutesAndUnlocksSection routes={m?.routes} unlocks={m?.unlocks} />
 

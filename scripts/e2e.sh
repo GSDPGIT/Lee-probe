@@ -151,4 +151,18 @@ echo "$SP_JSON" | jq -e '.page.title == "E2E Cloud" and (.nodes[0].cpu_name // "
 curl -fsS "$URL/api/status-pages/e2e-status/rss.xml" | grep -q '<rss' ||
 	fail "status page RSS feed invalid"
 
+# v5.0 E2E checks: PWA manifest, VAPID public key, Push Monitor check-in, and GitOps YAML export.
+curl -fsS "$URL/manifest.webmanifest" | jq -e '.display == "standalone"' >/dev/null ||
+	fail "PWA manifest invalid"
+curl -fsS "$URL/api/webpush/vapid-public-key" | jq -e '(.public_key // "") != ""' >/dev/null ||
+	fail "VAPID public key missing"
+PUSH_TOKEN=$(curl -fsS -H "Cookie: $COOKIE" -H 'Origin: https://hub.example.com' -H 'Sec-Fetch-Site: same-origin' \
+	-H 'content-type: application/json' -d '{"name":"e2e-cron","interval_secs":300,"grace_secs":60}' \
+	"$URL/api/push-monitors" | jq -r '.token // empty')
+[ -n "$PUSH_TOKEN" ] || fail "creating push monitor returned no token"
+curl -fsS "$URL/api/push/$PUSH_TOKEN?status=ok&ping=42&msg=ok" | jq -e '.ok == true' >/dev/null ||
+	fail "external push monitor check-in failed"
+curl -fsS -H "Cookie: $COOKIE" "$URL/api/admin/gitops/export?format=yaml" | grep -q 'push_monitors:' ||
+	fail "GitOps YAML export missing push_monitors"
+
 echo "e2e: $("$HUB" --help | head -1) with agent $(echo "$PUBLIC" | jq -r '.nodes[0].agent_version'): ok"

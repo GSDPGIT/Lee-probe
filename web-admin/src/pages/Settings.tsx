@@ -1,15 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react"
-import { Copy, Download, KeyRound, Plus, ShieldCheck, Sparkles, Trash2, Upload } from "lucide-react"
+import { Copy, Download, KeyRound, Plus, RefreshCw, ShieldCheck, Smartphone, Sparkles, Trash2, Upload } from "lucide-react"
 import { toast } from "sonner"
 
-import { Command, ConfirmDialog, copy, Field, SwitchRow } from "@/components/common"
+import { AdvancedFold, Command, ConfirmDialog, copy, Field, SwitchRow } from "@/components/common"
 import { ZoneInput } from "@/components/suggest"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
-import { api, type ApiKeyItem } from "@/lib/api"
+import { api, type ApiKeyItem, buildScriptableWidget, fetchScriptableWidget, scriptableEndpoint } from "@/lib/api"
 import {
   generateEd25519KeyPair,
   type GeneratedOpsKeyPair,
@@ -241,7 +241,7 @@ function OpsKeyManagerCard({
   )
 }
 
-function ApiKeysCard({ site }: { site: string }) {
+function ApiKeysCard({ site, onKeyIssued }: { site: string; onKeyIssued?: (key: string) => void }) {
   const [keys, setKeys] = useState<ApiKeyItem[] | null>(null)
   const [name, setName] = useState("")
   const [scopeMetrics, setScopeMetrics] = useState(true)
@@ -275,6 +275,7 @@ function ApiKeysCard({ site }: { site: string }) {
         body: JSON.stringify({ name: name.trim(), scopes }),
       })
       setNewlyCreated({ name: res.name, key: res.key, scopes: res.scopes })
+      if (res.scopes.includes("read")) onKeyIssued?.(res.key)
       setName("")
       toast.success("只读 API 密钥已签发，请复制保存")
       load()
@@ -472,8 +473,96 @@ function ApiKeysCard({ site }: { site: string }) {
   )
 }
 
+function ScriptableWidgetFold({ site, initialKey }: { site: string; initialKey: string }) {
+  const origin = site.replace(/\/$/, "")
+  const [apiKey, setApiKey] = useState(initialKey)
+  const [serverCode, setServerCode] = useState("")
+  const [fetching, setFetching] = useState(false)
+
+  const code = serverCode || buildScriptableWidget(origin, apiKey)
+  const endpointUrl = scriptableEndpoint(origin, apiKey)
+
+  async function pullFromHub() {
+    setFetching(true)
+    try {
+      const text = await fetchScriptableWidget(apiKey)
+      if (text.trim()) {
+        setServerCode(text)
+        toast.success("已从 Hub 拉取最新 Scriptable 小组件脚本")
+      }
+    } catch {
+      setServerCode("")
+      toast.info("已使用本地生成的标准 Scriptable 脚本模板")
+    } finally {
+      setFetching(false)
+    }
+  }
+
+  return (
+    <AdvancedFold
+      title="iOS 桌面小组件 (Scriptable 脚本一键复制)"
+      summary="在 iPhone / iPad 的 Scriptable App 中粘贴此脚本，即可将舰队在线率与实时负载添加到桌面小组件"
+      badge={<Badge variant="outline" className="font-normal">iOS / iPadOS</Badge>}
+    >
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-end gap-2">
+          <Field
+            label="填入只读 OpenAPI 密钥 (lp_...)"
+            hint="请在上方「只读 OpenAPI 密钥」签发勾选了 read 权限的 lp_... 令牌粘贴到此处，脚本将自动嵌入你的专属地址与凭证"
+            className="min-w-56 flex-1"
+          >
+            <Input
+              spellCheck={false}
+              className="font-mono text-xs"
+              value={apiKey}
+              onChange={(e) => {
+                setApiKey(e.target.value)
+                setServerCode("")
+              }}
+              placeholder="lp_..."
+            />
+          </Field>
+          <Button type="button" size="sm" variant="outline" className="h-9" disabled={fetching} onClick={pullFromHub}>
+            <RefreshCw className={`size-3.5 ${fetching ? "animate-spin" : ""}`} />
+            {fetching ? "获取中…" : "从 Hub 同步模板"}
+          </Button>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <Smartphone className="size-3.5 shrink-0" />
+            <span>打开 iOS Scriptable → 右上角 <code>+</code> → 粘贴以下完整代码 → 桌面长按添加 Scriptable 小组件。</span>
+          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button size="xs" onClick={() => copy(code, "已复制完整 iOS Scriptable 小组件脚本")}>
+              <Copy className="size-3" /> 一键复制脚本
+            </Button>
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={() => downloadTextFile("lee-probe-scriptable.js", code)}
+            >
+              <Download className="size-3" /> 下载 .js
+            </Button>
+            <Button
+              size="xs"
+              variant="ghost"
+              onClick={() => copy(endpointUrl, "已复制 /api/v1/scriptable.js 直链")}
+            >
+              复制直链
+            </Button>
+          </div>
+        </div>
+
+        <Command className="max-h-60">{code}</Command>
+      </div>
+    </AdvancedFold>
+  )
+}
+
 export function SettingsTab({ site, onSaved }: { site: string; onSaved: () => void }) {
   const { s, set, save } = useSettings()
+  const [issuedReadKey, setIssuedReadKey] = useState("")
   const iconPicker = useRef<HTMLInputElement>(null)
   if (!s) return null
   const cdnOnly = s.origin_cdn_only === "on"
@@ -669,7 +758,37 @@ export function SettingsTab({ site, onSaved }: { site: string; onSaved: () => vo
         onSavePubkey={(hex) => save({ ops_pubkey: hex }, hex ? "零信任运维公钥已保存" : "已清除零信任运维公钥")}
       />
 
-      <ApiKeysCard site={String(s.site_url || site || location.origin)} />
+      <ApiKeysCard
+        site={String(s.site_url || site || location.origin)}
+        onKeyIssued={setIssuedReadKey}
+      />
+
+      <AdvancedFold
+        title="公网 IP 黑名单自动巡检 (RBL)"
+        summary="由 Hub 低频自动校验各公开节点 IPv4 是否被主流反垃圾邮件与反欺诈黑名单收录"
+        badge={
+          <Badge variant={s.rbl_enable === "on" ? "secondary" : "outline"} className="font-normal">
+            {s.rbl_enable === "on" ? "已开启" : "未开启"}
+          </Badge>
+        }
+      >
+        <SwitchRow
+          label="启用全站节点 IP 定期 RBL 信誉巡检 (rbl_enable)"
+          hint="开启后定期对公网节点执行 DNSBL 查询，命中黑名单时在节点详情展示并触发 RBL 告警通知"
+          checked={s.rbl_enable === "on"}
+          onChange={(v) => {
+            const val = v ? "on" : "off"
+            set("rbl_enable", val)
+            save({ rbl_enable: val }, v ? "已开启全局 RBL 自动巡检" : "已关闭全局 RBL 自动巡检")
+          }}
+        />
+      </AdvancedFold>
+
+      <ScriptableWidgetFold
+        key={issuedReadKey || "default"}
+        site={String(s.site_url || site || location.origin)}
+        initialKey={issuedReadKey}
+      />
     </div>
   )
 }

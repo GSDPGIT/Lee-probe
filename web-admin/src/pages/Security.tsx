@@ -1,14 +1,26 @@
 import { useCallback, useEffect, useMemo, useState } from "react"
-import { Copy, Fingerprint, KeyRound, Plus, ShieldAlert, ShieldCheck, Trash2 } from "lucide-react"
+import { Copy, Fingerprint, KeyRound, Pencil, Plus, ShieldAlert, ShieldCheck, Trash2, Users } from "lucide-react"
 import { toast } from "sonner"
 
-import { ConfirmDialog, copy, Field } from "@/components/common"
+import { AdvancedFold, ConfirmDialog, copy, Field, Segments } from "@/components/common"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
-import { api, type PasskeyItem } from "@/lib/api"
+import {
+  api,
+  createUser,
+  deleteUser,
+  groupsOf,
+  listUsers,
+  normalizeGroupsCsv,
+  type PanelUser,
+  type PasskeyItem,
+  updateUser,
+  type UserRole,
+  useStaticNodes,
+} from "@/lib/api"
 import { encodeQr, qrSvgPath } from "@/lib/qr"
 import { useSettings } from "@/lib/settings"
 import { defaultPasskeyName, passkeySupported, registerDevicePasskey } from "@/lib/webauthn"
@@ -19,8 +31,8 @@ function useSessions() {
   const [rows, setRows] = useState<Session[] | null>(null)
   const load = useCallback(
     () =>
-      api<Session[]>("/sessions")
-        .then(setRows)
+      api<Session[] | { sessions?: Session[] }>("/sessions")
+        .then((d) => setRows(Array.isArray(d) ? d : Array.isArray(d?.sessions) ? d.sessions : []))
         .catch((e: Error) => {
           toast.error(e.message)
           setRows((prev) => prev ?? [])
@@ -415,6 +427,326 @@ function TotpCard({ enabled, onChanged }: { enabled: boolean; onChanged: () => v
   )
 }
 
+const ROLE_OPTIONS: { key: UserRole; label: string; desc: string; badgeClass: string }[] = [
+  {
+    key: "admin",
+    label: "Admin",
+    desc: "全权管理员：拥有面板完整管理、安全设置与节点增删权限",
+    badgeClass: "border-violet-500/35 bg-violet-500/10 text-violet-700 dark:text-violet-300",
+  },
+  {
+    key: "operator",
+    label: "Operator",
+    desc: "运维协同：可查看授权分组节点与拨测、设置维护静默窗口并执行签名轻运维",
+    badgeClass: "border-sky-500/35 bg-sky-500/10 text-sky-700 dark:text-sky-300",
+  },
+  {
+    key: "viewer",
+    label: "Viewer",
+    desc: "只读巡检：仅可只读浏览授权分组下的节点实时监控与服务探测状态",
+    badgeClass: "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+  },
+]
+
+function UserFormDialog({
+  initial,
+  knownGroups,
+  onClose,
+  onSaved,
+}: {
+  initial: Partial<PanelUser>
+  knownGroups: string[]
+  onClose: () => void
+  onSaved: () => void
+}) {
+  const isEdit = typeof initial.id === "number"
+  const [username, setUsername] = useState(initial.username ?? "")
+  const [password, setPassword] = useState("")
+  const [role, setRole] = useState<UserRole>(initial.role ?? "viewer")
+  const [groupsCsv, setGroupsCsv] = useState(() => normalizeGroupsCsv(initial.allowed_groups))
+  const [saving, setSaving] = useState(false)
+
+  const parsedGroups = normalizeGroupsCsv(groupsCsv)
+    .split(",")
+    .filter(Boolean)
+  const roleMeta = ROLE_OPTIONS.find((r) => r.key === role) ?? ROLE_OPTIONS[2]
+
+  function toggleGroupPill(g: string) {
+    const set = new Set(parsedGroups)
+    if (set.has(g)) set.delete(g)
+    else set.add(g)
+    setGroupsCsv([...set].join(", "))
+  }
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault()
+    const cleanUser = username.trim()
+    if (!cleanUser) return toast.error("请填写子账号用户名")
+    if (cleanUser.toLowerCase() === "admin") return toast.error("admin 为主控保留标识，请使用其它子账号用户名")
+    if (!isEdit && password.length < 8) return toast.error("子账号初始密码至少需要 8 位")
+    if (isEdit && password !== "" && password.length < 8) return toast.error("新密码至少需要 8 位（留空则保持不变）")
+
+    const allowed_groups = role === "admin" ? "" : normalizeGroupsCsv(groupsCsv)
+    setSaving(true)
+    try {
+      if (isEdit) {
+        await updateUser(initial.id!, {
+          username: cleanUser,
+          role,
+          allowed_groups,
+          ...(password ? { password } : {}),
+        })
+        toast.success(`子账号「${cleanUser}」已更新`)
+      } else {
+        await createUser({
+          username: cleanUser,
+          password,
+          role,
+          allowed_groups,
+        })
+        toast.success(`子账号「${cleanUser}」已创建`)
+      }
+      onClose()
+      onSaved()
+    } catch (err) {
+      toast.error((err as Error).message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent onOpenAutoFocus={(e) => e.preventDefault()} className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>{isEdit ? `编辑子账号「${initial.username}」` : "创建 RBAC 子账号"}</DialogTitle>
+          <DialogDescription>
+            子账号通过登录页「切换子账号登录」输入用户名与密码进入后台，自动按角色与授权分组隔离视野。
+          </DialogDescription>
+        </DialogHeader>
+
+        <form noValidate onSubmit={submit} className="space-y-4">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="用户名">
+              <Input
+                autoFocus={!isEdit}
+                maxLength={32}
+                spellCheck={false}
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                placeholder="例如：ops-asia"
+              />
+            </Field>
+            <Field label={isEdit ? "重置密码（可选）" : "初始密码"} hint={isEdit ? "留空保持原密码不变" : "至少 8 位"}>
+              <Input
+                type="password"
+                autoComplete="new-password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder={isEdit ? "••••••••" : "至少 8 位密码"}
+              />
+            </Field>
+          </div>
+
+          <Field label="角色权限 (Role)" hint={roleMeta.desc}>
+            <Segments
+              label="子账号角色"
+              value={role}
+              onPick={setRole}
+              options={ROLE_OPTIONS.map((r) => ({ key: r.key, label: r.label }))}
+            />
+          </Field>
+
+          {role !== "admin" && (
+            <Field
+              label="允许访问的节点分组 (allowed_groups)"
+              hint="逗号分隔多个分组名；留空表示允许查看全部分组（含未分组节点）"
+            >
+              <Input
+                value={groupsCsv}
+                onChange={(e) => setGroupsCsv(e.target.value)}
+                placeholder="例如：香港主力, 亚太专线（留空为全部分组）"
+              />
+              {knownGroups.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                  <span className="text-[11px] text-muted-foreground">点选现有分组：</span>
+                  {knownGroups.map((g) => {
+                    const active = parsedGroups.includes(g)
+                    return (
+                      <button
+                        key={g}
+                        type="button"
+                        onClick={() => toggleGroupPill(g)}
+                        className={`rounded-full border px-2 py-0.5 text-[11px] transition-colors ${
+                          active
+                            ? "border-primary bg-primary text-primary-foreground font-medium"
+                            : "border-border bg-muted/40 text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        {g}
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+            </Field>
+          )}
+
+          <DialogFooter className="border-t pt-4">
+            <Button type="button" variant="ghost" onClick={onClose}>
+              取消
+            </Button>
+            <Button type="submit" disabled={saving}>
+              {saving ? "保存中…" : isEdit ? "保存修改" : "创建账号"}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function RbacUsersFold() {
+  const { nodes } = useStaticNodes()
+  const knownGroups = groupsOf(nodes)
+  const [users, setUsers] = useState<PanelUser[]>([])
+  const [editing, setEditing] = useState<Partial<PanelUser> | null>(null)
+  const [deleting, setDeleting] = useState<PanelUser | null>(null)
+  const [removing, setRemoving] = useState(false)
+
+  const load = useCallback(() => {
+    listUsers()
+      .then(setUsers)
+      .catch(() => {})
+  }, [])
+
+  useEffect(() => {
+    load()
+  }, [load])
+
+  async function confirmRemove() {
+    if (!deleting) return
+    setRemoving(true)
+    try {
+      await deleteUser(deleting.id)
+      toast.success(`已删除子账号「${deleting.username}」`)
+      setDeleting(null)
+      load()
+    } catch (err) {
+      toast.error((err as Error).message)
+    } finally {
+      setRemoving(false)
+    }
+  }
+
+  return (
+    <AdvancedFold
+      title="多用户分权与分组隔离 (RBAC)"
+      summary="为团队运维或外部客户签发 Admin / Operator / Viewer 子账号，按节点分组隔离可见范围"
+      badge={
+        <Badge variant={users.length > 0 ? "secondary" : "outline"} className="tnum font-normal">
+          {users.length > 0 ? `${users.length} 个子账号` : "仅主控"}
+        </Badge>
+      }
+      onOpen={load}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <Users className="size-3.5 shrink-0" />
+          <span>Operator 可执行计划维护静默与签名轻运维；Viewer 仅拥有授权分组节点的只读巡检视野。</span>
+        </p>
+        <Button size="sm" onClick={() => setEditing({ role: "viewer", allowed_groups: "" })}>
+          <Plus className="size-4" /> 添加子账号
+        </Button>
+      </div>
+
+      {users.length > 0 ? (
+        <div className="divide-y rounded-xl border bg-muted/15 px-3.5">
+          {users.map((u) => {
+            const meta = ROLE_OPTIONS.find((r) => r.key === u.role) ?? ROLE_OPTIONS[2]
+            const groups = normalizeGroupsCsv(u.allowed_groups)
+              .split(",")
+              .filter(Boolean)
+            return (
+              <div key={u.id} className="flex flex-wrap items-center justify-between gap-3 py-2.5 text-xs">
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-medium">{u.username}</span>
+                    <Badge variant="outline" className={`px-1.5 py-0 text-[10px] font-normal ${meta.badgeClass}`}>
+                      {meta.label}
+                    </Badge>
+                    {u.role === "admin" || groups.length === 0 ? (
+                      <Badge variant="secondary" className="px-1.5 py-0 text-[10px] font-normal">
+                        全部分组
+                      </Badge>
+                    ) : (
+                      groups.map((g) => (
+                        <Badge key={g} variant="outline" className="px-1.5 py-0 text-[10px] font-normal">
+                          分组: {g}
+                        </Badge>
+                      ))
+                    )}
+                  </div>
+                  <div className="tnum text-muted-foreground">
+                    创建于 {new Date(u.created_at * 1000).toLocaleString("zh-CN")}
+                    {" · "}
+                    {u.last_login_at ? `最近登录 ${new Date(u.last_login_at * 1000).toLocaleString("zh-CN")}` : "尚未登录"}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1">
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    title="编辑子账号"
+                    aria-label="编辑子账号"
+                    onClick={() => setEditing(u)}
+                  >
+                    <Pencil className="size-3.5" />
+                  </Button>
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    title="删除子账号"
+                    aria-label="删除子账号"
+                    onClick={() => setDeleting(u)}
+                  >
+                    <Trash2 className="size-3.5 text-destructive" />
+                  </Button>
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      ) : (
+        <div className="rounded-xl border border-dashed py-6 text-center text-xs text-muted-foreground">
+          暂未创建子账号。单人自用无需配置，保持极简主控登录即可。
+        </div>
+      )}
+
+      {editing && (
+        <UserFormDialog
+          initial={editing}
+          knownGroups={knownGroups}
+          onClose={() => setEditing(null)}
+          onSaved={load}
+        />
+      )}
+
+      {deleting && (
+        <ConfirmDialog
+          title={`删除子账号「${deleting.username}」？`}
+          description="删除后该子账号将无法再登录后台，已建立的会话也会失效。"
+          confirmLabel="确认删除"
+          busy={removing}
+          onClose={() => setDeleting(null)}
+          onConfirm={confirmRemove}
+        />
+      )}
+    </AdvancedFold>
+  )
+}
+
 export function Security({
   site,
   totpEnabled,
@@ -443,6 +775,8 @@ export function Security({
       <PasskeysCard onChanged={reloadMe} />
 
       <TotpCard enabled={totpEnabled} onChanged={reloadMe} />
+
+      <RbacUsersFold />
 
       {/* Generic OIDC / OAuth2 SSO Card */}
       <Card className="gap-4 p-5">

@@ -27,11 +27,18 @@ macro_rules! refuse {
 mod agent_ws;
 mod api;
 mod auth;
+mod backup_remote;
+mod cbor_wire;
 mod crypto;
 mod db;
+mod ddns;
 mod frontend;
+mod gitops;
+mod netdiag;
 mod notify;
 mod recurring;
+mod tsdb;
+mod webpush;
 mod zone;
 
 use std::collections::HashMap;
@@ -795,15 +802,21 @@ fn router(app: Shared) -> Router {
         .route("/api/nodes/{id}/metrics", get(api::metrics))
         .route("/api/latency-matrix", get(api::latency_matrix))
         .route("/api/incidents", get(api::public_incidents))
+        .route("/api/status-pages/_host", get(api::status_page_by_host))
         .route("/api/status-pages/{slug}", get(api::public_status_page))
         .route("/api/status-pages/{slug}/rss.xml", get(api::status_page_rss))
+        .route("/api/status-pages/{slug}/subscribe", post(api::subscribe_status_page))
+        .route("/api/webpush/vapid-public-key", get(webpush::vapid_public_key))
+        .route("/api/webpush/subscribe", post(webpush::subscribe))
+        .route("/api/webpush/test", post(webpush::test_webpush))
+        .route("/api/v1/scriptable.js", get(webpush::scriptable_widget))
         .route("/api/metrics", get(api::prometheus_metrics))
         .route("/api/v1/fleet", get(api::fleet_overview))
         .route("/api/badge/summary.svg", get(api::badge_summary))
         .route("/api/badge/node/{tail}", get(api::badge_node))
         .route("/api/ws", get(api::live_ws))
         .route("/api/themes/{short}/config", get(api::theme_config))
-        // Sign-in, TOTP 2FA, WebAuthn Passkeys & SSO.
+        // Sign-in, TOTP 2FA, WebAuthn Passkeys, RBAC Users & SSO.
         .route("/api/auth/login", post(auth::login))
         .route("/api/auth/logout", post(auth::logout))
         .route("/api/auth/github", get(auth::github_start))
@@ -819,30 +832,48 @@ fn router(app: Shared) -> Router {
         .route("/api/auth/passkeys/{id}", delete(auth::delete_passkey))
         .route("/api/auth/passkey/login/start", post(auth::passkey_login_start))
         .route("/api/auth/passkey/login/finish", post(auth::passkey_login_finish))
+        .route("/api/users", get(auth::list_users).post(auth::create_user))
+        .route("/api/users/{id}", put(auth::update_user).delete(auth::delete_user))
         // Panel.
         .route("/api/nodes", post(api::create_node))
         .route("/api/register-window", post(api::open_register).delete(api::close_register))
         .route("/api/nodes/order", put(api::reorder_nodes))
-        .route("/api/nodes/batch", put(api::update_nodes).post(api::batch_nodes))
+        .route("/api/nodes/batch", put(api::update_nodes).post(api::batch_nodes_as))
         .route("/api/nodes/ops-batch", post(api::exec_batch_ops))
-        .route("/api/nodes/{id}", put(api::update_node).delete(api::delete_node))
+        .route("/api/nodes/{id}", put(api::update_node_as).delete(api::delete_node))
         .route("/api/nodes/{id}/ops", post(api::exec_node_ops))
+        .route("/api/nodes/{id}/rbl-check", post(netdiag::check_node_rbl_now))
         .route("/api/nodes/{id}/token", get(api::node_token).post(api::reset_token))
         .route("/api/nodes/{id}/traffic", put(api::patch_traffic))
         .route("/api/nodes/{id}/ping-tasks", put(api::set_node_ping_tasks))
-        .route("/api/ping-tasks", get(api::ping_tasks).post(api::save_ping_task).put(api::save_ping_task))
+        .route("/api/ping-tasks", get(api::ping_tasks_view).post(api::save_ping_task).put(api::save_ping_task))
         .route("/api/ping-tasks/order", put(api::reorder_ping_tasks))
         .route("/api/ping-tasks/{id}", put(api::update_ping_task).delete(api::delete_ping_task))
+        .route("/api/domain-watches", get(netdiag::list_domain_watches).post(netdiag::create_domain_watch))
+        .route(
+            "/api/domain-watches/{id}",
+            put(netdiag::update_domain_watch).delete(netdiag::delete_domain_watch),
+        )
+        .route("/api/domain-watches/{id}/check", post(netdiag::check_domain_watch_now))
+        .route("/api/push-monitors", get(api::list_push_monitors).post(api::create_push_monitor))
+        .route("/api/push-monitors/{id}", delete(api::delete_push_monitor))
+        .route("/api/ddns-rules", get(ddns::list_ddns_rules).post(ddns::create_ddns_rule))
+        .route("/api/ddns-rules/{id}", put(ddns::update_ddns_rule).delete(ddns::delete_ddns_rule))
+        .route("/api/ddns-rules/{id}/sync", post(ddns::sync_ddns_rule_now))
         .route("/api/admin/status-pages", get(api::admin_list_status_pages).post(api::admin_create_status_page))
         .route(
             "/api/admin/status-pages/{id}",
             put(api::admin_update_status_page).delete(api::admin_delete_status_page),
         )
+        .route("/api/admin/status-subscribers", get(api::admin_list_status_subscribers))
+        .route("/api/admin/status-subscribers/{id}", delete(api::admin_delete_status_subscriber))
         .route("/api/admin/incidents", get(api::admin_list_incidents).post(api::admin_create_incident))
         .route(
             "/api/admin/incidents/{id}",
             put(api::admin_update_incident).delete(api::admin_delete_incident),
         )
+        .route("/api/admin/gitops/export", get(gitops::export_gitops))
+        .route("/api/admin/gitops/import", post(gitops::import_gitops))
         .route("/api/api-keys", get(api::list_api_keys).post(api::create_api_key))
         .route("/api/api-keys/{id}", delete(api::delete_api_key))
         .route("/api/sessions", get(api::sessions))
@@ -866,6 +897,7 @@ fn router(app: Shared) -> Router {
         .route("/api/themes/{short}/config", put(api::save_theme_config))
         .route("/api/db", get(api::db_stats))
         .route("/api/db/backup", get(api::db_backup))
+        .route("/api/db/backup-remote", post(backup_remote::trigger_backup_remote))
         .route("/api/db/vacuum", post(api::db_vacuum))
         .fallback(frontend::serve)
         // Every body above is a JSON form of a few KiB at most. The ceiling also
@@ -893,6 +925,7 @@ fn router(app: Shared) -> Router {
                 .route("/api/agent/ws", get(agent_ws::handler))
                 .route("/api/agent/echo", get(agent_ws::echo))
                 .route("/api/agent/register", post(api::agent_register))
+                .route("/api/push/{token}", get(api::push_heartbeat).post(api::push_heartbeat))
                 .route("/install.sh", get(install_script))
                 .route("/install.ps1", get(install_ps1))
                 .route("/agent/{arch}", get(agent_binary))
@@ -1217,13 +1250,19 @@ async fn housekeeping(app: Shared) {
         // folded, and skipping it would leave the database growing.
         let history = app.clone();
         let done = tokio::task::spawn_blocking(move || {
+            let now_ts = Utc::now().timestamp();
             let keep = history.db.retention_days();
-            match history.db.roll_up(Utc::now().timestamp(), keep) {
+            match history.db.roll_up(now_ts, keep) {
                 // More than the hour a pass normally folds is a catch-up, logged
                 // for the disk activity it causes.
                 Ok(folded) if folded > 1 => info!("folded {folded} hours of history into the hourly tier"),
                 Ok(_) => {}
                 Err(e) => warn!("folding history failed: {e:#}"),
+            }
+            if history.db.get("tsdb_compact").as_deref() != Some("off") {
+                if let Err(e) = history.db.compact_chunks(now_ts, 7_200) {
+                    warn!("compacting gorilla metric chunks failed: {e:#}");
+                }
             }
             history.db.prune(keep)
         })
@@ -1231,6 +1270,9 @@ async fn housekeeping(app: Shared) {
         if let Err(e) = done.map_err(anyhow::Error::from).and_then(|r| r) {
             warn!("maintaining history failed: {e:#}");
         }
+        netdiag::sweep_domain_watches(&app).await;
+        netdiag::sweep_rbl(&app).await;
+        backup_remote::maybe_run_scheduled_backup(&app).await;
         tokio::time::sleep(until_next_quarter(Utc::now())).await;
     }
 }

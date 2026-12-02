@@ -131,6 +131,35 @@ pub struct UnlockInfo {
     pub status: String,
 }
 
+#[derive(Serialize, Clone, PartialEq, Eq, Debug)]
+pub struct PveInfo {
+    pub lxc_running: u32,
+    pub lxc_total: u32,
+    pub qemu_running: u32,
+    pub qemu_total: u32,
+}
+
+#[derive(Serialize, Clone, PartialEq, Eq, Debug)]
+pub struct UpsInfo {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub charge_pct: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub load_pct: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub power_w: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime_secs: Option<u64>,
+    pub status: String,
+}
+
+#[derive(Serialize, Clone, PartialEq, Eq, Debug)]
+pub struct ZfsPool {
+    pub alloc: u64,
+    pub health: String,
+    pub name: String,
+    pub size: u64,
+}
+
 #[derive(Serialize, Clone, Debug)]
 pub struct Metrics {
     pub boot_id: String,
@@ -185,6 +214,16 @@ pub struct Metrics {
     pub services: Vec<ServiceStatus>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub unlocks: Vec<UnlockInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pve: Option<PveInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ssh_failed: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ssh_alert_ip: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ups: Option<UpsInfo>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub zfs: Vec<ZfsPool>,
 }
 
 fn hundredths<S: serde::Serializer>(value: &f32, s: S) -> Result<S::Ok, S::Error> {
@@ -439,6 +478,11 @@ mod tests {
             routes: Vec::new(),
             services: Vec::new(),
             unlocks: Vec::new(),
+            pve: None,
+            ssh_failed: None,
+            ssh_alert_ip: None,
+            ups: None,
+            zfs: Vec::new(),
         };
         let text = serde_json::to_value(&m).unwrap().to_string();
         assert!(text.contains(r#""cpu":2.0,"#), "{text}");
@@ -452,6 +496,11 @@ mod tests {
         assert!(!text.contains("containers"), "empty containers omitted: {text}");
         assert!(!text.contains("gpus"), "empty gpus omitted: {text}");
         assert!(!text.contains("smart"), "empty smart omitted: {text}");
+        assert!(!text.contains("pve"), "absent pve omitted: {text}");
+        assert!(!text.contains("ssh_failed"), "absent ssh_failed omitted: {text}");
+        assert!(!text.contains("ssh_alert_ip"), "absent ssh_alert_ip omitted: {text}");
+        assert!(!text.contains("ups"), "absent ups omitted: {text}");
+        assert!(!text.contains("zfs"), "empty zfs omitted: {text}");
         assert!(!text.contains("null"), "report never emits null: {text}");
 
         // Populated v3.0 hardware/container extensions format to 2 decimals and omit optional sub-fields.

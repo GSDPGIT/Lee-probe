@@ -11,6 +11,7 @@ import {
 } from "@/components/Icons"
 import { cn } from "@/lib/cn"
 import { bytes, fleetBilling, fleetParts, pair, rate, shortMoney } from "@/lib/format"
+import { useI18n } from "@/lib/i18n"
 
 function SparkArea({
   history,
@@ -62,6 +63,7 @@ export function Summary({
   showBilling: boolean
   targetCurrency: TargetCurrency
 }) {
+  const { t, lang } = useI18n()
   const online = nodes.filter((n) => n.online)
   const onlinePct = nodes.length > 0 ? (online.length / nodes.length) * 100 : 0
 
@@ -107,7 +109,7 @@ export function Summary({
         <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
           <span className="inline-flex items-center gap-1.5 font-medium">
             <IconServer className="size-3.5 text-brand" />
-            在线健康度
+            {t("healthTitle")}
           </span>
           {avgSla !== null && (
             <span className="tnum rounded-full bg-online/10 px-1.5 py-0.5 text-[10px] font-medium text-online">
@@ -121,7 +123,10 @@ export function Summary({
               {online.length} <span className="text-sm font-normal text-muted-foreground">/ {nodes.length}</span>
             </div>
             <div className="mt-1 flex flex-wrap items-center gap-1 text-[11px] text-muted-foreground">
-              {fleetParts(nodes).map((p, i) => (
+              {(lang === "zh-CN"
+                ? fleetParts(nodes)
+                : [online.length === nodes.length ? t("online") : `${nodes.length - online.length} ${t("offline")}`]
+              ).map((p, i) => (
                 <span key={p}>
                   {i > 0 && " · "}
                   {p}
@@ -157,7 +162,7 @@ export function Summary({
         <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
           <span className="inline-flex items-center gap-1.5 font-medium">
             <IconGauge className="size-3.5 text-online" />
-            全网实时带宽
+            {t("bandwidthTitle")}
           </span>
         </div>
         <div className="tnum mt-1.5 grid grid-cols-1 gap-0.5 text-xs font-semibold sm:grid-cols-2">
@@ -180,10 +185,10 @@ export function Summary({
         <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
           <span className="inline-flex items-center gap-1.5 font-medium">
             <IconActivity className="size-3.5 text-brand" />
-            当月消耗流量
+            {t("trafficTitle")}
           </span>
           <span className="tnum text-[10px] text-muted-foreground">
-            今日 {bytes(sum((n) => n.day_rx + n.day_tx))}
+            {t("todayPrefix")} {bytes(sum((n) => n.day_rx + n.day_tx))}
           </span>
         </div>
         <div className="tnum mt-1.5 text-lg font-semibold tracking-tight text-foreground">
@@ -191,7 +196,7 @@ export function Summary({
         </div>
         <div className="tnum mt-1.5 flex flex-wrap items-center justify-between gap-1 text-[11px] text-muted-foreground">
           <span>↓ {bytes(sum((n) => n.month_rx))} · ↑ {bytes(sum((n) => n.month_tx))}</span>
-          <span title="历史总计流量">累计 {bytes(sum((n) => n.total_rx + n.total_tx))}</span>
+          <span>{t("totalPrefix")} {bytes(sum((n) => n.total_rx + n.total_tx))}</span>
         </div>
       </div>
 
@@ -200,24 +205,24 @@ export function Summary({
         <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
           <span className="inline-flex items-center gap-1.5 font-medium">
             <IconCpu className="size-3.5 text-brand" />
-            算力与存储池
+            {t("computeTitle")}
           </span>
-          <span className="tnum font-medium text-foreground">{totalCores} 核</span>
+          <span className="tnum font-medium text-foreground">{totalCores} {t("coresUnit")}</span>
         </div>
         <div className="tnum mt-1.5 space-y-1 text-xs">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-muted-foreground">内存</span>
+            <span className="text-muted-foreground">{t("mem")}</span>
             <span className="font-medium text-foreground">{pair(usedMem, totalMem)}</span>
           </div>
           <div className="flex items-center justify-between gap-2">
-            <span className="text-muted-foreground">存储</span>
+            <span className="text-muted-foreground">{t("storage")}</span>
             <span className="font-medium text-foreground">{pair(usedDisk, totalDisk)}</span>
           </div>
         </div>
         <div className="mt-1.5 flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground">
           {busiest ? (
             <>
-              <span className="shrink-0">峰值负载:</span>
+              <span className="shrink-0">{t("peakLoad")}</span>
               <span className="truncate font-medium text-foreground/85" title={busiest.name}>
                 {busiest.name}
               </span>
@@ -226,7 +231,7 @@ export function Summary({
               </span>
             </>
           ) : (
-            <span className="truncate">暂无在线节点上报负载</span>
+            <span className="truncate">{t("noOnlineLoad")}</span>
           )}
         </div>
       </div>
@@ -237,7 +242,7 @@ export function Summary({
           <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
             <span className="inline-flex items-center gap-1.5 font-medium">
               <IconWallet className="size-3.5 text-online" />
-              资产与持有成本
+              {t("billingTitle")}
             </span>
             <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
               {targetCurrency}
@@ -245,14 +250,14 @@ export function Summary({
           </div>
           <div className="mt-1.5">
             <div className="tnum text-lg font-semibold tracking-tight text-online">
-              剩 {shortMoney(billing.remaining, targetCurrency)}
+              {t("remPrefix")} {shortMoney(billing.remaining, targetCurrency)}
             </div>
           </div>
           <div className="tnum mt-1.5 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-            <span>月均 {shortMoney(billing.monthly, targetCurrency)}/月</span>
+            <span>{t("monthlyPrefix")} {shortMoney(billing.monthly, targetCurrency)}{t("perMonth")}</span>
             {billing.expiringSoon > 0 && (
               <span className="rounded bg-warn/15 px-1.5 py-0.5 font-medium text-warn">
-                {billing.expiringSoon} 台将到期
+                {billing.expiringSoon} {t("expiringCountSuffix")}
               </span>
             )}
           </div>

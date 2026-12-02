@@ -9,12 +9,14 @@ import {
   FOREVER,
   isInMaintenance,
   muteRemainingText,
+  pair,
   remainingValue,
   shortMoney,
   sinceSeen,
   splitRemarks,
   uptime,
 } from "@/lib/format"
+import { t as translate, useI18n, type LangCode } from "@/lib/i18n"
 
 export function CountryFlag({ code, className }: { code?: string; className?: string }) {
   const [failed, setFailed] = useState(false)
@@ -40,7 +42,42 @@ export function CountryFlag({ code, className }: { code?: string; className?: st
   )
 }
 
+export function LangSwitcher() {
+  const { lang, setLang } = useI18n()
+  const opts: readonly [LangCode, string, string][] = [
+    ["zh-CN", "中", "简体中文"],
+    ["en-US", "EN", "English"],
+    ["ja-JP", "JP", "日本語"],
+  ]
+  return (
+    <div
+      role="group"
+      aria-label="Language"
+      className="inline-flex items-center rounded-lg border bg-muted/60 p-0.5 text-[11px]"
+    >
+      {opts.map(([code, label, tip]) => (
+        <button
+          key={code}
+          type="button"
+          title={tip}
+          aria-pressed={lang === code}
+          onClick={() => void setLang(code)}
+          className={cn(
+            "rounded-md px-1.5 py-1 font-semibold leading-none transition-all",
+            lang === code
+              ? "bg-card text-foreground shadow-2xs"
+              : "text-muted-foreground hover:text-foreground",
+          )}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  )
+}
+
 export function StatusBadge({ node, compact = false }: { node: Node; compact?: boolean }) {
+  const { t, lang } = useI18n()
   const inMaint = isInMaintenance(node)
   const isUp = node.online
   const isDep = deployed(node)
@@ -53,20 +90,20 @@ export function StatusBadge({ node, compact = false }: { node: Node; compact?: b
         className="tnum inline-flex shrink-0 items-center gap-1 rounded-full bg-maint/14 px-2 py-0.5 text-[11px] font-medium text-maint ring-1 ring-inset ring-maint/30"
       >
         <span className="text-[10px] leading-none">🛠️</span>
-        <span>维护中</span>
+        <span>{t("maint")}</span>
       </span>
     )
   }
 
   const text = isUp
-    ? compact
-      ? "在线"
-      : `在线 ${node.metrics ? uptime(node.metrics.uptime) : ""}`.trim()
+    ? compact || lang !== "zh-CN"
+      ? t("online")
+      : `${t("online")} ${node.metrics ? uptime(node.metrics.uptime) : ""}`.trim()
     : isDep
-      ? compact
-        ? "离线"
-        : `离线 ${downSec >= 60 ? uptime(downSec) : "刚刚"}`
-      : "未接入"
+      ? compact || lang !== "zh-CN"
+        ? t("offline")
+        : `${t("offline")} ${downSec >= 60 ? uptime(downSec) : "刚刚"}`
+      : t("pending")
 
   return (
     <span
@@ -87,6 +124,137 @@ export function StatusBadge({ node, compact = false }: { node: Node; compact?: b
       />
       {text}
     </span>
+  )
+}
+
+export type EdgePillItem = {
+  key: string
+  label: string
+  title: string
+  tone: "danger" | "warn" | "ok" | "info"
+}
+
+/**
+ * Pure progressive-disclosure pill builder (UI Iron Rule #1):
+ * Returns `[]` on ordinary VPS nodes with no `net_diag`, empty `rbl_hits`, and no Homelab telemetry.
+ */
+export function collectEdgePills(node: Node, compact = false): EdgePillItem[] {
+  const pills: EdgePillItem[] = []
+
+  if (node.net_diag === "ip_blocked") {
+    pills.push({
+      key: "diag-ip",
+      label: translate("ipBlocked"),
+      title: `${translate("ipBlocked")} (ICMP & TCP cross-border unreachable while agent/global ok)`,
+      tone: "danger",
+    })
+  } else if (node.net_diag === "port_blocked") {
+    pills.push({
+      key: "diag-port",
+      label: translate("portBlocked"),
+      title: `${translate("portBlocked")} (ICMP reachable, service TCP port blocked)`,
+      tone: "warn",
+    })
+  }
+
+  if (node.rbl_hits && node.rbl_hits.length > 0) {
+    pills.push({
+      key: "rbl",
+      label: `RBL ×${node.rbl_hits.length}`,
+      title: `RBL DNSBL: ${node.rbl_hits.join(", ")}`,
+      tone: "danger",
+    })
+  }
+
+  const m = node.online ? node.metrics : null
+  if (m) {
+    const homelab: { prio: number; item: EdgePillItem }[] = []
+
+    if (m.zfs && m.zfs.length > 0) {
+      const bad = m.zfs.find((z) => (z.health || "").toUpperCase() !== "ONLINE")
+      const status = bad ? bad.health.toUpperCase() : "ONLINE"
+      homelab.push({
+        prio: bad ? 0 : 2,
+        item: {
+          key: "zfs",
+          label: compact && !bad ? "ZFS" : `ZFS ${status}`,
+          title: m.zfs.map((z) => `zpool ${z.name}: ${z.health} (${pair(z.alloc, z.size)})`).join("\n"),
+          tone: bad ? (status === "DEGRADED" ? "warn" : "danger") : "ok",
+        },
+      })
+    }
+
+    if (m.ups && m.ups.status) {
+      const st = m.ups.status.toUpperCase()
+      const onBat = st.includes("OB") || st.includes("LB")
+      const charge = m.ups.charge_pct != null ? `${Math.round(m.ups.charge_pct)}%` : st
+      homelab.push({
+        prio: onBat ? 0 : 2,
+        item: {
+          key: "ups",
+          label: onBat ? translate("upsOnBattery") : `UPS ${charge}`,
+          title: [
+            `UPS: ${m.ups.status}`,
+            m.ups.charge_pct != null ? `${Math.round(m.ups.charge_pct)}%` : "",
+            m.ups.power_w != null ? `${Math.round(m.ups.power_w)}W` : "",
+            m.ups.runtime_secs != null ? `续航 ${Math.round(m.ups.runtime_secs / 60)}m` : "",
+          ]
+            .filter(Boolean)
+            .join(" · "),
+          tone: st.includes("LB") ? "danger" : onBat ? "warn" : "ok",
+        },
+      })
+    }
+
+    if (m.pve && m.pve.lxc_total + m.pve.qemu_total > 0) {
+      const run = m.pve.lxc_running + m.pve.qemu_running
+      const tot = m.pve.lxc_total + m.pve.qemu_total
+      homelab.push({
+        prio: 1,
+        item: {
+          key: "pve",
+          label: `PVE ${run}/${tot}`,
+          title: `Proxmox VE: LXC ${m.pve.lxc_running}/${m.pve.lxc_total} · QEMU ${m.pve.qemu_running}/${m.pve.qemu_total}`,
+          tone: "info",
+        },
+      })
+    }
+
+    homelab.sort((a, b) => a.prio - b.prio)
+    for (const h of homelab.slice(0, 2)) {
+      pills.push(h.item)
+    }
+  }
+
+  return pills
+}
+
+export function EdgeTelemetryPills({ node, compact = false }: { node: Node; compact?: boolean }) {
+  useI18n()
+  const pills = collectEdgePills(node, compact)
+  if (pills.length === 0) return null
+
+  return (
+    <>
+      {pills.map((p) => (
+        <span
+          key={p.key}
+          title={p.title}
+          className={cn(
+            "tnum inline-flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-semibold ring-1 ring-inset",
+            p.tone === "danger"
+              ? "bg-danger/14 text-danger ring-danger/32"
+              : p.tone === "warn"
+                ? "bg-warn/15 text-warn ring-warn/32"
+                : p.tone === "ok"
+                  ? "bg-online/12 text-online ring-online/26"
+                  : "bg-brand/12 text-brand ring-brand/26",
+          )}
+        >
+          {p.label}
+        </span>
+      ))}
+    </>
   )
 }
 

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rustls::pki_types::ServerName;
+use rustls::pki_types::{CertificateDer, ServerName};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -79,11 +79,20 @@ pub struct PingResult {
     pub status_code: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cert_days: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chain_ok: Option<bool>,
 }
 
 impl PingResult {
     fn failed(task_id: i64) -> Self {
-        Self { task_id, latency_ms: -1, jitter_ms: None, status_code: None, cert_days: None }
+        Self {
+            task_id,
+            latency_ms: -1,
+            jitter_ms: None,
+            status_code: None,
+            cert_days: None,
+            chain_ok: None,
+        }
     }
 }
 
@@ -130,6 +139,7 @@ pub async fn execute_probe(
             jitter_ms: None,
             status_code: None,
             cert_days: None,
+            chain_ok: None,
         })
     } else {
         let latency = tcp_ping(&task.target, allow_private).await?;
@@ -139,6 +149,7 @@ pub async fn execute_probe(
             jitter_ms: None,
             status_code: None,
             cert_days: None,
+            chain_ok: None,
         })
     }
 }
@@ -621,10 +632,37 @@ async fn http_probe(
             if res.latency_ms >= 0 || res.status_code.is_some() || res.cert_days.is_some() {
                 return Some(res);
             }
-            last_result = res;
+            if res.chain_ok.is_some() || last_result.chain_ok.is_none() {
+                last_result = res;
+            }
         }
     }
     Some(last_result)
+}
+
+fn is_tls_cert_error(err: &std::io::Error) -> bool {
+    err.get_ref()
+        .and_then(|e| e.downcast_ref::<rustls::Error>())
+        .is_some_and(|tls_err| {
+            matches!(
+                tls_err,
+                rustls::Error::InvalidCertificate(_) | rustls::Error::NoCertificatesPresented
+            )
+        })
+}
+
+/// Evaluates whether the peer certificate chain presented during a verified TLS
+/// handshake is self-sufficient (`certs.len() >= 2` with intermediate CA(s), or a
+/// self-issued trusted root `issuer == subject`). Returns `false` when the server
+/// sent a bare non-root leaf certificate without its intermediate CA chain.
+pub fn peer_chain_complete(certs: &[CertificateDer<'_>]) -> bool {
+    if certs.is_empty() {
+        return false;
+    }
+    if certs.len() >= 2 {
+        return true;
+    }
+    cert_is_self_issued(certs[0].as_ref())
 }
 
 async fn http_attempt(
@@ -642,20 +680,26 @@ async fn http_attempt(
             return Some(PingResult::failed(task.id));
         };
         let connector = TlsConnector::from(Arc::clone(tls_cfg));
-        let Ok(mut tls_stream) = connector.connect(server_name, tcp).await else {
-            return Some(PingResult::failed(task.id));
+        let mut tls_stream = match connector.connect(server_name, tcp).await {
+            Ok(s) => s,
+            Err(e) => {
+                let mut failed = PingResult::failed(task.id);
+                if is_tls_cert_error(&e) {
+                    failed.chain_ok = Some(false);
+                }
+                return Some(failed);
+            }
         };
-        let cert_days = tls_stream
-            .get_ref()
-            .1
-            .peer_certificates()
-            .and_then(|certs| certs.first())
+        let certs = tls_stream.get_ref().1.peer_certificates();
+        let cert_days = certs
+            .and_then(|c| c.first())
             .and_then(|leaf| cert_remaining_days(leaf.as_ref()));
+        let chain_ok = Some(certs.is_some_and(peer_chain_complete));
 
-        Some(exchange_http(&mut tls_stream, req_bytes, started, task, cert_days).await)
+        Some(exchange_http(&mut tls_stream, req_bytes, started, task, cert_days, chain_ok).await)
     } else {
         let mut tcp = tcp;
-        Some(exchange_http(&mut tcp, req_bytes, started, task, None).await)
+        Some(exchange_http(&mut tcp, req_bytes, started, task, None, None).await)
     }
 }
 
@@ -665,6 +709,7 @@ async fn exchange_http<S: AsyncRead + AsyncWrite + Unpin>(
     started: std::time::Instant,
     task: &PingTask,
     cert_days: Option<i64>,
+    chain_ok: Option<bool>,
 ) -> PingResult {
     let fail_with = |status_code| PingResult {
         task_id: task.id,
@@ -672,6 +717,7 @@ async fn exchange_http<S: AsyncRead + AsyncWrite + Unpin>(
         jitter_ms: None,
         status_code,
         cert_days,
+        chain_ok,
     };
 
     if stream.write_all(req_bytes).await.is_err() || stream.flush().await.is_err() {
@@ -737,6 +783,7 @@ async fn exchange_http<S: AsyncRead + AsyncWrite + Unpin>(
         jitter_ms: None,
         status_code: Some(status),
         cert_days,
+        chain_ok,
     }
 }
 
@@ -824,6 +871,20 @@ fn cert_remaining_days(der: &[u8]) -> Option<i64> {
 pub fn cert_days_at(der: &[u8], now_unix: i64) -> Option<i64> {
     let not_after = cert_not_after_unix(der)?;
     Some(not_after.saturating_sub(now_unix).div_euclid(86_400))
+}
+
+/// Returns `true` when an X.509 DER certificate's `issuer` Name matches its `subject` Name.
+pub fn cert_is_self_issued(der: &[u8]) -> bool {
+    let Some((0x30, cert_seq, _)) = read_der_tlv(der) else { return false };
+    let Some((0x30, tbs_seq, _)) = read_der_tlv(cert_seq) else { return false };
+    let Some((first_tag, _, after_first)) = read_der_tlv(tbs_seq) else { return false };
+    let cursor = if first_tag == 0xa0 { after_first } else { tbs_seq };
+    let Some((0x02, _, cursor)) = read_der_tlv(cursor) else { return false };
+    let Some((0x30, _, cursor)) = read_der_tlv(cursor) else { return false };
+    let Some((0x30, issuer_bytes, cursor)) = read_der_tlv(cursor) else { return false };
+    let Some((0x30, _, cursor)) = read_der_tlv(cursor) else { return false };
+    let Some((0x30, subject_bytes, _)) = read_der_tlv(cursor) else { return false };
+    !issuer_bytes.is_empty() && issuer_bytes == subject_bytes
 }
 
 pub fn cert_not_after_unix(der: &[u8]) -> Option<i64> {
@@ -1189,6 +1250,7 @@ fmnA/nslrOwEVUw=\n\
         assert!(ok_res.latency_ms >= 0);
         assert_eq!(ok_res.status_code, Some(200));
         assert_eq!(ok_res.cert_days, None);
+        assert_eq!(ok_res.chain_ok, None, "plain HTTP must omit chain_ok");
 
         let bad_kw = PingTask { expect_keyword: "missing-word".into(), ..base_task.clone() };
         let kw_res = execute_probe(&bad_kw, true, &client_cfg).await.unwrap();
@@ -1233,7 +1295,7 @@ daATHz7CDyYPSSrvR0EmdSEaTk6p0J7pFlTBpUXdJI19tW7wNYpjLJd3\n\
         let server_cfg = Arc::new(
             rustls::ServerConfig::builder()
                 .with_no_client_auth()
-                .with_single_cert(vec![srv_cert], key)
+                .with_single_cert(vec![srv_cert.clone()], key)
                 .unwrap(),
         );
         let acceptor = TlsAcceptor::from(server_cfg);
@@ -1267,11 +1329,32 @@ daATHz7CDyYPSSrvR0EmdSEaTk6p0J7pFlTBpUXdJI19tW7wNYpjLJd3\n\
         assert!(tls_res.latency_ms >= 0);
         assert_eq!(tls_res.status_code, Some(201));
         assert!(tls_res.cert_days.is_some(), "HTTPS probe must extract cert_days from peer leaf cert");
+        // Single non-self-signed leaf (`issuer != subject`) without intermediate chain sets `chain_ok = Some(false)`.
+        assert_eq!(tls_res.chain_ok, Some(false));
 
-        let https_mismatch = PingTask { expect_code: 200, ..https_task };
+        let https_mismatch = PingTask { expect_code: 200, ..https_task.clone() };
         let mismatch_res = execute_probe(&https_mismatch, true, &client_cfg).await.unwrap();
         assert_eq!(mismatch_res.latency_ms, -1);
         assert_eq!(mismatch_res.status_code, Some(201));
         assert_eq!(mismatch_res.cert_days, tls_res.cert_days);
+        assert_eq!(mismatch_res.chain_ok, Some(false));
+
+        // 3. Untrusted client root store fails strict TLS handshake with `chain_ok == Some(false)`.
+        let empty_client_cfg = Arc::new(
+            rustls::ClientConfig::builder()
+                .with_root_certificates(rustls::RootCertStore::empty())
+                .with_no_client_auth(),
+        );
+        let untrusted_res = execute_probe(&https_task, true, &empty_client_cfg).await.unwrap();
+        assert_eq!(untrusted_res.latency_ms, -1);
+        assert_eq!(untrusted_res.chain_ok, Some(false));
+
+        // 4. Full certificate chain (`[leaf, ca]`) reports `chain_ok == Some(true)`, and self-signed check works.
+        let ca_for_chain = CertificateDer::from_pem_slice(TEST_CERT_UTC_PEM).unwrap();
+        assert!(cert_is_self_issued(ca_for_chain.as_ref()));
+        assert!(!cert_is_self_issued(srv_cert.as_ref()));
+        assert!(peer_chain_complete(std::slice::from_ref(&ca_for_chain)));
+        assert!(!peer_chain_complete(std::slice::from_ref(&srv_cert)));
+        assert!(peer_chain_complete(&[srv_cert, ca_for_chain]));
     }
 }

@@ -36,7 +36,7 @@ import { Label } from "@/components/ui/label"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { api, batchNodes, byName, groupsOf, inGroup, keepOrder, type Node, shortAddress, type Source } from "@/lib/api"
+import { api, batchNodes, byName, groupsOf, inGroup, keepOrder, type Node, shortAddress, type Source, type UserRole } from "@/lib/api"
 import { type CommandPlatform, uninstallCommand } from "@/lib/commands"
 import { bytes, cycleLabel, estimateMonthlySpend, FOREVER, money, rate, uptime } from "@/lib/format"
 import { useSettings } from "@/lib/settings"
@@ -208,6 +208,8 @@ type RowProps = {
   containerWarn: boolean
   serviceWarn: string
   smartWarn: string
+  rblWarn: string
+  netDiagWarn: string
   txRate: string
   rxRate: string
   used: string
@@ -221,11 +223,14 @@ type RowProps = {
   dragged: true | undefined
   searching: boolean
   refused: boolean
+  role: UserRole
   events: RowEvents
 }
 
 const NodeRow = memo(
   function NodeRow(p: RowProps) {
+    const isAdmin = p.role === "admin"
+    const canOperate = isAdmin || p.role === "operator"
     return (
       <TableRow
         data-id={p.id}
@@ -233,24 +238,28 @@ const NodeRow = memo(
         data-selected={p.selected || undefined}
         className={`${p.rowClass} ${p.selected ? "bg-primary/[0.03] dark:bg-primary/[0.06]" : ""}`}
       >
-        <TableCell className="w-9 pr-0">
-          <input
-            type="checkbox"
-            checked={p.selected}
-            aria-label={`选择 ${p.name}`}
-            onChange={() => {}}
-            onClick={(e) => p.events.toggleSelect(p.id, e.currentTarget.checked, e.shiftKey)}
-            className="size-3.5 rounded accent-primary align-middle"
-          />
-        </TableCell>
+        {canOperate && (
+          <TableCell className="w-9 pr-0">
+            <input
+              type="checkbox"
+              checked={p.selected}
+              aria-label={`选择 ${p.name}`}
+              onChange={() => {}}
+              onClick={(e) => p.events.toggleSelect(p.id, e.currentTarget.checked, e.shiftKey)}
+              className="size-3.5 rounded accent-primary align-middle"
+            />
+          </TableCell>
+        )}
         <TableCell className="whitespace-normal">
           <div className="flex items-center gap-2">
-            <DragHandle
-              {...p.events.handle(p.id)}
-              name={p.name}
-              disabled={p.searching}
-              title={p.searching ? "清空搜索和筛选后可拖动排序" : undefined}
-            />
+            {isAdmin && (
+              <DragHandle
+                {...p.events.handle(p.id)}
+                name={p.name}
+                disabled={p.searching}
+                title={p.searching ? "清空搜索和筛选后可拖动排序" : undefined}
+              />
+            )}
             <div className="min-w-24">
               <div className="font-medium text-balance break-keep">
                 {nameText(p.name)}
@@ -360,7 +369,30 @@ const NodeRow = memo(
                     {p.smartWarn}
                   </span>
                 )}
+                {p.rblWarn && (
+                  <span className="rounded bg-over/15 px-1 text-[10px] font-medium text-over">
+                    {p.rblWarn}
+                  </span>
+                )}
+                {p.netDiagWarn && (
+                  <span className="rounded bg-near/15 px-1 text-[10px] font-medium text-near">
+                    {p.netDiagWarn}
+                  </span>
+                )}
               </div>
+            </div>
+          ) : p.rblWarn || p.netDiagWarn ? (
+            <div className="flex flex-wrap items-center gap-1">
+              {p.netDiagWarn && (
+                <span className="rounded bg-near/15 px-1.5 py-0.5 text-[10px] font-medium text-near">
+                  {p.netDiagWarn}
+                </span>
+              )}
+              {p.rblWarn && (
+                <span className="rounded bg-over/15 px-1.5 py-0.5 text-[10px] font-medium text-over">
+                  {p.rblWarn}
+                </span>
+              )}
             </div>
           ) : (
             <span className="text-sm text-muted-foreground">—</span>
@@ -387,45 +419,53 @@ const NodeRow = memo(
           >
             <Activity />
           </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            disabled={!p.online}
-            onClick={() => p.events.open("ops", p.id)}
-            title={p.online ? "安全轻运维 (Zero-Trust Ops)" : "节点离线，无法执行实时轻运维"}
-            aria-label="安全轻运维"
-          >
-            <Terminal />
-          </Button>
-          <RowMuteMenu id={p.id} muted={!!p.mutedFor} onSetMute={p.events.setMute} />
-          <Button
-            variant="ghost"
-            size="icon"
-            disabled={p.refused}
-            onClick={() => p.events.open("install", p.id)}
-            title="安装 Agent"
-            aria-label="安装 Agent"
-          >
-            <Download />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={() => p.events.open("edit", p.id)}
-            title="编辑节点"
-            aria-label="编辑节点"
-          >
-            <Pencil />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={() => p.events.open("delete", p.id)}
-            title="删除节点"
-            aria-label="删除节点"
-          >
-            <Trash2 className="text-destructive" />
-          </Button>
+          {canOperate && (
+            <>
+              <Button
+                variant="ghost"
+                size="icon"
+                disabled={!p.online}
+                onClick={() => p.events.open("ops", p.id)}
+                title={p.online ? "安全轻运维 (Zero-Trust Ops)" : "节点离线，无法执行实时轻运维"}
+                aria-label="安全轻运维"
+              >
+                <Terminal />
+              </Button>
+              <RowMuteMenu id={p.id} muted={!!p.mutedFor} onSetMute={p.events.setMute} />
+            </>
+          )}
+          {isAdmin && (
+            <>
+              <Button
+                variant="ghost"
+                size="icon"
+                disabled={p.refused}
+                onClick={() => p.events.open("install", p.id)}
+                title="安装 Agent"
+                aria-label="安装 Agent"
+              >
+                <Download />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon"
+                onClick={() => p.events.open("edit", p.id)}
+                title="编辑节点"
+                aria-label="编辑节点"
+              >
+                <Pencil />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon"
+                onClick={() => p.events.open("delete", p.id)}
+                title="删除节点"
+                aria-label="删除节点"
+              >
+                <Trash2 className="text-destructive" />
+              </Button>
+            </>
+          )}
         </TableCell>
       </TableRow>
     )
@@ -436,8 +476,22 @@ const NodeRow = memo(
     ),
 )
 
-export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refresh: () => void; site: string; refusal: string }) {
-  const settings = useSettings(true).s
+export function Nodes({
+  nodes,
+  refresh,
+  site,
+  refusal,
+  role = "admin",
+}: {
+  nodes: Node[]
+  refresh: () => void
+  site: string
+  refusal: string
+  role?: UserRole
+}) {
+  const isAdmin = role === "admin"
+  const canOperate = isAdmin || role === "operator"
+  const settings = useSettings(true, isAdmin).s
   const nowSec = Math.floor(Date.now() / 1000)
   const thresholds: Thresholds = {
     warnAt: Number(settings?.notify_traffic) || 80,
@@ -611,7 +665,13 @@ export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refres
   const setSingleMute = async (id: number, hours: number) => {
     const mute_until = hours > 0 ? Math.floor(Date.now() / 1000) + hours * 3600 : 0
     try {
-      await api(`/nodes/${id}`, { method: "PUT", body: JSON.stringify({ mute_until }) })
+      if (isAdmin) {
+        await api(`/nodes/${id}`, { method: "PUT", body: JSON.stringify({ mute_until }) })
+      } else {
+        await batchNodes({ ids: [id], action: "set_mute", mute_until }).catch(() =>
+          api(`/nodes/${id}`, { method: "PUT", body: JSON.stringify({ mute_until }) }),
+        )
+      }
       toast.success(hours > 0 ? `已开启 ${hours} 小时计划维护静默` : "已取消维护窗口")
       refresh()
     } catch (e) {
@@ -837,15 +897,19 @@ export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refres
             )}
           </div>
         )}
-        <Button variant="outline" disabled={!nodes.length} onClick={() => setGrouping(true)}>
-          <Layers /> 分组
-        </Button>
-        <Button variant="outline" disabled={!!refusal} onClick={() => { reg.sync(); setRegistering(true) }} className="tnum">
-          <Server /> 批量添加{reg.left > 0 && ` · ${Math.ceil(reg.left / 60)} 分`}
-        </Button>
-        <Button disabled={!!refusal} onClick={() => setCreating(true)}>
-          <Plus /> 添加节点
-        </Button>
+        {isAdmin && (
+          <>
+            <Button variant="outline" disabled={!nodes.length} onClick={() => setGrouping(true)}>
+              <Layers /> 分组
+            </Button>
+            <Button variant="outline" disabled={!!refusal} onClick={() => { reg.sync(); setRegistering(true) }} className="tnum">
+              <Server /> 批量添加{reg.left > 0 && ` · ${Math.ceil(reg.left / 60)} 分`}
+            </Button>
+            <Button disabled={!!refusal} onClick={() => setCreating(true)}>
+              <Plus /> 添加节点
+            </Button>
+          </>
+        )}
       </div>
 
       {/* Main Node Table */}
@@ -853,29 +917,31 @@ export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refres
         <Table className={frozen ? "table-fixed" : ""} style={frozen ? { minWidth: frozen.width } : undefined}>
           <TableHeader>
             <TableRow ref={head}>
-              <TableHead className="w-9 pr-0" style={col(0)}>
-                <input
-                  ref={headerCheckboxRef}
-                  type="checkbox"
-                  checked={allVisibleSelected}
-                  disabled={!visible.length}
-                  aria-label="全选当前列表节点"
-                  onChange={(e) => {
-                    const checked = e.target.checked
-                    setSelected((prev) => {
-                      const next = new Set(prev)
-                      for (const id of visibleIds) {
-                        if (checked) next.add(id)
-                        else next.delete(id)
-                      }
-                      return next
-                    })
-                  }}
-                  className="size-3.5 rounded accent-primary align-middle"
-                />
-              </TableHead>
-              <TableHead className="w-[20%]" style={col(1)}>
-                {nodes.length > 1 ? (
+              {canOperate && (
+                <TableHead className="w-9 pr-0" style={col(0)}>
+                  <input
+                    ref={headerCheckboxRef}
+                    type="checkbox"
+                    checked={allVisibleSelected}
+                    disabled={!visible.length}
+                    aria-label="全选当前列表节点"
+                    onChange={(e) => {
+                      const checked = e.target.checked
+                      setSelected((prev) => {
+                        const next = new Set(prev)
+                        for (const id of visibleIds) {
+                          if (checked) next.add(id)
+                          else next.delete(id)
+                        }
+                        return next
+                      })
+                    }}
+                    className="size-3.5 rounded accent-primary align-middle"
+                  />
+                </TableHead>
+              )}
+              <TableHead className="w-[20%]" style={col(canOperate ? 1 : 0)}>
+                {isAdmin && nodes.length > 1 ? (
                   <button
                     type="button"
                     className="-mx-1 inline-flex items-center gap-1 rounded px-1 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
@@ -892,12 +958,12 @@ export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refres
                   "名称"
                 )}
               </TableHead>
-              <TableHead className="w-[14%]" style={col(2)}>IP</TableHead>
-              <TableHead className="w-[9%]" style={col(3)}>状态</TableHead>
-              <TableHead className="w-[22%]" style={col(4)}>实时负载 / 容器 / GPU</TableHead>
-              <TableHead className="w-[12%]" style={col(5)}>流量</TableHead>
-              <TableHead className="w-[11%]" style={col(6)}>价格 / 到期</TableHead>
-              <TableHead className="text-right" style={col(7)}>操作</TableHead>
+              <TableHead className="w-[14%]" style={col(canOperate ? 2 : 1)}>IP</TableHead>
+              <TableHead className="w-[9%]" style={col(canOperate ? 3 : 2)}>状态</TableHead>
+              <TableHead className="w-[22%]" style={col(canOperate ? 4 : 3)}>实时负载 / 容器 / GPU</TableHead>
+              <TableHead className="w-[12%]" style={col(canOperate ? 5 : 4)}>流量</TableHead>
+              <TableHead className="w-[11%]" style={col(canOperate ? 6 : 5)}>价格 / 到期</TableHead>
+              <TableHead className="text-right" style={col(canOperate ? 7 : 6)}>操作</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -925,6 +991,9 @@ export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refres
               const serviceWarn = downServices > 0 ? `服务异常 ${downServices}` : (m?.oom_kills ?? 0) > 0 ? `OOM ${m!.oom_kills}` : ""
               const smartBad = m?.smart?.find((s) => s.health === "crit" || s.health === "warn")
               const smartWarn = smartBad ? (smartBad.health === "crit" ? "SMART 危险" : "SMART 预警") : ""
+              const rblWarn = n.rbl_hits && n.rbl_hits.length > 0 ? `RBL ${n.rbl_hits.length}` : ""
+              const netDiagWarn =
+                n.net_diag === "ip_blocked" ? "疑似被墙" : n.net_diag === "port_blocked" ? "端口阻断" : ""
 
               const expiryTone =
                 n.expires_in !== null
@@ -967,6 +1036,8 @@ export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refres
                   containerWarn={containerWarn}
                   serviceWarn={serviceWarn}
                   smartWarn={smartWarn}
+                  rblWarn={rblWarn}
+                  netDiagWarn={netDiagWarn}
                   txRate={m ? rate(m.net_tx) : "0 B/s"}
                   rxRate={m ? rate(m.net_rx) : "0 B/s"}
                   used={bytes(n.month_used, undefined, n.traffic_base)}
@@ -980,6 +1051,7 @@ export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refres
                   dragged={row["data-dragging"]}
                   searching={searching}
                   refused={!!refusal}
+                  role={role}
                   events={events}
                 />
               )
@@ -998,7 +1070,7 @@ export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refres
       </Card>
 
       {/* Floating Batch Action Bar */}
-      {selectedIds.length > 0 && (
+      {canOperate && selectedIds.length > 0 && (
         <div
           role="region"
           aria-label="批量操作栏"
@@ -1015,61 +1087,65 @@ export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refres
             <X className="size-3.5" /> 取消
           </Button>
           <span className="mx-0.5 h-4 w-px bg-border" />
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={batchBusy}
-            onClick={() =>
-              runQuickBatch(
-                { ids: selectedIds, action: "set_public", public: true },
-                `已将 ${selectedIds.length} 台设为公开`,
-              )
-            }
-          >
-            <Eye className="size-3.5" /> 公开
-          </Button>
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={batchBusy}
-            onClick={() =>
-              runQuickBatch(
-                { ids: selectedIds, action: "set_public", public: false },
-                `已将 ${selectedIds.length} 台设为私有`,
-              )
-            }
-          >
-            <EyeOff className="size-3.5" /> 私有
-          </Button>
-          <Button size="xs" variant="outline" disabled={batchBusy} onClick={() => setBatchModal("group")}>
-            <FolderInput className="size-3.5" /> 分组
-          </Button>
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={batchBusy}
-            onClick={() =>
-              runQuickBatch(
-                { ids: selectedIds, action: "set_notify", notify: true },
-                `已开启 ${selectedIds.length} 台节点的告警通知`,
-              )
-            }
-          >
-            <Bell className="size-3.5" /> 开告警
-          </Button>
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={batchBusy}
-            onClick={() =>
-              runQuickBatch(
-                { ids: selectedIds, action: "set_notify", notify: false },
-                `已关闭 ${selectedIds.length} 台节点的告警通知`,
-              )
-            }
-          >
-            <BellOff className="size-3.5" /> 关告警
-          </Button>
+          {isAdmin && (
+            <>
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={batchBusy}
+                onClick={() =>
+                  runQuickBatch(
+                    { ids: selectedIds, action: "set_public", public: true },
+                    `已将 ${selectedIds.length} 台设为公开`,
+                  )
+                }
+              >
+                <Eye className="size-3.5" /> 公开
+              </Button>
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={batchBusy}
+                onClick={() =>
+                  runQuickBatch(
+                    { ids: selectedIds, action: "set_public", public: false },
+                    `已将 ${selectedIds.length} 台设为私有`,
+                  )
+                }
+              >
+                <EyeOff className="size-3.5" /> 私有
+              </Button>
+              <Button size="xs" variant="outline" disabled={batchBusy} onClick={() => setBatchModal("group")}>
+                <FolderInput className="size-3.5" /> 分组
+              </Button>
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={batchBusy}
+                onClick={() =>
+                  runQuickBatch(
+                    { ids: selectedIds, action: "set_notify", notify: true },
+                    `已开启 ${selectedIds.length} 台节点的告警通知`,
+                  )
+                }
+              >
+                <Bell className="size-3.5" /> 开告警
+              </Button>
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={batchBusy}
+                onClick={() =>
+                  runQuickBatch(
+                    { ids: selectedIds, action: "set_notify", notify: false },
+                    `已关闭 ${selectedIds.length} 台节点的告警通知`,
+                  )
+                }
+              >
+                <BellOff className="size-3.5" /> 关告警
+              </Button>
+            </>
+          )}
 
           <Popover open={batchMuteOpen} onOpenChange={setBatchMuteOpen}>
             <PopoverTrigger asChild>
@@ -1100,15 +1176,19 @@ export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refres
             </PopoverContent>
           </Popover>
 
-          <Button size="xs" variant="outline" disabled={batchBusy} onClick={() => setBatchModal("billing")}>
-            <CreditCard className="size-3.5" /> 计费/币种
-          </Button>
-          <Button size="xs" variant="outline" disabled={batchBusy} onClick={() => setBatchModal("ops-upgrade")}>
-            <ShieldCheck className="size-3.5" /> 签名升级 Agent
-          </Button>
-          <Button size="xs" variant="destructive" disabled={batchBusy} onClick={() => setBatchModal("delete")}>
-            <Trash2 className="size-3.5" /> 删除
-          </Button>
+          {isAdmin && (
+            <>
+              <Button size="xs" variant="outline" disabled={batchBusy} onClick={() => setBatchModal("billing")}>
+                <CreditCard className="size-3.5" /> 计费/币种
+              </Button>
+              <Button size="xs" variant="outline" disabled={batchBusy} onClick={() => setBatchModal("ops-upgrade")}>
+                <ShieldCheck className="size-3.5" /> 签名升级 Agent
+              </Button>
+              <Button size="xs" variant="destructive" disabled={batchBusy} onClick={() => setBatchModal("delete")}>
+                <Trash2 className="size-3.5" /> 删除
+              </Button>
+            </>
+          )}
         </div>
       )}
 
@@ -1119,10 +1199,14 @@ export function Nodes({ nodes, refresh, site, refusal }: { nodes: Node[]; refres
           initialNode={monitoring}
           nodes={nodes}
           site={site}
-          onOpenOps={(n) => {
-            setMonitoring(null)
-            setOpsTarget(n)
-          }}
+          onOpenOps={
+            canOperate
+              ? (n) => {
+                  setMonitoring(null)
+                  setOpsTarget(n)
+                }
+              : undefined
+          }
           onClose={() => setMonitoring(null)}
         />
       )}

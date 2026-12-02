@@ -31,6 +31,10 @@ pub struct NodeConfig {
     pub enable_route_check: bool,
     #[serde(default)]
     pub enable_unlock_check: bool,
+    #[serde(default)]
+    pub enable_ssh_audit: bool,
+    #[serde(default)]
+    pub enable_homelab: bool,
 }
 
 #[derive(Default, Clone)]

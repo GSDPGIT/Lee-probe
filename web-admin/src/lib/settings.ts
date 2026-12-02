@@ -19,10 +19,24 @@ export type NotifySettingKey =
   | "notify_smart"
   | "notify_service"
   | "notify_oom"
+  | "notify_ssh"
+  | "notify_rbl"
+  | "notify_domain"
+  | "notify_push"
+  | "notify_homelab"
 
 export type ThresholdKey = Exclude<
   NotifySettingKey,
-  "notify_login" | "notify_container" | "notify_smart" | "notify_service" | "notify_oom"
+  | "notify_login"
+  | "notify_container"
+  | "notify_smart"
+  | "notify_service"
+  | "notify_oom"
+  | "notify_ssh"
+  | "notify_rbl"
+  | "notify_domain"
+  | "notify_push"
+  | "notify_homelab"
 >
 
 export type ThresholdRule<K extends ThresholdKey = ThresholdKey> = {
@@ -81,11 +95,21 @@ export const unresolvedOf = (s: Settings | null): string[] =>
 // Three pages write settings, and each loads only what it displays. `quiet` is
 // for a reader with defaults to fall back on; on a page that writes them, a
 // failed load leaves the form empty, so it is said.
-export function useSettings(quiet = false) {
+export function useSettings(quiet = false, enabled = true) {
   const [s, setS] = useState<Settings | null>(null)
-  useEffect(() => { api<Settings>("/settings").then(setS).catch((e: Error) => quiet || toast.error(e.message)) }, [quiet])
+  const reload = () =>
+    api<Settings>("/settings")
+      .then(setS)
+      .catch((e: Error) => {
+        if (!quiet) toast.error(e.message)
+      })
+  useEffect(() => {
+    if (!enabled) return
+    api<Settings>("/settings").then(setS).catch((e: Error) => quiet || toast.error(e.message))
+  }, [quiet, enabled])
   return {
     s,
+    reload,
     set: (k: string, v: string) => setS((old) => ({ ...(old ?? {}), [k]: v })),
     // Resolves to whether the hub took the patch; a failure is already toasted.
     save: async (patch: Record<string, string>, done = "已保存") => {
@@ -105,7 +129,9 @@ export function useSettings(quiet = false) {
         const fresh = await api<Settings>("/settings")
         setS((old) => {
           const next = { ...old }
-          for (const key of [...Object.keys(patch), "your_address", "timezone_offset"]) next[key] = fresh[key]
+          for (const key of [...Object.keys(patch), "your_address", "timezone_offset", "backup_last_at", "backup_last_status"]) {
+            next[key] = fresh[key]
+          }
           for (const [key, value] of Object.entries(fresh)) if (key.endsWith("_set")) next[key] = value
           return next
         })

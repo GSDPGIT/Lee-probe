@@ -21,8 +21,10 @@ use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
 use tracing::{info, warn};
 
-use crate::api::{answer, fail, json_answer, Admin};
-use crate::{App, Shown};
+use crate::api::{answer, fail, json_answer, BodyResult};
+pub use crate::api::{Admin, OperatorUser, ViewerUser};
+use crate::db::{PanelUserInput, SessionMeta};
+use crate::{App, Shared, Shown};
 
 pub const COOKIE: &str = "monitor_session";
 const STATE_COOKIE: &str = "monitor_oauth_state";
@@ -151,9 +153,15 @@ fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
         .map(|(_, v)| v.to_owned())
 }
 
-/// True when the request carries a live session cookie.
+/// Session metadata for a request carrying a live session cookie.
+pub fn session_user(app: &App, headers: &HeaderMap) -> Option<SessionMeta> {
+    let token = cookie_value(headers, COOKIE)?;
+    app.db.session_meta(&sha256(&token))
+}
+
+/// True when the request carries a live `admin` session cookie.
 pub fn authed(app: &App, headers: &HeaderMap) -> bool {
-    cookie_value(headers, COOKIE).is_some_and(|token| app.db.session_valid(&sha256(&token)))
+    session_user(app, headers).is_some_and(|m| m.role == "admin")
 }
 
 fn set_cookie(name: &str, value: &str, max_age: i64, secure: bool) -> String {
@@ -184,8 +192,30 @@ pub fn issue_session(app: &App, headers: &HeaderMap) -> Result<String> {
     Ok(set_cookie(COOKIE, &token, SESSION_DAYS * 86_400, app.secure_cookies(headers)))
 }
 
+pub fn issue_user_session(
+    app: &App,
+    headers: &HeaderMap,
+    user_id: i64,
+    username: &str,
+    role: &str,
+    allowed_groups: &str,
+) -> Result<String> {
+    let token = random_token();
+    app.db.create_user_session(
+        &sha256(&token),
+        Utc::now().timestamp() + SESSION_DAYS * 86_400,
+        user_id,
+        username,
+        role,
+        allowed_groups,
+    )?;
+    Ok(set_cookie(COOKIE, &token, SESSION_DAYS * 86_400, app.secure_cookies(headers)))
+}
+
 #[derive(Deserialize)]
 pub struct LoginBody {
+    #[serde(default)]
+    pub username: Option<String>,
     password: String,
     #[serde(default)]
     totp_code: Option<String>,
@@ -205,6 +235,59 @@ pub async fn login(
     let Ok(_permit) = PASSWORD_GATE.try_acquire() else {
         return answer(StatusCode::TOO_MANY_REQUESTS, "尝试次数过多，稍后再试");
     };
+    let uname = body
+        .username
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !uname.is_empty() && uname != "admin" {
+        let found = match app.db.panel_user_by_username(&uname) {
+            Ok(u) => u,
+            Err(e) => return fail(e),
+        };
+        let password = body.password;
+        let stored_hash = found
+            .as_ref()
+            .map(|u| u.password_hash.clone())
+            .unwrap_or_default();
+        let verified = if stored_hash.is_empty() {
+            false
+        } else {
+            match tokio::task::spawn_blocking(move || verify_password(&password, &stored_hash)).await {
+                Ok(ok) => ok,
+                Err(e) => return fail(e),
+            }
+        };
+        let Some(user) = found.filter(|_| verified) else {
+            app.throttle.record_failure(ip);
+            return answer(StatusCode::UNAUTHORIZED, "用户名或密码错误");
+        };
+        app.throttle.clear(ip);
+        let _ = app.db.touch_panel_user_login(user.id, Utc::now().timestamp());
+        return match issue_user_session(
+            &app,
+            &headers,
+            user.id,
+            &user.username,
+            &user.role,
+            &user.allowed_groups,
+        ) {
+            Ok(cookie) => {
+                crate::notify::signed_in(&app, &format!("子账号 ({})", user.username), ip);
+                with_cookies(
+                    Json(serde_json::json!({
+                        "ok": true,
+                        "role": user.role,
+                        "username": user.username,
+                    })),
+                    [cookie],
+                )
+            }
+            Err(e) => fail(e),
+        };
+    }
+
     let Some(stored) = app.db.get("admin_password_hash") else {
         return answer(StatusCode::FORBIDDEN, "没有设置应急密码，无法用密码登录");
     };
@@ -262,7 +345,10 @@ pub async fn login(
     match issue_session(&app, &headers) {
         Ok(cookie) => {
             crate::notify::signed_in(&app, "应急密码", ip);
-            with_cookies(Json(serde_json::json!({"ok": true})), [cookie])
+            with_cookies(
+                Json(serde_json::json!({"ok": true, "role": "admin", "username": "admin"})),
+                [cookie],
+            )
         }
         Err(e) => fail(e),
     }
@@ -1705,6 +1791,151 @@ pub async fn oidc_callback(
     with_cookies(Redirect::to("/admin/nodes"), [clear, session])
 }
 
+// ---- v5.0 Multi-User RBAC Sub-Account Management (`Admin` only) ----
+
+fn default_viewer_role() -> String {
+    "viewer".into()
+}
+
+#[derive(Deserialize)]
+pub struct PanelUserBody {
+    pub username: String,
+    #[serde(default)]
+    pub password: String,
+    #[serde(default = "default_viewer_role")]
+    pub role: String,
+    #[serde(default)]
+    pub allowed_groups: String,
+}
+
+fn validate_panel_user_fields(
+    username_raw: &str,
+    role_raw: &str,
+    groups_raw: &str,
+) -> Result<(String, String, String), Response> {
+    let username = username_raw.trim().to_ascii_lowercase();
+    if username.len() < 2
+        || username.len() > 32
+        || username == "admin"
+        || !username
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return Err(answer(
+            StatusCode::BAD_REQUEST,
+            "子账号用户名需为 2-32 位字母/数字/下划线/短横线，且不能为 admin",
+        ));
+    }
+    let role = role_raw.trim().to_ascii_lowercase();
+    if !matches!(role.as_str(), "admin" | "operator" | "viewer") {
+        return Err(answer(StatusCode::BAD_REQUEST, "角色必须为 admin、operator 或 viewer"));
+    }
+    if groups_raw.len() > 512 || groups_raw.chars().any(char::is_control) {
+        return Err(answer(StatusCode::BAD_REQUEST, "授权分组列表长度不合法"));
+    }
+    let cleaned_groups = if groups_raw.trim() == "*" {
+        "*".to_owned()
+    } else {
+        groups_raw
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    Ok((username, role, cleaned_groups))
+}
+
+pub async fn list_users(_: Admin, State(app): State<Shared>) -> Response {
+    match app.db.panel_users() {
+        Ok(users) => Json(users).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+pub async fn create_user(
+    _: Admin,
+    State(app): State<Shared>,
+    body: BodyResult<PanelUserBody>,
+) -> Response {
+    let Json(b) = match body {
+        Ok(v) => v,
+        Err(e) => return answer(StatusCode::BAD_REQUEST, e.body_text()),
+    };
+    let (username, role, allowed_groups) =
+        match validate_panel_user_fields(&b.username, &b.role, &b.allowed_groups) {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+    if b.password.chars().count() < 10 || b.password.len() > 256 {
+        return answer(StatusCode::BAD_REQUEST, "子账号密码长度需在 10 到 256 位之间");
+    }
+    let pw = b.password;
+    let pw_hash = match tokio::task::spawn_blocking(move || hash_password(&pw)).await {
+        Ok(Ok(h)) => h,
+        Ok(Err(e)) => return fail(e),
+        Err(e) => return fail(e),
+    };
+    match app
+        .db
+        .create_panel_user(&username, &pw_hash, &role, &allowed_groups)
+    {
+        Ok(id) => Json(serde_json::json!({ "ok": true, "id": id })).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+pub async fn update_user(
+    _: Admin,
+    State(app): State<Shared>,
+    Path(id): Path<i64>,
+    body: BodyResult<PanelUserBody>,
+) -> Response {
+    let Json(b) = match body {
+        Ok(v) => v,
+        Err(e) => return answer(StatusCode::BAD_REQUEST, e.body_text()),
+    };
+    let (username, role, allowed_groups) =
+        match validate_panel_user_fields(&b.username, &b.role, &b.allowed_groups) {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+    let password_hash = if !b.password.is_empty() {
+        if b.password.chars().count() < 10 || b.password.len() > 256 {
+            return answer(StatusCode::BAD_REQUEST, "子账号密码长度需在 10 到 256 位之间");
+        }
+        let pw = b.password;
+        match tokio::task::spawn_blocking(move || hash_password(&pw)).await {
+            Ok(Ok(h)) => Some(h),
+            Ok(Err(e)) => return fail(e),
+            Err(e) => return fail(e),
+        }
+    } else {
+        None
+    };
+    match app.db.update_panel_user(
+        id,
+        &PanelUserInput {
+            username,
+            password_hash,
+            role,
+            allowed_groups,
+        },
+    ) {
+        Ok(true) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Ok(false) => StatusCode::NOT_FOUND.into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+pub async fn delete_user(_: Admin, State(app): State<Shared>, Path(id): Path<i64>) -> Response {
+    match app.db.delete_panel_user(id) {
+        Ok(true) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Ok(false) => StatusCode::NOT_FOUND.into_response(),
+        Err(e) => fail(e),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1815,7 +2046,7 @@ mod tests {
         let app = shared();
         app.db.replace_password(&hash_password("the-right-password").unwrap()).unwrap();
         let attempt = |password: &str| {
-            let body = Json(LoginBody { password: password.into(), totp_code: None });
+            let body = Json(LoginBody { username: None, password: password.into(), totp_code: None });
             login(State(app.clone()), peer(), HeaderMap::new(), body)
         };
 
@@ -2179,7 +2410,7 @@ mod tests {
             State(app.clone()),
             peer(),
             HeaderMap::new(),
-            Json(LoginBody { password: "strong-pass-1234".into(), totp_code: None }),
+            Json(LoginBody { username: None, password: "strong-pass-1234".into(), totp_code: None }),
         )
         .await;
         assert_eq!(step1.status(), StatusCode::PRECONDITION_REQUIRED);
@@ -2193,7 +2424,11 @@ mod tests {
             State(app.clone()),
             peer(),
             HeaderMap::new(),
-            Json(LoginBody { password: "strong-pass-1234".into(), totp_code: Some(code_now.clone()) }),
+            Json(LoginBody {
+                username: None,
+                password: "strong-pass-1234".into(),
+                totp_code: Some(code_now.clone()),
+            }),
         )
         .await;
         assert_eq!(ok_totp.status(), StatusCode::OK);
@@ -2203,7 +2438,11 @@ mod tests {
             State(app.clone()),
             peer(),
             HeaderMap::new(),
-            Json(LoginBody { password: "strong-pass-1234".into(), totp_code: Some(code_now) }),
+            Json(LoginBody {
+                username: None,
+                password: "strong-pass-1234".into(),
+                totp_code: Some(code_now),
+            }),
         )
         .await;
         assert_eq!(replay_totp.status(), StatusCode::UNAUTHORIZED);
@@ -2213,7 +2452,11 @@ mod tests {
             State(app.clone()),
             peer(),
             HeaderMap::new(),
-            Json(LoginBody { password: "strong-pass-1234".into(), totp_code: Some(recovery_code.clone()) }),
+            Json(LoginBody {
+                username: None,
+                password: "strong-pass-1234".into(),
+                totp_code: Some(recovery_code.clone()),
+            }),
         )
         .await;
         assert_eq!(ok_rec.status(), StatusCode::OK);
@@ -2222,7 +2465,11 @@ mod tests {
             State(app.clone()),
             peer(),
             HeaderMap::new(),
-            Json(LoginBody { password: "strong-pass-1234".into(), totp_code: Some(recovery_code) }),
+            Json(LoginBody {
+                username: None,
+                password: "strong-pass-1234".into(),
+                totp_code: Some(recovery_code),
+            }),
         )
         .await;
         assert_eq!(reused.status(), StatusCode::UNAUTHORIZED);
@@ -2381,5 +2628,57 @@ mod tests {
         )
         .await;
         assert_eq!(cloned_res.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn rbac_sub_account_crud_and_login_issue_scoped_sessions() {
+        let _gate = GATE_TESTS.lock().await;
+        let app = shared();
+        let created = create_user(
+            Admin,
+            State(app.clone()),
+            Ok(Json(PanelUserBody {
+                username: "Ops_Alice".into(),
+                password: "operator-password-123".into(),
+                role: "operator".into(),
+                allowed_groups: "APAC, Homelab".into(),
+            })),
+        )
+        .await;
+        assert_eq!(created.status(), StatusCode::OK);
+
+        let bad_res = login(
+            State(app.clone()),
+            peer(),
+            HeaderMap::new(),
+            Json(LoginBody {
+                username: Some("ops_alice".into()),
+                password: "wrong-password".into(),
+                totp_code: None,
+            }),
+        )
+        .await;
+        assert_eq!(bad_res.status(), StatusCode::UNAUTHORIZED);
+
+        let ok_res = login(
+            State(app.clone()),
+            peer(),
+            HeaderMap::new(),
+            Json(LoginBody {
+                username: Some("ops_alice".into()),
+                password: "operator-password-123".into(),
+                totp_code: None,
+            }),
+        )
+        .await;
+        assert_eq!(ok_res.status(), StatusCode::OK);
+        let cookie = ok_res.headers()[header::SET_COOKIE].to_str().unwrap().to_owned();
+        let mut h = HeaderMap::new();
+        h.insert(header::COOKIE, cookie.split(';').next().unwrap().parse().unwrap());
+        let meta = session_user(&app, &h).unwrap();
+        assert_eq!(meta.role, "operator");
+        assert_eq!(meta.username, "ops_alice");
+        assert_eq!(meta.allowed_groups, "APAC,Homelab");
+        assert!(!authed(&app, &h), "operator session must not pass admin authed()");
     }
 }

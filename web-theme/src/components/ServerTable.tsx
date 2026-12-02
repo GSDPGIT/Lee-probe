@@ -2,7 +2,15 @@ import { memo } from "@/lib/memo"
 import { useMemo, useState } from "preact/hooks"
 import type { Node } from "@/lib/api"
 import type { TargetCurrency } from "@/lib/config"
-import { BillingBadges, CountryFlag, RemarkPills, RouteUnlockPills, TempBadge, WorkloadBadges } from "@/components/Badges"
+import {
+  BillingBadges,
+  CountryFlag,
+  EdgeTelemetryPills,
+  RemarkPills,
+  RouteUnlockPills,
+  TempBadge,
+  WorkloadBadges,
+} from "@/components/Badges"
 import { IconChevronDown, IconChevronRight, IconShare, IconSort, OsIcon } from "@/components/Icons"
 import { MiniBar } from "@/components/MiniBar"
 import { cn } from "@/lib/cn"
@@ -30,6 +38,7 @@ import {
   sinceSeen,
   uptime,
 } from "@/lib/format"
+import { useI18n } from "@/lib/i18n"
 
 type SortField = "default" | "name" | "uptime" | "load" | "speed" | "cpu" | "mem" | "disk" | "traffic" | "sla" | "value"
 
@@ -48,6 +57,7 @@ export function ServerTable({
   onShare: (node: Node) => void
   onWarmDetail: () => void
 }) {
+  const { t } = useI18n()
   const [sortBy, setSortBy] = useState<SortField>("default")
   const [desc, setDesc] = useState(true)
 
@@ -117,17 +127,17 @@ export function ServerTable({
       <table className="w-full min-w-[780px] border-collapse text-xs">
         <thead>
           <tr className="border-b border-border/80 bg-muted/35">
-            <SortHeader field="name" label="节点 / 规格" className="pl-3.5" />
-            <th className="px-2 py-2.5 text-left text-[11px] font-semibold text-muted-foreground max-lg:hidden">系统</th>
-            <SortHeader field="uptime" label="在线" className="max-md:hidden" />
-            <SortHeader field="load" label="负载" className="max-xl:hidden" />
-            <SortHeader field="speed" label="实时网速 ↓|↑" />
+            <SortHeader field="name" label="Node" className="pl-3.5" />
+            <th className="px-2 py-2.5 text-left text-[11px] font-semibold text-muted-foreground max-lg:hidden">OS</th>
+            <SortHeader field="uptime" label={t("online")} className="max-md:hidden" />
+            <SortHeader field="load" label={t("loadLabel")} className="max-xl:hidden" />
+            <SortHeader field="speed" label={`${t("sortSpeed")} ↓|↑`} />
             <SortHeader field="cpu" label="CPU" className="w-24" />
-            <SortHeader field="mem" label="内存" className="w-24" />
-            <SortHeader field="disk" label="存储" className="w-24 max-sm:hidden" />
-            <SortHeader field="traffic" label="月流量" className="w-32" />
-            <SortHeader field="sla" label="30天 SLA" className="max-lg:hidden" />
-            {showBilling && <SortHeader field="value" label="价值 / 到期" className="pr-3.5 text-right" />}
+            <SortHeader field="mem" label={t("mem")} className="w-24" />
+            <SortHeader field="disk" label={t("storage")} className="w-24 max-sm:hidden" />
+            <SortHeader field="traffic" label={t("monthTraffic")} className="w-32" />
+            <SortHeader field="sla" label="30d SLA" className="max-lg:hidden" />
+            {showBilling && <SortHeader field="value" label={t("sortValue")} className="pr-3.5 text-right" />}
           </tr>
         </thead>
         <tbody className="divide-y divide-border/60">
@@ -212,6 +222,7 @@ const TableRowItem = memo(function TableRowItem({
               {node.name}
             </span>
             <WorkloadBadges node={node} compact />
+            <EdgeTelemetryPills node={node} compact />
             {m?.temp && <TempBadge temp={m.temp} />}
           </div>
         </td>

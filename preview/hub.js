@@ -2,11 +2,13 @@
 // in the theme's own page, it answers the public API reads a theme may make from
 // deterministic generated data through fetch, XMLHttpRequest and WebSocket.
 // Values follow the clock, so a theme polling or listening on the socket sees
-// them move. Updated for Lee-probe v4.0 (Delta WS Stream, Public Status Pages &
-// RSS, Incidents, Carrier Routes, Streaming/AI Unlocks, Service Watch & OOM).
+// them move. Updated for Lee-probe v5.0 (Web Worker Delta WS, i18n, Wallpaper
+// Workshop, PWA/WebPush, Homelab PVE/UPS/ZFS, NetDiag/RBL & SSH Shield).
 
 (() => {
   "use strict"
+
+  window.__LP_PREVIEW_HUB__ = true
 
   const HISTORY_DAYS = 365
   const GiB = 1 << 30
@@ -326,6 +328,20 @@
       ]
     }
 
+    // v5.0 SSH Brute-Force Audit (`ssh_failed`) & Homelab Deep Telemetry (`pve`, `ups`, `zfs`)
+    // Strict UI Iron Rule #1: ordinary cloud VPS nodes omit all of these!
+    if (id === 2) {
+      extras.ssh_failed = 386
+    } else if (id === 12) {
+      extras.ssh_failed = 1428
+      extras.pve = { lxc_running: 6, lxc_total: 7, qemu_running: 2, qemu_total: 2 }
+      extras.ups = { charge_pct: 100, load_pct: 22, power_w: 96, runtime_secs: 2640, status: "OL" }
+      extras.zfs = [
+        { alloc: Math.round(3.4 * 1024 * GiB), health: "ONLINE", name: "tank", size: 8 * 1024 * GiB },
+        { alloc: 620 * GiB, health: "ONLINE", name: "nvme-vm", size: 1024 * GiB },
+      ]
+    }
+
     return extras
   }
 
@@ -414,6 +430,8 @@
       public: true,
       online,
       mute_until: inMaint ? now + 7200 : 0,
+      ...(n.id === 2 ? { net_diag: "port_blocked", rbl_hits: ["bl.spamcop.net"] } : {}),
+      ...(n.id === 3 ? { net_diag: "ip_blocked" } : {}),
       metrics,
       country,
       group,
@@ -429,7 +447,7 @@
       mem_total: memTotal,
       swap_total: GiB,
       disk_total: diskTotal,
-      agent_version: "4.0.0",
+      agent_version: "5.0.0",
       ...(state === "fresh"
         ? { last_seen: 0, last_seen_ago: null }
         : { last_seen: online ? now : now - OFFLINE_FOR, last_seen_ago: online ? 0 : OFFLINE_FOR }),
@@ -488,10 +506,15 @@
           gpus: undefined,
           smart: undefined,
           disks: undefined,
+          pve: undefined,
+          ups: undefined,
+          zfs: undefined,
+          ssh_failed: undefined,
         }
       : null
     return {
       ...n,
+      rbl_hits: undefined,
       price: 0,
       currency: "",
       expires_at: null,
@@ -803,9 +826,45 @@ ${items}
   const text = (status, body) => ({ status: status, type: "text/plain; charset=utf-8", body })
 
   function answer(method, url) {
-    if (url.origin !== location.origin || !url.pathname.startsWith("/api/")) return null
+    if (url.origin !== location.origin) return null
     const path = url.pathname
-    if (method.toUpperCase() !== "GET") return text(403, "这是主题预览站，不能修改设置")
+    const upper = method.toUpperCase()
+
+    if (upper === "GET" && path === "/manifest.webmanifest") {
+      return {
+        status: 200,
+        type: "application/manifest+json; charset=utf-8",
+        body: JSON.stringify({
+          name: "Aurora Monitor v5.0",
+          short_name: "Monitor",
+          start_url: "/",
+          display: "standalone",
+          background_color: "#0b0f19",
+          theme_color: "#2563eb",
+          icons: [{ src: "/favicon.svg", sizes: "any", type: "image/svg+xml" }],
+        }),
+      }
+    }
+    if (upper === "GET" && path === "/sw.js") {
+      return {
+        status: 200,
+        type: "application/javascript; charset=utf-8",
+        body: "self.addEventListener('install',()=>self.skipWaiting());self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));",
+      }
+    }
+
+    if (!path.startsWith("/api/")) return null
+
+    if (upper === "POST" && (/^\/api\/status-pages\/([a-z0-9-]+)\/subscribe$/i.test(path) || path === "/api/webpush/subscribe")) {
+      return json({ ok: true })
+    }
+
+    if (upper !== "GET") return text(403, "这是主题预览站，不能修改设置")
+    if (path === "/api/webpush/vapid-public-key") {
+      return json({
+        public_key: "BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U",
+      })
+    }
     if (path === "/api/me") {
       return json({
         authed: false,
@@ -813,7 +872,7 @@ ${items}
         history_days: HISTORY_DAYS,
         public_page: true,
         site: url.origin,
-        site_name: "Aurora Flagship v4.0 · 预览站",
+        site_name: "Aurora Flagship v5.0 · 预览站",
         totp_enabled: true,
         passkey_enabled: true,
         oidc_enabled: false,
@@ -843,7 +902,10 @@ ${items}
         default_view: "grid",
         show_billing: true,
         target_currency: "CNY",
-        notice: "Lee-probe v4.0 旗舰升级：支持 /api/ws?delta=1 增量无损流、/s/prod-cloud 独立公开状态页与 SLA 报表导出、三网回程路由指纹 (CN2 GIA / 9929 / CMIN2)、流媒体与 AI 解锁检测及进程/OOM 守护！",
+        wallpaper_url: "",
+        wallpaper_blur: 16,
+        card_opacity: 0.82,
+        notice: "Lee-probe v5.0 旗舰升级：支持 Web Worker 独立流解码、三语动态切换 (中/EN/JP)、毛玻璃壁纸工坊、Homelab 宿主机深采 (PVE/UPS/ZFS)、跨境网络诊断/RBL 信誉与状态页故障通知订阅！",
       })
     }
     return text(404, "主题预览站没有这个接口")

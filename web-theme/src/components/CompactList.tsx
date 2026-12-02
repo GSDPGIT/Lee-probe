@@ -1,7 +1,14 @@
 import { memo } from "@/lib/memo"
 import type { Node } from "@/lib/api"
 import type { TargetCurrency } from "@/lib/config"
-import { BillingBadges, CountryFlag, RouteUnlockPills, TempBadge, WorkloadBadges } from "@/components/Badges"
+import {
+  BillingBadges,
+  CountryFlag,
+  EdgeTelemetryPills,
+  RouteUnlockPills,
+  TempBadge,
+  WorkloadBadges,
+} from "@/components/Badges"
 import { IconArrowDown, IconArrowUp, OsIcon } from "@/components/Icons"
 import { UptimeBars } from "@/components/Meter"
 import { MiniBar } from "@/components/MiniBar"
@@ -18,6 +25,7 @@ import {
   percent,
   splitRemarks,
 } from "@/lib/format"
+import { useI18n } from "@/lib/i18n"
 
 const GRID_WITH_BILLING =
   "lg:grid-cols-[minmax(188px,1.4fr)_minmax(216px,1.8fr)_154px_172px_162px]"
@@ -37,6 +45,7 @@ export function CompactList({
   onOpen: (id: number) => void
   onWarmDetail: () => void
 }) {
+  const { t } = useI18n()
   const gridCols = showBilling ? GRID_WITH_BILLING : GRID_NO_BILLING
 
   return (
@@ -48,19 +57,19 @@ export function CompactList({
           gridCols,
         )}
       >
-        <span>节点 / 规格</span>
+        <span>Node</span>
         <div className="grid grid-cols-4 gap-1.5 text-center">
           <span>CPU</span>
-          <span>内存</span>
-          <span>存储</span>
-          <span>月流量</span>
+          <span>{t("mem")}</span>
+          <span>{t("storage")}</span>
+          <span>{t("monthTraffic")}</span>
         </div>
         <div className="grid grid-cols-2 gap-1.5 text-right">
-          <span>下行</span>
-          <span>上行</span>
+          <span>↓ RX</span>
+          <span>↑ TX</span>
         </div>
-        <span className="text-right">30天 SLA</span>
-        {showBilling && <span className="text-right">剩余价值 / 到期</span>}
+        <span className="text-right">30d SLA</span>
+        {showBilling && <span className="text-right">{t("sortValue")}</span>}
       </div>
 
       {nodes.map((node) => (
@@ -146,6 +155,7 @@ const CompactRow = memo(function CompactRow({
             </span>
           )}
           <WorkloadBadges node={node} compact />
+          <EdgeTelemetryPills node={node} compact />
           {m?.temp && <TempBadge temp={m.temp} />}
           {m && (m.routes?.length || m.unlocks?.length) ? (
             <div className="hidden 2xl:block">

@@ -1,4 +1,5 @@
 #!/bin/sh
+# Lee-probe v5.0.0 installer
 # Installs monitor-agent as a systemd, OpenRC, OpenWrt procd, macOS launchd,
 # or FreeBSD rc.d service.
 #   curl -fsSL https://hub.example.com/install.sh | sh -s -- --server URL --token TOKEN [options]
@@ -31,6 +32,7 @@ IFACE_SET=""
 INTERVAL=""
 INSECURE=""
 ALLOW_PRIVATE_PING=""
+NO_CBOR=""
 ADMIN_PUBKEY=""
 ADMIN_PUBKEY_SET=""
 UNINSTALL=""
@@ -101,6 +103,7 @@ while [ $# -gt 0 ]; do
 	--admin-pubkey) ADMIN_PUBKEY="$2"; ADMIN_PUBKEY_SET=1; shift 2 ;;
 	--insecure) INSECURE=1; shift ;;
 	--allow-private-ping) ALLOW_PRIVATE_PING=1; shift ;;
+	--no-cbor) NO_CBOR=1; shift ;;
 	--uninstall) UNINSTALL=1; shift ;;
 	--upgrade) UPGRADE=1; shift ;;
 	*) echo "unknown option: $1" >&2; exit 2 ;;
@@ -203,6 +206,16 @@ if [ -z "$ALLOW_PRIVATE_PING" ]; then
 		ALLOW_PRIVATE_PING=1
 		echo "keeping --allow-private-ping from the previous install"
 	fi
+fi
+
+if [ -z "$NO_CBOR" ]; then
+	PREV_CBOR=$(sed -n 's/^MONITOR_CBOR=//p' "$ENV_FILE" 2>/dev/null | tail -n 1)
+	case "$PREV_CBOR" in
+	0 | false | FALSE | no | NO | off | OFF)
+		NO_CBOR=1
+		echo "keeping --no-cbor from the previous install"
+		;;
+	esac
 fi
 
 if [ -z "$ADMIN_PUBKEY_SET" ]; then
@@ -453,6 +466,7 @@ ENV
 	[ -z "$IFACE" ] || printf 'MONITOR_IFACE=%s\n' "$IFACE" >>"$STAGE/agent.env"
 	[ -z "$INSECURE" ] || printf 'MONITOR_INSECURE=1\n' >>"$STAGE/agent.env"
 	[ -z "$ALLOW_PRIVATE_PING" ] || printf 'MONITOR_ALLOW_PRIVATE_PING=1\n' >>"$STAGE/agent.env"
+	[ -z "$NO_CBOR" ] || printf 'MONITOR_CBOR=0\n' >>"$STAGE/agent.env"
 	[ -z "$ADMIN_PUBKEY" ] || printf 'MONITOR_ADMIN_PUBKEY=%s\n' "$ADMIN_PUBKEY" >>"$STAGE/agent.env"
 )
 
@@ -518,7 +532,7 @@ monitor_agent_prestart() {
 	if [ -f "$ENV_FILE" ]; then
 		while IFS='=' read -r k v || [ -n "\$k" ]; do
 			case "\$k" in
-			MONITOR_SERVER | MONITOR_TOKEN | MONITOR_IFACE | MONITOR_ALLOW_PRIVATE_PING | MONITOR_ADMIN_PUBKEY)
+			MONITOR_SERVER | MONITOR_TOKEN | MONITOR_IFACE | MONITOR_ALLOW_PRIVATE_PING | MONITOR_ADMIN_PUBKEY | MONITOR_CBOR)
 				v=\$(sed -n "s/^\$k=//p" "$ENV_FILE" | tail -n 1)
 				export "\$k=\$v"
 				;;
@@ -565,7 +579,7 @@ start_pre() {
 	if [ -f "$ENV_FILE" ]; then
 		while IFS='=' read -r k v || [ -n "\$k" ]; do
 			case "\$k" in
-			MONITOR_SERVER | MONITOR_TOKEN | MONITOR_IFACE | MONITOR_ALLOW_PRIVATE_PING | MONITOR_ADMIN_PUBKEY)
+			MONITOR_SERVER | MONITOR_TOKEN | MONITOR_IFACE | MONITOR_ALLOW_PRIVATE_PING | MONITOR_ADMIN_PUBKEY | MONITOR_CBOR)
 				v=\$(sed -n "s/^\$k=//p" "$ENV_FILE" | tail -n 1)
 				export "\$k=\$v"
 				;;
@@ -594,7 +608,7 @@ start_service() {
 	if [ -f "$ENV_FILE" ]; then
 		while IFS='=' read -r k v || [ -n "\$k" ]; do
 			case "\$k" in
-			MONITOR_SERVER | MONITOR_TOKEN | MONITOR_IFACE | MONITOR_ALLOW_PRIVATE_PING | MONITOR_ADMIN_PUBKEY)
+			MONITOR_SERVER | MONITOR_TOKEN | MONITOR_IFACE | MONITOR_ALLOW_PRIVATE_PING | MONITOR_ADMIN_PUBKEY | MONITOR_CBOR)
 				v=\$(sed -n "s/^\$k=//p" "$ENV_FILE" | tail -n 1)
 				procd_append_param env "\$k=\$v"
 				;;

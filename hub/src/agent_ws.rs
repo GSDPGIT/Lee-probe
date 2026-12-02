@@ -197,6 +197,10 @@ pub const MAX_ROUTES: usize = 16;
 pub const MAX_SERVICES: usize = 32;
 /// Maximum streaming/AI unlock entries accepted per report.
 pub const MAX_UNLOCKS: usize = 16;
+/// Maximum Proxmox VE QEMU/LXC guests accepted per report.
+pub const MAX_PVE_GUESTS: usize = 64;
+/// Maximum ZFS storage pools accepted per report.
+pub const MAX_ZFS_POOLS: usize = 16;
 
 /// Agent reply payload for `ops_result` matched against `App::ops_waiters`.
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -326,6 +330,78 @@ pub struct UnlockInfo {
     pub status: String,
 }
 
+/// One Proxmox VE QEMU VM or LXC container guest reported in `PveInfo::guests`.
+/// Fields are in strict ASCII alphabetical order (`cpu`, `kind`, `mem`, `mem_max`, `name`, `status`, `vmid`).
+#[derive(Debug, Default, Clone, PartialEq, Deserialize, Serialize)]
+pub struct PveGuest {
+    #[serde(default, deserialize_with = "non_neg_f64")]
+    pub cpu: f64,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub mem: u64,
+    #[serde(default)]
+    pub mem_max: u64,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub vmid: u32,
+}
+
+/// Proxmox VE host summary reported in `Report::pve`.
+/// Fields are in strict ASCII alphabetical order (`guests`, `lxc_running`, `lxc_total`, `qemu_running`, `qemu_total`).
+#[derive(Debug, Default, Clone, PartialEq, Deserialize, Serialize)]
+pub struct PveInfo {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub guests: Vec<PveGuest>,
+    #[serde(default)]
+    pub lxc_running: u32,
+    #[serde(default)]
+    pub lxc_total: u32,
+    #[serde(default)]
+    pub qemu_running: u32,
+    #[serde(default)]
+    pub qemu_total: u32,
+}
+
+/// NUT UPS telemetry reported in `Report::ups`.
+/// Fields are in strict ASCII alphabetical order (`charge_pct`, `load_pct`, `power_w`, `runtime_secs`, `status`).
+#[derive(Debug, Default, Clone, PartialEq, Deserialize, Serialize)]
+pub struct UpsInfo {
+    #[serde(default, deserialize_with = "non_neg_f64")]
+    pub charge_pct: f64,
+    #[serde(default, deserialize_with = "non_neg_f64")]
+    pub load_pct: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power_w: Option<f64>,
+    #[serde(default, alias = "runtime_s", skip_serializing_if = "Option::is_none")]
+    pub runtime_secs: Option<u64>,
+    #[serde(default)]
+    pub status: String,
+}
+
+/// One ZFS storage pool reported in `Report::zfs`.
+/// Fields are in strict ASCII alphabetical order (`alloc`, `errors`, `frag_pct`, `free`, `health`, `name`, `size`).
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ZfsPool {
+    #[serde(default)]
+    pub alloc: u64,
+    #[serde(default)]
+    pub errors: u64,
+    #[serde(default)]
+    pub frag_pct: u8,
+    #[serde(default)]
+    pub free: u64,
+    #[serde(default)]
+    pub health: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub size: u64,
+}
+
 /// Figures a history row also carries at their highest over the minute, each
 /// as the agent measured it across one report interval, under the column it is
 /// stored in. The row's own figure is the minute's mean, which for a rate
@@ -375,6 +451,14 @@ macro_rules! report {
             services: Option<Vec<ServiceStatus>>,
             #[serde(default, deserialize_with = "unlocks_list", skip_serializing_if = "Option::is_none")]
             unlocks: Option<Vec<UnlockInfo>>,
+            #[serde(default, deserialize_with = "pve_box", skip_serializing_if = "Option::is_none")]
+            pve: Option<PveInfo>,
+            #[serde(default, deserialize_with = "ups_box", skip_serializing_if = "Option::is_none")]
+            ups: Option<UpsInfo>,
+            #[serde(default, deserialize_with = "zfs_list", skip_serializing_if = "Option::is_none")]
+            zfs: Option<Vec<ZfsPool>>,
+            #[serde(default, deserialize_with = "ssh_ip_text", skip_serializing)]
+            ssh_alert_ip: Option<String>,
             $(
                 #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
                 $number: Option<Number>,
@@ -423,6 +507,7 @@ report!(
     containers_running,
     containers_total,
     oom_kills,
+    ssh_failed,
 );
 
 fn disks_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<DiskMount>>, D::Error> {
@@ -500,6 +585,57 @@ fn unlocks_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<Unl
         item.status = crate::db::reported_text(&item.status, 16);
     }
     Ok((!list.is_empty()).then_some(list))
+}
+
+fn pve_box<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<PveInfo>, D::Error> {
+    let Some(mut info) = Option::<PveInfo>::deserialize(d)? else {
+        return Ok(None);
+    };
+    info.guests.truncate(MAX_PVE_GUESTS);
+    for g in &mut info.guests {
+        g.kind = crate::db::reported_text(&g.kind, 16);
+        g.name = crate::db::reported_text(&g.name, 64);
+        g.status = crate::db::reported_text(&g.status, 24);
+    }
+    Ok(Some(info))
+}
+
+fn ups_box<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<UpsInfo>, D::Error> {
+    let Some(mut info) = Option::<UpsInfo>::deserialize(d)? else {
+        return Ok(None);
+    };
+    info.status = crate::db::reported_text(&info.status, 32);
+    info.charge_pct = info.charge_pct.clamp(0.0, 100.0);
+    info.load_pct = info.load_pct.clamp(0.0, 200.0);
+    if let Some(pw) = info.power_w {
+        if !pw.is_finite() || pw < 0.0 {
+            info.power_w = None;
+        }
+    }
+    Ok(Some(info))
+}
+
+fn zfs_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<ZfsPool>>, D::Error> {
+    let Some(mut list) = Option::<Vec<ZfsPool>>::deserialize(d)? else {
+        return Ok(None);
+    };
+    list.truncate(MAX_ZFS_POOLS);
+    for p in &mut list {
+        p.name = crate::db::reported_text(&p.name, 64);
+        p.health = crate::db::reported_text(&p.health, 24);
+        p.frag_pct = p.frag_pct.min(100);
+    }
+    Ok((!list.is_empty()).then_some(list))
+}
+
+fn ssh_ip_text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::String(s) if !s.is_empty() && s.len() <= 96 => {
+            let clean = crate::db::reported_text(&s, 64);
+            (!clean.is_empty()).then_some(clean)
+        }
+        _ => None,
+    })
 }
 
 /// Hands a key's value, `null` included, to the field's own type. `Option`'s
@@ -616,6 +752,21 @@ impl Report {
         self.unlocks.as_deref()
     }
 
+    /// Proxmox VE QEMU/LXC host summary, if the report carried it.
+    pub(crate) fn pve(&self) -> Option<&PveInfo> {
+        self.pve.as_ref()
+    }
+
+    /// NUT UPS battery/load summary, if the report carried it.
+    pub(crate) fn ups(&self) -> Option<&UpsInfo> {
+        self.ups.as_ref()
+    }
+
+    /// ZFS storage pool health list, if the report carried it.
+    pub(crate) fn zfs(&self) -> Option<&[ZfsPool]> {
+        self.zfs.as_deref()
+    }
+
     /// Non-empty `boot_id` string if present, used to scope monotonic boot counters.
     pub(crate) fn boot_id_str(&self) -> Option<&str> {
         self.boot_id.as_ref().and_then(serde_json::Value::as_str).filter(|s| !s.is_empty())
@@ -635,6 +786,9 @@ impl Report {
             "routes" => self.routes.is_some(),
             "services" => self.services.is_some(),
             "unlocks" => self.unlocks.is_some(),
+            "pve" => self.pve.is_some(),
+            "ups" => self.ups.is_some(),
+            "zfs" => self.zfs.is_some(),
             _ => self.figure(key).is_some(),
         }
     }
@@ -753,6 +907,10 @@ struct Session {
     results: Vec<(i64, i64, i64)>,
     /// The last value of each [`STICKY`] field this connection carried.
     sticky: Report,
+    /// Set when a `hello` changes the node's public/interface IP, triggering DDNS.
+    ip_changed: bool,
+    /// Task IDs whose incomplete TLS chain warning was already emitted in this session.
+    chain_warned: std::collections::HashSet<i64>,
 }
 
 impl Session {
@@ -909,6 +1067,8 @@ pub async fn echo(
     if public(ip) {
         if let Err(e) = app.db.set_ip_other(node_id, &ip.to_string()) {
             warn!("node {node_id}: storing the address seen in the other family failed: {e:#}");
+        } else {
+            crate::ddns::trigger_for_node(app.clone(), node_id);
         }
     }
     upgrade.on_upgrade(|_| async {})
@@ -974,10 +1134,16 @@ async fn serve(app: Shared, node_id: i64, token: &str, ip: String, mut socket: W
                         break Err(anyhow::anyhow!("silent for {}s", quiet.as_secs()));
                     }
                     if let Some(facts) = session.held_hello_due(Instant::now()) {
-                        match tokio::task::block_in_place(|| save_facts(&app, node_id, &ip, &facts)) {
+                        let mut changed = false;
+                        match tokio::task::block_in_place(|| {
+                            save_facts(&app, node_id, &ip, &facts, &mut changed)
+                        }) {
                             Ok(Some(source)) => owed = Some(source),
                             Ok(None) => {}
                             Err(e) => session.complain(node_id, format_args!("storing held facts failed: {e:#}")),
+                        }
+                        if changed {
+                            crate::ddns::trigger_for_node(app.clone(), node_id);
                         }
                     }
                     if let Some(source) = &owed {
@@ -1006,6 +1172,29 @@ async fn serve(app: Shared, node_id: i64, token: &str, ip: String, mut socket: W
                             }
                             Ok(None) => {}
                             Err(e) => session.complain(node_id, format_args!("unusable message: {e:#}")),
+                        }
+                        if std::mem::take(&mut session.ip_changed) {
+                            crate::ddns::trigger_for_node(app.clone(), node_id);
+                        }
+                    }
+                    Some(Ok(Message::Binary(bin))) => {
+                        if bin.len() > crate::api::MAX_FRAME {
+                            session.complain(node_id, format_args!("oversized CBOR frame ({} bytes)", bin.len()));
+                        } else {
+                            let arrival = Arrival::now();
+                            match crate::cbor_wire::decode_to_json_string(&bin)
+                                .and_then(|text| dispatch(&app, node_id, &ip, &text, &mut session, arrival))
+                            {
+                                Ok(Some(source)) => {
+                                    locate(app.clone(), node_id, source.clone());
+                                    owed = Some(source);
+                                }
+                                Ok(None) => {}
+                                Err(e) => session.complain(node_id, format_args!("unusable CBOR message: {e:#}")),
+                            }
+                            if std::mem::take(&mut session.ip_changed) {
+                                crate::ddns::trigger_for_node(app.clone(), node_id);
+                            }
                         }
                     }
                     Some(Ok(Message::Close(_))) | None => break Ok(()),
@@ -1161,7 +1350,7 @@ fn dispatch(
         "hello" => {
             session.held_hello = None;
             let facts = value()?;
-            return blocking(|| save_facts(app, node_id, ip, &facts));
+            return blocking(|| save_facts(app, node_id, ip, &facts, &mut session.ip_changed));
         }
         // Dropped quietly: two reports the network bunched are how an honest
         // agent trips this.
@@ -1201,12 +1390,32 @@ fn dispatch(
                     .get("jitter_ms")
                     .and_then(|v| v.as_i64())
                     .filter(|&j| (0..=60_000).contains(&j));
+                let chain_ok = params.get("chain_ok").and_then(|v| v.as_bool());
                 if status_code.is_some() || cert_days.is_some() || jitter_ms.is_some() {
                     if let Err(e) = blocking(|| {
                         app.db.update_ping_task_meta(node_id, task_id, status_code, cert_days, jitter_ms)
                     }) {
                         session.complain(node_id, format_args!("updating probe metadata failed: {e:#}"));
                     }
+                }
+                if chain_ok == Some(false) && session.chain_warned.insert(task_id) {
+                    blocking(|| {
+                        if let Ok(Some(n)) = app.db.node(node_id) {
+                            if n.mute_until <= arrival.at.timestamp() {
+                                crate::notify::emit(
+                                    app,
+                                    "cert",
+                                    &n.name,
+                                    &n.group,
+                                    format!("⚠️ TLS 证书链不完整：{}", n.name),
+                                    format!(
+                                        "节点「{}」执行的 HTTP 探测任务 #{task_id} 检测到目标缺少中间证书或证书链校验失败",
+                                        n.name
+                                    ),
+                                );
+                            }
+                        }
+                    });
                 }
             }
         }
@@ -1228,9 +1437,22 @@ fn dispatch(
 
 /// Stores a hello's facts and returns the address a country lookup is now owed
 /// for, if any.
-fn save_facts(app: &App, node_id: i64, ip: &str, facts: &serde_json::Value) -> Result<Option<String>> {
+fn save_facts(
+    app: &App,
+    node_id: i64,
+    ip: &str,
+    facts: &serde_json::Value,
+    ip_changed: &mut bool,
+) -> Result<Option<String>> {
     let field = |k: &str| facts.get(k).and_then(|v| v.as_str()).unwrap_or("");
-    let source = country_source(ip, field("ipv4"), field("ipv6")).map_or_else(String::new, |a| a.to_string());
+    let next_v4 = crate::db::reported_text(field("ipv4"), 128);
+    let next_v6 = crate::db::reported_text(field("ipv6"), 128);
+    if let Ok(Some(prev)) = app.db.node(node_id) {
+        if prev.ip != ip || prev.ipv4 != next_v4 || prev.ipv6 != next_v6 {
+            *ip_changed = true;
+        }
+    }
+    let source = country_source(ip, &next_v4, &next_v6).map_or_else(String::new, |a| a.to_string());
     Ok(app.db.save_facts(node_id, facts, ip, &source)?.then_some(source))
 }
 
@@ -1365,7 +1587,7 @@ fn report_fields() -> impl Iterator<Item = &'static str> {
 /// Sensor/platform-dependent fields in `PUBLIC_METRICS` that an agent may
 /// legitimately omit (e.g. without thermal zones, block stats, or virtualisation
 /// steal counters).
-const OPTIONAL_REPORT_FIELDS: [&str; 16] = [
+const OPTIONAL_REPORT_FIELDS: [&str; 20] = [
     "containers",
     "containers_running",
     "containers_total",
@@ -1377,11 +1599,15 @@ const OPTIONAL_REPORT_FIELDS: [&str; 16] = [
     "gpus",
     "mem_cached",
     "oom_kills",
+    "pve",
     "routes",
     "services",
     "smart",
+    "ssh_failed",
     "temp",
     "unlocks",
+    "ups",
+    "zfs",
 ];
 
 /// Reports, once per connection, when a report omits fields the hub depends on.
@@ -1555,7 +1781,12 @@ pub fn book_held(app: &App, node: Option<i64>) {
     }
 }
 
-fn report(app: &App, node_id: i64, metrics: Report, arrival: Arrival) -> Result<()> {
+fn report(app: &App, node_id: i64, mut metrics: Report, arrival: Arrival) -> Result<()> {
+    let ssh_alert_ip = metrics.ssh_alert_ip.take().unwrap_or_default();
+    let ssh_failed_count = metrics
+        .figure("ssh_failed")
+        .and_then(Number::as_u64)
+        .unwrap_or(0);
     // Missing fields remain compatible with older agents, while malformed values
     // must not become a live frame that can crash a browser. Counter validation
     // is separate: a missing or null kernel reading must not alter its
@@ -1652,6 +1883,25 @@ fn report(app: &App, node_id: i64, metrics: Report, arrival: Arrival) -> Result<
     if let Some(seen) = &seen {
         blocking(|| app.db.touch_seen(node_id, arrival.at.timestamp(), seen))?;
     }
+    if !ssh_alert_ip.is_empty() && app.db.get("notify_ssh").as_deref() != Some("off") {
+        blocking(|| {
+            if let Ok(Some(n)) = app.db.node(node_id) {
+                if n.mute_until <= arrival.at.timestamp() {
+                    crate::notify::emit(
+                        app,
+                        "ssh",
+                        &n.name,
+                        &n.group,
+                        format!("🛡️ SSH 暴力破解告警：{}", n.name),
+                        format!(
+                            "节点「{}」检测到高频 SSH 登录失败攻击（攻击源 IP：{ssh_alert_ip}，近期累计失败：{ssh_failed_count} 次）",
+                            n.name
+                        ),
+                    );
+                }
+            }
+        });
+    }
     Ok(())
 }
 
@@ -1727,6 +1977,8 @@ pub fn node_config_message(app: &App, node_id: i64) -> Result<Option<String>> {
         .collect();
     let enable_route_check = (node.probe_extra & 1) != 0;
     let enable_unlock_check = (node.probe_extra & 2) != 0;
+    let enable_ssh_audit = (node.probe_extra & 4) != 0;
+    let enable_homelab = (node.probe_extra & 8) != 0;
     Ok(Some(
         json!({
             "jsonrpc": "2.0",
@@ -1735,6 +1987,8 @@ pub fn node_config_message(app: &App, node_id: i64) -> Result<Option<String>> {
                 "watch_targets": watch_targets,
                 "enable_route_check": enable_route_check,
                 "enable_unlock_check": enable_unlock_check,
+                "enable_ssh_audit": enable_ssh_audit,
+                "enable_homelab": enable_homelab,
             }
         })
         .to_string(),
@@ -2108,6 +2362,9 @@ mod tests {
                         | "routes"
                         | "services"
                         | "unlocks"
+                        | "pve"
+                        | "ups"
+                        | "zfs"
                 )
             })
             .collect();
@@ -3056,5 +3313,67 @@ mod tests {
         let got = wait_rx.try_recv().unwrap();
         assert!(got.ok);
         assert_eq!(got.data["message"], "restarted");
+    }
+
+    #[test]
+    fn v19_cbor_report_homelab_ssh_audit_and_node_config_flags_work() {
+        let app = app();
+        let id = node(&app);
+        app.db
+            .update_node(
+                id,
+                &NodePatch {
+                    probe_extra: Some(15),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let cfg: serde_json::Value =
+            serde_json::from_str(&node_config_message(&app, id).unwrap().unwrap()).unwrap();
+        assert_eq!(cfg["params"]["enable_route_check"], true);
+        assert_eq!(cfg["params"]["enable_unlock_check"], true);
+        assert_eq!(cfg["params"]["enable_ssh_audit"], true);
+        assert_eq!(cfg["params"]["enable_homelab"], true);
+
+        let cbor_frame = crate::cbor_wire::encode_value(&json!({
+            "jsonrpc": "2.0",
+            "method": "report",
+            "params": {
+                "boot_id": "boot-v5",
+                "cpu": 14.5,
+                "ssh_failed": 12,
+                "ssh_alert_ip": "198.51.100.200",
+                "pve": {
+                    "qemu_running": 2,
+                    "qemu_total": 3,
+                    "lxc_running": 1,
+                    "lxc_total": 1,
+                    "guests": [
+                        { "vmid": 100, "name": "opnsense", "kind": "qemu", "status": "running", "cpu": 4.2, "mem": 2147483648u64, "mem_max": 4294967296u64 }
+                    ]
+                },
+                "zfs": [
+                    { "name": "tank", "health": "ONLINE", "size": 8000000000000u64, "alloc": 2000000000000u64, "free": 6000000000000u64, "frag_pct": 4, "errors": 0 }
+                ],
+                "ups": {
+                    "status": "OL",
+                    "charge_pct": 100.0,
+                    "load_pct": 18.5,
+                    "runtime_s": 2400,
+                    "power_w": 110.0
+                },
+                "net_rx_total": 500,
+                "net_tx_total": 500
+            }
+        }));
+        let decoded = crate::cbor_wire::decode_to_json_string(&cbor_frame).unwrap();
+        let mut session = Session::default();
+        send(&app, id, &mut session, 0, &decoded).unwrap();
+        let live = app.agents.read().unwrap()[&id].metrics_json();
+        assert_eq!(live["ssh_failed"], 12);
+        assert!(live.get("ssh_alert_ip").is_none(), "ssh_alert_ip must never leak into live metrics");
+        assert_eq!(live["pve"]["qemu_running"], 2);
+        assert_eq!(live["zfs"][0]["name"], "tank");
+        assert_eq!(live["ups"]["status"], "OL");
     }
 }
