@@ -26,6 +26,7 @@ const MAX_DECODE_DEPTH: u8 = 16;
 
 /// Encodes a `serde_json::Value` into a self-described CBOR byte vector
 /// prefixed with `0xD9, 0xD9, 0xF7` and compact integer-interned map keys.
+#[cfg(test)]
 pub fn encode(value: &Value) -> Vec<u8> {
     let mut out = Vec::with_capacity(256);
     out.extend_from_slice(&SELF_DESCRIBED_CBOR_PREFIX);
@@ -33,6 +34,7 @@ pub fn encode(value: &Value) -> Vec<u8> {
     out
 }
 
+#[cfg(test)]
 fn write_head(out: &mut Vec<u8>, major: u8, arg: u64) {
     let prefix = major << 5;
     if arg < 24 {
@@ -52,6 +54,7 @@ fn write_head(out: &mut Vec<u8>, major: u8, arg: u64) {
     }
 }
 
+#[cfg(test)]
 fn encode_key(out: &mut Vec<u8>, key: &str) {
     if let Some(idx) = CBOR_KEY_DICT.iter().position(|&k| k == key) {
         write_head(out, 0, idx as u64);
@@ -61,6 +64,7 @@ fn encode_key(out: &mut Vec<u8>, key: &str) {
     }
 }
 
+#[cfg(test)]
 fn encode_val(out: &mut Vec<u8>, value: &Value) {
     match value {
         Value::Null => out.push(0xF6),

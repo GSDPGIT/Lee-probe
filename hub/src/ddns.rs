@@ -396,6 +396,7 @@ async fn sync_aliyun(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn sync_webhook(
     http: &reqwest::Client,
     zone_id: &str,

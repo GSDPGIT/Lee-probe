@@ -364,10 +364,10 @@ fn strip_yaml_comment(raw: &str) -> String {
             out.push(ch);
             continue;
         }
-        if ch == '#' && !in_single && !in_double {
-            if idx == 0 || raw[..idx].ends_with(char::is_whitespace) {
-                break;
-            }
+        if ch == '#' && !in_single && !in_double
+            && (idx == 0 || raw[..idx].ends_with(char::is_whitespace))
+        {
+            break;
         }
         out.push(ch);
     }
@@ -418,13 +418,13 @@ fn split_key_value(line: &str) -> Option<(&str, &str)> {
             in_single = !in_single;
         } else if ch == '"' && !in_single {
             in_double = !in_double;
-        } else if ch == ':' && !in_single && !in_double {
-            if i + 1 == bytes.len() || bytes[i + 1] == b' ' {
-                let key = line[..i].trim();
-                let val = line[i + 1..].trim();
-                if !key.is_empty() {
-                    return Some((key, val));
-                }
+        } else if ch == ':' && !in_single && !in_double
+            && (i + 1 == bytes.len() || bytes[i + 1] == b' ')
+        {
+            let key = line[..i].trim();
+            let val = line[i + 1..].trim();
+            if !key.is_empty() {
+                return Some((key, val));
             }
         }
     }

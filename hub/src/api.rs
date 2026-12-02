@@ -79,6 +79,7 @@ impl FromRequestParts<Shared> for Admin {
 pub struct OperatorUser(pub db::SessionMeta);
 
 impl OperatorUser {
+    #[cfg(test)]
     pub fn admin() -> Self {
         Self(db::SessionMeta {
             expires_at: i64::MAX,
@@ -570,6 +571,7 @@ impl Serialize for MetricsView<'_> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn node_view<'a>(
     node: &'a Node,
     current: Option<&'a Agent>,
