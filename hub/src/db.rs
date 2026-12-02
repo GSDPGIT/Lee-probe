@@ -9757,7 +9757,15 @@ mod tests {
         let uid = db.create_panel_user("Alice", "argon2-hash", "operator", "Homelab,APAC").unwrap();
         let rec = db.panel_user_by_username("ALICE").unwrap().unwrap();
         assert_eq!((rec.id, rec.role.as_str(), rec.allowed_groups.as_str()), (uid, "operator", "Homelab,APAC"));
-        db.create_user_session("sess-op", now_ts + 3600, uid, "alice", "operator", "Homelab,APAC").unwrap();
+        db.create_user_session(
+            "sess-op",
+            Utc::now().timestamp() + 3600,
+            uid,
+            "alice",
+            "operator",
+            "Homelab,APAC",
+        )
+        .unwrap();
         assert_eq!(db.session_meta("sess-op").unwrap().role, "operator");
         db.delete_panel_user(uid).unwrap();
         assert!(db.session_meta("sess-op").is_none(), "deleting user revokes sessions immediately");
