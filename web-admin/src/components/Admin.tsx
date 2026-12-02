@@ -1,6 +1,7 @@
-import { ArrowUpCircle, Bell, Database, Globe, Palette, Radio, Server, Settings, Shield } from "lucide-react"
-import { useEffect, useRef } from "react"
+import { ArrowUpCircle, Bell, Database, Globe, Network, Palette, Radio, Server, Settings, Shield } from "lucide-react"
+import { lazy, Suspense, useEffect, useRef } from "react"
 
+import { Skeleton } from "@/components/ui/skeleton"
 import { behind, outdatedAgents, useNodes, type UserRole, useStaticNodes } from "@/lib/api"
 import { Data } from "@/pages/Data"
 import { Nodes } from "@/pages/Nodes"
@@ -12,12 +13,15 @@ import { StatusPages } from "@/pages/StatusPages"
 import { Themes } from "@/pages/Themes"
 import { Update, useVersions, type Versions } from "@/pages/Update"
 
+const PathProbes = lazy(() => import("@/pages/PathProbes").then(({ PathProbes }) => ({ default: PathProbes })))
+
 // Each area is its own route rather than a tab, so a page can be linked to and a
 // reload returns to the same section.
 const ADMIN_SECTIONS = [
   { path: "/admin/nodes", label: "节点", icon: Server, adminOnly: false },
   { path: "/admin/status-pages", label: "状态页与公告", icon: Globe, adminOnly: true },
   { path: "/admin/ping", label: "探测", icon: Radio, adminOnly: false },
+  { path: "/admin/path-probes", label: "链路测速", icon: Network, adminOnly: true },
   { path: "/admin/notify", label: "通知", icon: Bell, adminOnly: true },
   { path: "/admin/data", label: "数据", icon: Database, adminOnly: true },
   { path: "/admin/themes", label: "主题", icon: Palette, adminOnly: true },
@@ -126,6 +130,10 @@ export function Admin({
           <StatusPages site={site} />
         ) : path === "/admin/ping" ? (
           <PingRoute site={site} role={role} />
+        ) : isAdmin && path === "/admin/path-probes" ? (
+          <Suspense fallback={<Skeleton className="h-48 w-full" aria-label="加载链路测速" />}>
+            <PathProbes />
+          </Suspense>
         ) : isAdmin && path === "/admin/notify" ? (
           <Notify />
         ) : isAdmin && path === "/admin/data" ? (

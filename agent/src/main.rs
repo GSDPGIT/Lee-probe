@@ -6,6 +6,8 @@ mod collect;
 mod homelab;
 mod inspect;
 mod ops;
+mod path_exit;
+mod path_probe;
 mod probe;
 #[cfg(windows)]
 mod service_win;
@@ -32,8 +34,8 @@ use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_tungstenite::Connector;
 
 use collect::{
-    Collector, ContainerInfo, DiskMount, Facts, GpuInfo, Metrics, PveInfo, RouteInfo,
-    ServiceStatus, SmartInfo, UnlockInfo, UpsInfo, ZfsPool,
+    Collector, ContainerInfo, DiskMount, Facts, GpuInfo, Metrics, PveInfo, RouteInfo, ServiceStatus,
+    SmartInfo, UnlockInfo, UpsInfo, ZfsPool,
 };
 use probe::{PingTask, HANDSHAKE_DEADLINE, MAX_PING_TASKS};
 
@@ -59,6 +61,7 @@ struct Args {
     admin_pubkey: Option<[u8; 32]>,
     ops_state_dir: Option<std::path::PathBuf>,
     ops_restart_allowlist: Vec<String>,
+    path_config: Option<std::path::PathBuf>,
     #[cfg(windows)]
     service: bool,
 }
@@ -168,11 +171,7 @@ fn parse_args() -> Result<Args> {
         None => HashMap::new(),
     };
     let lookup = |key: &str| -> Option<String> {
-        file_vars
-            .get(key)
-            .cloned()
-            .or_else(|| std::env::var(key).ok())
-            .filter(|s| !s.is_empty())
+        file_vars.get(key).cloned().or_else(|| std::env::var(key).ok()).filter(|s| !s.is_empty())
     };
 
     if !insecure {
@@ -208,8 +207,11 @@ fn parse_args() -> Result<Args> {
         use_cbor,
         admin_pubkey,
         ops_state_dir: lookup("MONITOR_OPS_STATE_DIR").map(std::path::PathBuf::from),
+        path_config: lookup("MONITOR_PATH_CONFIG").map(std::path::PathBuf::from),
         ops_restart_allowlist: lookup("MONITOR_OPS_RESTART_ALLOWLIST")
-            .map(|value| value.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect())
+            .map(|value| {
+                value.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect()
+            })
             .unwrap_or_default(),
         #[cfg(windows)]
         service,
@@ -225,10 +227,8 @@ fn tls_config() -> Arc<rustls::ClientConfig> {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let mut root_store = rustls::RootCertStore::empty();
 
-        if let Some(pem) = std::env::var("SSL_CERT_FILE")
-            .ok()
-            .filter(|p| !p.is_empty())
-            .and_then(|p| std::fs::read(p).ok())
+        if let Some(pem) =
+            std::env::var("SSL_CERT_FILE").ok().filter(|p| !p.is_empty()).and_then(|p| std::fs::read(p).ok())
         {
             load_pem_roots(&mut root_store, &pem);
         }
@@ -240,9 +240,7 @@ fn tls_config() -> Arc<rustls::ClientConfig> {
         }
         merge_webpki_roots(&mut root_store);
 
-        let cfg = rustls::ClientConfig::builder()
-            .with_root_certificates(root_store)
-            .with_no_client_auth();
+        let cfg = rustls::ClientConfig::builder().with_root_certificates(root_store).with_no_client_auth();
         Arc::new(cfg)
     }))
 }
@@ -629,12 +627,12 @@ impl Sticky {
             udp: take_copy(mask, sent, BIT_UDP, &mut p.udp, m.udp),
             procs: take_copy(mask, sent, BIT_PROCS, &mut p.procs, m.procs),
             temp: m.temp.and_then(|v| take_copy(mask, sent, BIT_TEMP, &mut p.temp, collect::round2(v))),
-            containers_running: m.containers_running.and_then(|v| {
-                take_copy(mask, sent, BIT_CONTAINERS_RUNNING, &mut p.containers_running, v)
-            }),
-            containers_total: m.containers_total.and_then(|v| {
-                take_copy(mask, sent, BIT_CONTAINERS_TOTAL, &mut p.containers_total, v)
-            }),
+            containers_running: m
+                .containers_running
+                .and_then(|v| take_copy(mask, sent, BIT_CONTAINERS_RUNNING, &mut p.containers_running, v)),
+            containers_total: m
+                .containers_total
+                .and_then(|v| take_copy(mask, sent, BIT_CONTAINERS_TOTAL, &mut p.containers_total, v)),
             containers: take_slice(mask, sent, BIT_CONTAINERS, &mut p.containers, &m.containers),
             gpus: take_slice(mask, sent, BIT_GPUS, &mut p.gpus, &m.gpus),
             smart: take_slice(mask, sent, BIT_SMART, &mut p.smart, &m.smart),
@@ -800,10 +798,8 @@ fn main() -> Result<()> {
     #[cfg(windows)]
     if args.service {
         return service_win::run_as_windows_service(move |stop_rx| {
-            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .max_blocking_threads(4)
-                .build()
+            if let Ok(rt) =
+                tokio::runtime::Builder::new_current_thread().enable_all().max_blocking_threads(4).build()
             {
                 if let Err(err) = rt.block_on(run(args, url, stop_rx)) {
                     eprintln!("Windows Agent stopped: {err:#}");
@@ -846,6 +842,7 @@ async fn run(args: Args, url: String, mut stop_rx: watch::Receiver<bool>) -> Res
         }
     }
 
+    let path_service = path_service(&args, &url).await;
     let mut collector = Collector::new(args.ifaces);
     #[cfg(windows)]
     {
@@ -870,7 +867,8 @@ async fn run(args: Args, url: String, mut stop_rx: watch::Receiver<bool>) -> Res
     } else {
         None
     };
-    let identity = identity.unwrap_or_else(|| ops::OpsIdentity { node: String::new(), deployment: String::new() });
+    let identity =
+        identity.unwrap_or_else(|| ops::OpsIdentity { node: String::new(), deployment: String::new() });
     let ssh_state = homelab::new_shared_homelab(args.ops_state_dir.as_deref());
     let ops_verifier = Arc::new(ops::OpsVerifier::new(
         args.admin_pubkey,
@@ -891,6 +889,7 @@ async fn run(args: Args, url: String, mut stop_rx: watch::Receiver<bool>) -> Res
             &args.token,
             &mut collector,
             (&ops_verifier, &identity, &ops_slots, &ssh_state),
+            path_service.as_ref().map(|service| &service.node),
             args.interval,
             args.allow_private_ping,
             args.use_cbor,
@@ -912,6 +911,35 @@ async fn run(args: Args, url: String, mut stop_rx: watch::Receiver<bool>) -> Res
                     break Ok(());
                 }
             }
+        }
+    }
+}
+
+async fn path_service(args: &Args, url: &str) -> Option<path_probe::Service> {
+    let default = args
+        .ops_state_dir
+        .as_deref()
+        .and_then(std::path::Path::parent)
+        .map(|dir| dir.join("path-probe.json"));
+    let path = args.path_config.as_deref().or(default.as_deref())?;
+    if args.path_config.is_none() && !path.exists() {
+        return None;
+    }
+    let trusted_hub = url.parse::<tokio_tungstenite::tungstenite::http::Uri>().is_ok_and(|uri| {
+        uri.scheme_str() == Some("wss")
+            || uri.host().is_some_and(|host| {
+                host.trim_matches(['[', ']']).parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+            })
+    });
+    if !trusted_hub {
+        eprintln!("path probing disabled: use a TLS Hub or a local loopback Hub");
+        return None;
+    }
+    match path_probe::open(path, args.path_config.is_none()).await {
+        Ok(service) => service,
+        Err(error) => {
+            eprintln!("path probing disabled: {error:#}");
+            None
         }
     }
 }
@@ -960,6 +988,7 @@ async fn session(
         &Arc<tokio::sync::Semaphore>,
         &homelab::SharedHomelab,
     ),
+    path_node: Option<&Arc<path_probe::Node>>,
     interval: u64,
     allow_private_ping: bool,
     use_cbor: bool,
@@ -1015,12 +1044,8 @@ async fn session(
     let mut last_frame = Instant::now();
 
     let caps = collector.capacities();
-    let hello = FirstHello {
-        facts: &facts,
-        mem_total: caps[0].1,
-        swap_total: caps[1].1,
-        disk_total: caps[2].1,
-    };
+    let hello =
+        FirstHello { facts: &facts, mem_total: caps[0].1, swap_total: caps[1].1, disk_total: caps[2].1 };
     send(&mut ws, notify("hello", &hello, use_cbor)?, remaining(last_frame)).await?;
     let (ops_verifier, ops_identity, ops_slots, homelab_state) = ops_context;
     ops_verifier.mark_connected();
@@ -1028,7 +1053,12 @@ async fn session(
         send(&mut ws, notify("ops_identity", ops_identity, use_cbor)?, remaining(last_frame)).await?;
     }
 
+    if let Some(node) = path_node {
+        send(&mut ws, notify("path_capability", node.capability(), use_cbor)?, remaining(last_frame)).await?;
+    }
+
     let (result_tx, mut result_rx) = mpsc::channel::<Message>(64);
+    let mut path_job = tokio::task::JoinSet::<()>::new();
     let mut ping_tasks: Vec<(PingTask, &'static str, tokio::task::JoinHandle<()>)> = Vec::new();
     let mut inspector_handles: Vec<tokio::task::JoinHandle<()>> = Vec::new();
     let inspector_state = inspect::new_shared_inspector();
@@ -1098,6 +1128,7 @@ async fn session(
             _ = tokio::time::sleep(remaining(last_frame)) => {
                 break Err(anyhow!("no frame from the hub in {}s", HUB_SILENCE.as_secs()));
             }
+            Some(_) = path_job.join_next() => {}
             Some(msg) = result_rx.recv() => {
                 if let Err(e) = send(&mut ws, msg, remaining(last_frame)).await { break Err(e); }
             }
@@ -1164,6 +1195,31 @@ async fn session(
                         if let Some(id) = rpc.params.get("id").and_then(serde_json::Value::as_str) {
                             homelab::acknowledge_ssh_event(homelab_state, id);
                             next_ssh_send = Instant::now();
+                        }
+                    } else if rpc.method == "path_probe" {
+                        if let (Some(node), Ok(command)) = (
+                            path_node, serde_json::from_value::<path_probe::Command>(rpc.params),
+                        ) {
+                            if !path_probe::valid_id(&command.id) {
+                                continue;
+                            }
+                            while path_job.try_join_next().is_some() {}
+                            if path_job.is_empty() {
+                                let node = Arc::clone(node);
+                                let tx = result_tx.clone();
+                                path_job.spawn(async move {
+                                    let result = node.measure(&command).await;
+                                    let report = path_probe::Report { id: command.id, result };
+                                    if let Ok(frame) = notify("path_result", report, use_cbor) {
+                                        let _ = tx.send(frame).await;
+                                    }
+                                });
+                            } else {
+                                let report = path_probe::Report { id: command.id, result: path_probe::Measurement::busy() };
+                                if let Err(e) = send(&mut ws, notify("path_result", report, use_cbor)?, remaining(last_frame)).await {
+                                    break Err(e);
+                                }
+                            }
                         }
                     } else if rpc.method == "ops_exec" {
                         if let Ok(params) = serde_json::from_value::<ops::OpsExecParams>(rpc.params) {
@@ -1291,10 +1347,7 @@ async fn dial(host: &str, port: u16, prefer_v4: bool) -> Result<TcpStream> {
     let mut addrs: Vec<SocketAddr> = if let Ok(ip) = host.parse::<IpAddr>() {
         vec![SocketAddr::new(ip, port)]
     } else {
-        tokio::net::lookup_host((host, port))
-            .await
-            .with_context(|| format!("resolve {host}"))?
-            .collect()
+        tokio::net::lookup_host((host, port)).await.with_context(|| format!("resolve {host}"))?.collect()
     };
     if prefer_v4 {
         addrs.sort_by_key(|a| !a.is_ipv4());
@@ -1724,12 +1777,7 @@ mod tests {
             }],
             services: Vec::new(),
             unlocks: Vec::new(),
-            pve: Some(PveInfo {
-                lxc_running: 2,
-                lxc_total: 3,
-                qemu_running: 1,
-                qemu_total: 1,
-            }),
+            pve: Some(PveInfo { lxc_running: 2, lxc_total: 3, qemu_running: 1, qemu_total: 1 }),
             ssh_failed: Some(7),
             ssh_status: None,
             ups: None,
@@ -1758,12 +1806,8 @@ mod tests {
         assert_eq!(p2["pve"]["lxc_running"], 2);
         assert_eq!(p2["ssh_failed"], 7);
 
-        let mut sticky = Sticky::new(vec![
-            "boot_id".into(),
-            "disk_total".into(),
-            "disk_total".into(),
-            "smart".into(),
-        ]);
+        let mut sticky =
+            Sticky::new(vec!["boot_id".into(), "disk_total".into(), "disk_total".into(), "smart".into()]);
         let first = decode_params(sticky.encode_report(&sample(5), &mut buf, true).unwrap());
         assert_eq!(first["boot_id"], "b");
         assert_eq!(first["disk_total"], 5);

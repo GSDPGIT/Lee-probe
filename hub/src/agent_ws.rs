@@ -90,6 +90,7 @@ pub struct Agent {
     /// `ops_exec`). `None` in synthetic unit-test sessions constructed via
     /// [`Agent::new`].
     pub cmd_tx: Option<mpsc::Sender<String>>,
+    pub(crate) path: Option<crate::path_probe::Participant>,
     pub ops_identity: Option<OpsIdentity>,
     /// The latest report, or `None` between connecting and the first one.
     pub metrics: Option<Report>,
@@ -123,6 +124,7 @@ impl Agent {
             session,
             tx,
             cmd_tx: None,
+            path: None,
             ops_identity: None,
             metrics: None,
             last_seen: 0,
@@ -174,16 +176,8 @@ struct Mark {
 /// from the report. `net_rx` and `net_tx` are absent because [`report`] derives
 /// them from the kernel's counters, which is exact.
 const MEAN_FLOAT: [&str; 3] = ["cpu", "cpu_steal", "temp"];
-const MEAN_INT: [&str; 8] = [
-    "mem_used",
-    "swap_used",
-    "disk_used",
-    "tcp",
-    "udp",
-    "procs",
-    "disk_read",
-    "disk_write",
-];
+const MEAN_INT: [&str; 8] =
+    ["mem_used", "swap_used", "disk_used", "tcp", "udp", "procs", "disk_read", "disk_write"];
 
 /// Maximum mounted filesystems accepted per report.
 pub const MAX_DISKS: usize = 16;
@@ -654,7 +648,8 @@ fn ssh_ip_text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>,
 /// impl would read `null` as absent, and a figure sent as `null` would pass
 /// as one left out.
 fn ssh_status_text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-    Ok(serde_json::Value::deserialize(d)?.as_str()
+    Ok(serde_json::Value::deserialize(d)?
+        .as_str()
         .filter(|s| matches!(*s, "file" | "journal" | "unavailable"))
         .map(str::to_owned))
 }
@@ -1096,7 +1091,9 @@ pub async fn echo(
             warn!("node {node_id}: storing the address seen in the other family failed: {e:#}");
         }
     }
-    if crate::ddns::trusted_observed_address(peer.ip(), &headers).is_some_and(|ip| crate::ddns::observe_peer(&app, node_id, ip)) {
+    if crate::ddns::trusted_observed_address(peer.ip(), &headers)
+        .is_some_and(|ip| crate::ddns::observe_peer(&app, node_id, ip))
+    {
         crate::ddns::trigger_for_node(app.clone(), node_id);
     }
     upgrade.on_upgrade(|_| async {})
@@ -1107,7 +1104,14 @@ pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
     headers.get("authorization")?.to_str().ok()?.strip_prefix("Bearer ").filter(|t| !t.is_empty())
 }
 
-async fn serve(app: Shared, node_id: i64, token: &str, ip: String, observed_peer: Option<IpAddr>, mut socket: WebSocket) -> Result<()> {
+async fn serve(
+    app: Shared,
+    node_id: i64,
+    token: &str,
+    ip: String,
+    observed_peer: Option<IpAddr>,
+    mut socket: WebSocket,
+) -> Result<()> {
     // One slot: a resend already queued reads the list as it is when it runs.
     let (tx, mut rx) = mpsc::channel::<()>(1);
     let (cmd_tx, mut cmd_rx) = mpsc::channel::<String>(32);
@@ -1150,7 +1154,7 @@ async fn serve(app: Shared, node_id: i64, token: &str, ip: String, observed_peer
                     if let Some(frame) = outbound {
                         if frame == NODE_CONFIG_CHANGED {
                             send_node_config(&app, node_id, &mut socket, &session.config_ack).await?;
-                        } else {
+                        } else if let Some(frame) = app.path_probes.outbound((node_id, tag), frame) {
                             socket.send(Message::Text(frame.into())).await?;
                         }
                     }
@@ -1241,6 +1245,7 @@ async fn serve(app: Shared, node_id: i64, token: &str, ip: String, observed_peer
     .await;
 
     let ended = release(&app, node_id, tag);
+    app.path_probes.disconnect((node_id, tag));
     if ended.is_some() {
         info!("node {node_id} went offline");
     }
@@ -1267,10 +1272,7 @@ fn enlist(
     cmd_tx: mpsc::Sender<String>,
 ) -> Option<u64> {
     let tag = SESSION.fetch_add(1, Ordering::Relaxed);
-    app.agents
-        .write()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(node_id, Agent::with_cmd(tag, tx, cmd_tx));
+    app.agents.write().unwrap_or_else(|e| e.into_inner()).insert(node_id, Agent::with_cmd(tag, tx, cmd_tx));
     match app.db.node_by_token(token) {
         Ok(Some(id)) if id == node_id => return Some(tag),
         Ok(_) => info!(
@@ -1350,6 +1352,22 @@ fn dispatch(
 ) -> Result<Option<String>> {
     let rpc: Rpc = serde_json::from_str(text)?;
     let params = rpc.params.map_or("null", RawValue::get);
+    // On-demand control messages do not enter the monitoring history.
+    match &*rpc.method {
+        "path_capability" => {
+            if let Some(tag) = session.session_tag {
+                crate::path_probe::advertise(app, (node_id, tag), serde_json::from_str(params)?);
+            }
+            return Ok(None);
+        }
+        "path_result" => {
+            if let Some(tag) = session.session_tag {
+                app.path_probes.complete((node_id, tag), serde_json::from_str(params)?);
+            }
+            return Ok(None);
+        }
+        _ => {}
+    }
     let value = || serde_json::from_str::<serde_json::Value>(params);
     // Parsed here and failed only in its own arm below, so that a malformed
     // report is dropped for its spacing and still files the results before it.
@@ -1410,18 +1428,14 @@ fn dispatch(
             let latency = params.get("latency_ms").and_then(|v| v.as_i64());
             if let (true, Some(latency)) = (task_id > 0, latency) {
                 session.results.push((task_id, arrival.at.timestamp(), latency));
-                let status_code = params
-                    .get("status_code")
-                    .and_then(|v| v.as_i64())
-                    .filter(|&c| (0..=999).contains(&c));
+                let status_code =
+                    params.get("status_code").and_then(|v| v.as_i64()).filter(|&c| (0..=999).contains(&c));
                 let cert_days = params
                     .get("cert_days")
                     .and_then(|v| v.as_i64())
                     .filter(|&d| (-36_500..=36_500).contains(&d));
-                let jitter_ms = params
-                    .get("jitter_ms")
-                    .and_then(|v| v.as_i64())
-                    .filter(|&j| (0..=60_000).contains(&j));
+                let jitter_ms =
+                    params.get("jitter_ms").and_then(|v| v.as_i64()).filter(|&j| (0..=60_000).contains(&j));
                 let chain_ok = params.get("chain_ok").and_then(|v| v.as_bool());
                 if status_code.is_some() || cert_days.is_some() || jitter_ms.is_some() {
                     if let Err(e) = blocking(|| {
@@ -1440,7 +1454,10 @@ fn dispatch(
                                     &n.name,
                                     &n.group,
                                     format!("TLS 证书链不完整：{}", n.name),
-                                    format!("节点「{}」的 HTTP 拨测任务 #{task_id} 未通过 TLS 证书链校验", n.name),
+                                    format!(
+                                        "节点「{}」的 HTTP 拨测任务 #{task_id} 未通过 TLS 证书链校验",
+                                        n.name
+                                    ),
                                 );
                             }
                         }
@@ -1470,7 +1487,9 @@ fn dispatch(
         }
         "node_config_ack" => {
             let ack = value()?;
-            if let Some(revision) = ack.get("revision").and_then(|v| v.as_str())
+            if let Some(revision) = ack
+                .get("revision")
+                .and_then(|v| v.as_str())
                 .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
             {
                 session.config_ack = revision.to_owned();
@@ -1478,11 +1497,14 @@ fn dispatch(
         }
         "ops_identity" => {
             let identity: OpsIdentity = serde_json::from_str(params)?;
-            let valid = |s: &str| s.len() == 43
-                && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+            let valid = |s: &str| {
+                s.len() == 43 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            };
             if valid(&identity.node) && valid(&identity.deployment) {
                 let mut agents = app.agents.write().unwrap_or_else(|e| e.into_inner());
-                if let Some(agent) = agents.get_mut(&node_id).filter(|a| Some(a.session) == session.session_tag) {
+                if let Some(agent) =
+                    agents.get_mut(&node_id).filter(|a| Some(a.session) == session.session_tag)
+                {
                     agent.ops_identity = Some(identity);
                 }
             }
@@ -1491,7 +1513,8 @@ fn dispatch(
             let reply: OpsReply = serde_json::from_str(params)?;
             if !reply.req_id.is_empty() && reply.req_id.len() <= 64 {
                 if let Some(tag) = session.session_tag {
-                    let waiter = crate::db::lock(&app.ops_waiters).remove(&(node_id, tag, reply.req_id.clone()));
+                    let waiter =
+                        crate::db::lock(&app.ops_waiters).remove(&(node_id, tag, reply.req_id.clone()));
                     if let Some(tx) = waiter {
                         let _ = tx.send(reply);
                     }
@@ -1507,12 +1530,7 @@ fn dispatch(
 
 /// Stores a hello's facts and returns the address a country lookup is now owed
 /// for, if any.
-fn save_facts(
-    app: &App,
-    node_id: i64,
-    ip: &str,
-    facts: &serde_json::Value,
-) -> Result<Option<String>> {
+fn save_facts(app: &App, node_id: i64, ip: &str, facts: &serde_json::Value) -> Result<Option<String>> {
     let field = |k: &str| facts.get(k).and_then(|v| v.as_str()).unwrap_or("");
     let next_v4 = crate::db::reported_text(field("ipv4"), 128);
     let next_v6 = crate::db::reported_text(field("ipv6"), 128);
@@ -1680,9 +1698,8 @@ const OPTIONAL_REPORT_FIELDS: [&str; 21] = [
 /// higher version, not a lower one. An empty `boot_id` counts as omitted, since
 /// no reading can be taken without one.
 fn check_contract(node_id: i64, metrics: &Report) {
-    let missing: Vec<&str> = report_fields()
-        .filter(|k| !OPTIONAL_REPORT_FIELDS.contains(k) && !metrics.carries(k))
-        .collect();
+    let missing: Vec<&str> =
+        report_fields().filter(|k| !OPTIONAL_REPORT_FIELDS.contains(k) && !metrics.carries(k)).collect();
     if !missing.is_empty() {
         // scripts/e2e.sh fails on "reports without"; the two change together.
         warn!("node {node_id} reports without {missing:?}: this agent and this hub are out of step, and what depends on those fields -- traffic, charts, the default theme's live view -- will not show them");
@@ -2032,12 +2049,8 @@ pub fn node_config_message(app: &App, node_id: i64) -> Result<Option<String>> {
     let Some(node) = app.db.node(node_id)? else {
         return Ok(None);
     };
-    let watch_targets: Vec<&str> = node
-        .watch_targets
-        .split(',')
-        .map(str::trim)
-        .filter(|t| !t.is_empty())
-        .collect();
+    let watch_targets: Vec<&str> =
+        node.watch_targets.split(',').map(str::trim).filter(|t| !t.is_empty()).collect();
     let enable_route_check = (node.probe_extra & 1) != 0;
     let enable_unlock_check = (node.probe_extra & 2) != 0;
     let enable_ssh_audit = (node.probe_extra & 4) != 0;
@@ -2061,7 +2074,8 @@ async fn send_node_config(app: &App, node_id: i64, socket: &mut WebSocket, ack: 
             if revision["params"]["revision"].as_str() != Some(ack) {
                 socket.send(Message::Text(text.into())).await?;
             }
-        }        Ok(None) => {}
+        }
+        Ok(None) => {}
         Err(e) => warn!("node {node_id}: reading node_config failed: {e:#}"),
     }
     Ok(())
@@ -3309,14 +3323,17 @@ mod tests {
         let app = app();
         let assigned = node(&app);
         let other = node(&app);
-        let task = app.db.save_ping_task(&crate::db::PingTask {
-            name: "HTTPS fixture".into(),
-            target: "https://example.com".into(),
-            interval: 60,
-            nodes: vec![assigned],
-            kind: "http".into(),
-            ..Default::default()
-        }).unwrap();
+        let task = app
+            .db
+            .save_ping_task(&crate::db::PingTask {
+                name: "HTTPS fixture".into(),
+                target: "https://example.com".into(),
+                interval: 60,
+                nodes: vec![assigned],
+                kind: "http".into(),
+                ..Default::default()
+            })
+            .unwrap();
         assert!(!app.db.apply_chain_alert(other, task, false, 100).unwrap());
         assert!(app.db.apply_chain_alert(assigned, task, false, 100).unwrap());
         assert!(!app.db.apply_chain_alert(assigned, task, false, 120).unwrap());
@@ -3345,7 +3362,8 @@ mod tests {
 
         push_node_config(&app, &[id]);
         assert_eq!(cmd_rx.try_recv().unwrap(), NODE_CONFIG_CHANGED);
-        let cfg: serde_json::Value = serde_json::from_str(&node_config_message(&app, id).unwrap().unwrap()).unwrap();
+        let cfg: serde_json::Value =
+            serde_json::from_str(&node_config_message(&app, id).unwrap().unwrap()).unwrap();
         assert_eq!(cfg["method"], "node_config");
         assert_eq!(cfg["params"]["watch_targets"], json!(["systemd:nginx", "port:443"]));
         assert_eq!(cfg["params"]["enable_route_check"], true);
@@ -3401,15 +3419,7 @@ mod tests {
     fn v19_cbor_report_homelab_ssh_audit_and_node_config_flags_work() {
         let app = app();
         let id = node(&app);
-        app.db
-            .update_node(
-                id,
-                &NodePatch {
-                    probe_extra: Some(15),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
+        app.db.update_node(id, &NodePatch { probe_extra: Some(15), ..Default::default() }).unwrap();
         let cfg: serde_json::Value =
             serde_json::from_str(&node_config_message(&app, id).unwrap().unwrap()).unwrap();
         assert_eq!(cfg["params"]["enable_route_check"], true);
@@ -3472,6 +3482,9 @@ mod tests {
         let mut reconnected = Session::default();
         send(&app, id, &mut reconnected, 3, &event.to_string()).unwrap();
         assert_eq!(reconnected.ssh_ack.as_deref(), Some("aaaaaaaaaaaaaaaaaaaaaa"));
-        assert!(!app.db.record_ssh_event(id, "aaaaaaaaaaaaaaaaaaaaaa", "198.51.100.200", at(4).at.timestamp()).unwrap());
+        assert!(!app
+            .db
+            .record_ssh_event(id, "aaaaaaaaaaaaaaaaaaaaaa", "198.51.100.200", at(4).at.timestamp())
+            .unwrap());
     }
 }

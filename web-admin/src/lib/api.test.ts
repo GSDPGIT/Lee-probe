@@ -652,3 +652,5 @@ for (const sample of [
 }
 
 console.log("batch API, stream keys, spend estimation, alert thresholds, WebAuthn, QR & v5.0 contract checks passed")
+
+await import("./path-probes.test.ts")

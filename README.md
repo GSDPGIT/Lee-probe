@@ -1,7 +1,7 @@
 # Lee-probe v5.1
 
 <p align="center">
-  <strong>极致轻量 · 殿堂级颜值 · 零信任轻运维 · 全平台全维观测与企业编排的终极 Rust 探针</strong>
+  <strong>全维观测的下一代 Rust 服务器探针</strong>
 </p>
 
 <p align="center">
@@ -23,6 +23,7 @@
 - **Docker / GPU / S.M.A.R.T. / Homelab 全覆盖**：支持容器监控、Linux/Windows `NVML` + macOS Apple Silicon `IOKit` GPU、休眠友好型 S.M.A.R.T. 寿命，以及按需开启 **Proxmox VE (`LXC/QEMU`)、NUT/apcupsd `UPS` 不间断电源、ZFS `zpool` 健康度**深采（严守「无硬件不渲染」渐进式铁律）。
 - **三网回程路由 · 流媒体/AI 解锁 · 跨境阻断三态定性 · RBL 黑名单 · SSH 防爆破**：自动识别 `CN2 GIA / 9929 / CMIN2` 与 `Netflix / YouTube / ChatGPT / Claude` 解锁；交叉诊断 **「疑似被墙 / 端口阻断 / 真宕机」**、监测发件 IP RBL 黑名单、统计 SSH 爆破拦截数并秒级捕获陌生 IP 登录 `root` 与内核 `oom_kill`。
 - **域名 RDAP 到期 · DNS 防劫持断言 · 完整证书链检测 · Push 看门狗**：内置无依赖 RDAP 域名到期天数巡检、UDP DNS 解析一致性校验、TLS 中间证书链完整性检测，以及监控备份/Cron 定时任务的被动心跳 `/api/push/{token}`。
+- **多节点链路测速**：按顺序选 1–4 个 Agent，逐跳优先走已配置的内网地址，未连通时自动尝试公网或 TCP 中转备用地址，测量整条链路 RTT、出口 ICMP RTT 和限量下载速率。 [配置与指标说明](docs/path-probe.md)
 
 ### 3. 零信任 Ed25519 轻运维 & 企业级编排与异地灾备
 - **Ed25519 签名轻运维**：使用管理员电脑上的本地签名器。Hub 接收签名请求，锁定公钥的 Agent 校验节点和部署标识，持久化任务记录，并按节点白名单执行进程快照或指定服务重启。
@@ -142,6 +143,8 @@ GitHub 环境 `release-signing` 需要配置 `RELEASE_ED25519_PRIVATE_KEY_PEM`�
 
 ---
 
-## 开源许可
+## 开源许可与功能参考
 
-本项目采用 [MIT License](./LICENSE) 开源，完整保留上游 [monitor-probe](https://github.com/monitor-probe) 版权声明。
+本项目基于上游 [monitor-probe](https://github.com/monitor-probe/monitor) 开源，采用 [MIT License](./LICENSE)，保留原项目版权声明。
+
+功能设计与同类面板对照参考了以下项目的公开资料，排名不分先后： [Beszel](https://github.com/henrygd/beszel) · [哪吒监控](https://github.com/nezhahq/nezha) · [Komari](https://github.com/komari-monitor/komari) · [ServerStatus-Rust](https://github.com/zdz/ServerStatus-Rust)。

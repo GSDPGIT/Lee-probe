@@ -951,6 +951,41 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   return res.status === 204 ? (undefined as T) : json<T>(res)
 }
 
+export type PathProbeTarget = { id: string; download: boolean }
+
+export type PathProbeNode = {
+  id: number
+  name: string
+  alias: string
+  targets: PathProbeTarget[]
+}
+
+export type PathProbeRequest = {
+  nodes: number[]
+  target: string
+  mode: "latency" | "download"
+}
+
+export type PathProbeMeasurement = {
+  end_to_end_us: number | null
+  exit_rtt_us: number | null
+  bytes: number | null
+  elapsed_us: number | null
+  error: string | null
+}
+
+export async function listPathProbeNodes(signal?: AbortSignal): Promise<PathProbeNode[]> {
+  return (await api<{ nodes: PathProbeNode[] }>("/path-probes", { signal })).nodes
+}
+
+export function runPathProbe(request: PathProbeRequest, signal?: AbortSignal): Promise<PathProbeMeasurement> {
+  return api<PathProbeMeasurement>("/path-probes", {
+    method: "POST",
+    body: JSON.stringify(request),
+    signal,
+  })
+}
+
 /**
  * 4 MiB: the only size a reverse proxy must pass, whatever the file behind it
  * weighs. The hub accepts up to 8 MiB per request, so this can change without

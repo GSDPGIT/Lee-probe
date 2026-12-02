@@ -37,6 +37,7 @@ mod frontend;
 mod gitops;
 mod netdiag;
 mod notify;
+mod path_probe;
 mod recurring;
 mod tsdb;
 mod webpush;
@@ -95,6 +96,7 @@ pub struct App {
     pub totp_step_lock: Mutex<()>,
     /// In-flight zero-trust `ops_exec` calls awaiting `ops_result` from agents.
     pub ops_waiters: Mutex<HashMap<(i64, u64, String), tokio::sync::oneshot::Sender<agent_ws::OpsReply>>>,
+    pub path_probes: Arc<path_probe::Probes>,
     /// Failed agent registrations, counted separately from failed sign-ins: the
     /// two have different threat models, and a batch install run with a stale
     /// key must not lock the operator out of the panel.
@@ -158,6 +160,7 @@ impl App {
             challenges: auth::Challenges::default(),
             totp_step_lock: Mutex::default(),
             ops_waiters: Mutex::default(),
+            path_probes: Arc::default(),
             registrations: auth::Throttle::default(),
             http,
             site,
@@ -995,6 +998,7 @@ fn router(app: Shared) -> Router {
         .route("/api/users/{id}", put(auth::update_user).delete(auth::delete_user))
         // Panel.
         .route("/api/nodes", post(api::create_node))
+        .route("/api/path-probes", get(path_probe::list).post(path_probe::run))
         .route("/api/register-window", post(api::open_register).delete(api::close_register))
         .route("/api/nodes/order", put(api::reorder_nodes))
         .route("/api/nodes/batch", put(api::update_nodes).post(api::batch_nodes_as))
