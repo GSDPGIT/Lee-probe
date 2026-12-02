@@ -995,7 +995,7 @@ dependencies = [
 
 [[package]]
 name = "monitor-agent"
-version = "5.1.0"
+version = "5.1.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1016,7 +1016,7 @@ dependencies = [
 
 [[package]]
 name = "monitor-hub"
-version = "5.1.0"
+version = "5.1.1"
 dependencies = [
  "anyhow",
  "argon2",

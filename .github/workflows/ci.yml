@@ -49,6 +49,9 @@ jobs:
           toolchain: 1.100.1
           components: clippy
 
+      - name: Check standalone Agent without dev dependencies
+        run: cargo check --locked -p monitor-agent
+
       - name: Rust Clippy & Workspace Unit Tests
         run: |
           cargo clippy --locked --workspace --all-targets --keep-going -- -D warnings
