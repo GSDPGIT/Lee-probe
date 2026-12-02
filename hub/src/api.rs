@@ -4530,6 +4530,7 @@ pub async fn public_status_page(State(app): State<Shared>, Path(slug): Path<Stri
                 false,
                 now,
                 &hub,
+                None,
             );
             if !page.show_hardware {
                 view.price = 0.0;
@@ -5423,6 +5424,7 @@ pub async fn fleet_overview(State(app): State<Shared>, headers: HeaderMap) -> Re
                 false,
                 now,
                 &hub,
+                None,
             );
             if let Ok(val) = serde_json::to_value(&view) {
                 list.push(val);
@@ -8252,6 +8254,7 @@ mod tests {
                 title: "香港客户状态页 <VIP>".into(),
                 subtitle: "核心线路实时健康".into(),
                 logo_url: String::new(),
+                custom_domain: String::new(),
                 groups: "香港".into(),
                 node_ids: vec![],
                 show_hardware: false,

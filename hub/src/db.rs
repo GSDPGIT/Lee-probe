@@ -3339,7 +3339,7 @@ impl Db {
                     })?
                     .collect::<rusqlite::Result<_>>()?;
                 if !samples.is_empty() {
-                    let blob = crate::tsdb::encode_chunk(&samples);
+                    let blob = crate::tsdb::encode_chunk(&samples)?;
                     tx.prepare_cached(
                         "INSERT OR REPLACE INTO metric_chunk (node_id, hour_ts, samples, data)
                          VALUES (?1, ?2, ?3, ?4)",
@@ -3490,13 +3490,15 @@ impl Db {
                     .query_row([id], |r| r.get(0))?;
                 let Some(first_ts) = first.filter(|&ts| ts < before) else { continue };
                 let from_hour = first_ts.div_euclid(3_600) * 3_600;
-                conn.prepare_cached(
-                    "SELECT hour_ts FROM metric_chunk
-                     WHERE node_id = ?1 AND hour_ts >= ?2 AND hour_ts < ?3
-                     ORDER BY hour_ts",
-                )?
-                .query_map(params![id, from_hour, before], |r| r.get(0))?
-                .collect::<Result<_, _>>()?
+                let collected: Vec<i64> = conn
+                    .prepare_cached(
+                        "SELECT hour_ts FROM metric_chunk
+                         WHERE node_id = ?1 AND hour_ts >= ?2 AND hour_ts < ?3
+                         ORDER BY hour_ts",
+                    )?
+                    .query_map(params![id, from_hour, before], |r| r.get(0))?
+                    .collect::<Result<_, _>>()?;
+                collected
             };
             for hour_ts in hours {
                 if halted() {

@@ -3335,7 +3335,7 @@ mod tests {
         assert_eq!(cfg["params"]["enable_ssh_audit"], true);
         assert_eq!(cfg["params"]["enable_homelab"], true);
 
-        let cbor_frame = crate::cbor_wire::encode_value(&json!({
+        let cbor_frame = crate::cbor_wire::encode(&json!({
             "jsonrpc": "2.0",
             "method": "report",
             "params": {

@@ -22,7 +22,7 @@ use tokio::sync::Semaphore;
 use tracing::{info, warn};
 
 use crate::api::{answer, fail, json_answer, BodyResult};
-pub use crate::api::{Admin, OperatorUser, ViewerUser};
+pub use crate::api::{Admin, ViewerUser};
 use crate::db::{PanelUserInput, SessionMeta};
 use crate::{App, Shared, Shown};
 

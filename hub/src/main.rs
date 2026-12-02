@@ -172,6 +172,12 @@ impl App {
         self.db.get("public_page").as_deref() != Some("off")
     }
 
+    /// Invalidates cached public/admin fleet snapshot frames immediately.
+    pub fn bust_snapshot(&self) {
+        let mut snap = self.snapshot.write().unwrap_or_else(|e| e.into_inner());
+        *snap = Default::default();
+    }
+
     /// Whether a session cookie may be marked Secure. With `--site` this follows
     /// its scheme; without one the hub does not know the address it was reached
     /// on and must rely on the request, where three headers can say https: the

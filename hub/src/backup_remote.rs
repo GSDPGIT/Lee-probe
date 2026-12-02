@@ -106,7 +106,7 @@ pub fn decrypt_backup_blob(blob: &[u8], secret_material: &[u8]) -> Result<Vec<u8
         )
         .map_err(|_| anyhow!("LPBK1 authentication failed"))?;
     let mut out = Vec::new();
-    flate2::read::GzDecoder::new(plain_gz).read_to_end(&mut out)?;
+    flate2::read::GzDecoder::new(&*plain_gz).read_to_end(&mut out)?;
     Ok(out)
 }
 

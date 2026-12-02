@@ -159,7 +159,8 @@ pub fn encrypt_rfc8291_aes128gcm(
         arr.copy_from_slice(shared);
         Ok(arr)
     })
-    .map_err(|_| anyhow!("ECDH P-256 key agreement failed"))?;
+    .map_err(|_| anyhow!("ECDH P-256 key agreement failed"))?
+    .map_err(|_| anyhow!("ECDH P-256 shared secret length mismatch"))?;
 
     // IKM = HKDF-SHA256(salt=auth_secret, ikm=ecdh_secret, info="WebPush: info\0" || ua_pub || as_pub, L=32)
     let mut key_info = Vec::with_capacity(14 + 65 + 65);
@@ -430,7 +431,7 @@ pub async fn scriptable_widget(
     let safe_key = api_key.replace('\\', "\\\\").replace('"', "\\\"");
 
     let script = format!(
-        r#"// Variables used by Scriptable.
+        r##"// Variables used by Scriptable.
 // These must be at the very top of the file. Do not edit.
 // icon-color: deep-blue; icon-glyph: server;
 
@@ -502,7 +503,7 @@ if (config.runsInWidget) {{
   await w.presentMedium();
 }}
 Script.complete();
-"#
+"##
     );
 
     (
