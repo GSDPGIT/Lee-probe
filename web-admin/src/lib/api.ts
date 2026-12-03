@@ -279,9 +279,46 @@ export type PingSeries = {
   records?: PingSeriesPoint[]
 }
 
+export type NodePingPoint = {
+  ts: number
+  task_id: number
+  latency: number | null
+  loss?: number
+}
+
 export type NodeMetricsResponse = {
   metrics: MetricPoint[]
+  ping?: NodePingPoint[]
+  probes?: Record<string, string>
+  loss?: Record<string, number>
+  step?: number
   pings?: PingSeries[]
+}
+
+export function normalizePingSeries(
+  res: Pick<NodeMetricsResponse, "ping" | "probes" | "pings">,
+): PingSeries[] {
+  if (Array.isArray(res.ping) && res.ping.length > 0) {
+    const grouped = new Map<number, PingSeriesPoint[]>()
+    for (const pt of res.ping) {
+      const list = grouped.get(pt.task_id) ?? []
+      list.push({ ts: pt.ts, latency: pt.latency, loss: pt.loss })
+      grouped.set(pt.task_id, list)
+    }
+    const series: PingSeries[] = []
+    for (const [task_id, points] of grouped) {
+      points.sort((a, b) => a.ts - b.ts)
+      series.push({
+        id: task_id,
+        task_id,
+        name: res.probes?.[String(task_id)] ?? `探测 ${task_id}`,
+        points,
+      })
+    }
+    return series
+  }
+  if (Array.isArray(res.pings)) return res.pings
+  return []
 }
 
 export type LatencyMatrixCell = {
@@ -403,8 +440,8 @@ export type StatusSubscriber = {
   created_at: number
 }
 
-export type IncidentSeverity = "info" | "warning" | "critical"
-export type IncidentStatus = "investigating" | "identified" | "monitoring" | "resolved" | "maintenance"
+export type IncidentSeverity = "info" | "warning" | "maintenance" | "critical"
+export type IncidentStatus = "investigating" | "identified" | "monitoring" | "scheduled" | "resolved"
 
 export type IncidentItem = {
   id: number
@@ -1206,26 +1243,33 @@ export function scriptableEndpoint(site: string): string {
   return origin + "/api/v1/scriptable.js"
 }
 
-export function buildScriptableWidget(site: string, apiKey = "lp_YOUR_WIDGET_KEY"): string {
+export function buildScriptableWidget(
+  site: string,
+  apiKey = "lp_YOUR_WIDGET_KEY",
+  siteTitle = "Lee-probe",
+): string {
   const origin = site.replace(/\/$/, "")
   const token = apiKey.trim() || "lp_YOUR_WIDGET_KEY"
+  const title = siteTitle.trim() || "Lee-probe"
   return [
-    "// Lee-probe v5.0 iOS Scriptable 桌面小组件",
+    "// Lee-probe iOS Scriptable 桌面小组件",
     `const HUB_URL = ${JSON.stringify(origin)};`,
     `const API_KEY = ${JSON.stringify(token)};`,
+    `const SITE_TITLE = ${JSON.stringify(title)};`,
     "",
     "const req = new Request(`${HUB_URL}/api/v1/widget`);",
     "req.headers = { Authorization: `Bearer ${API_KEY}` };",
     "req.timeoutInterval = 8;",
     "const data = await req.loadJSON();",
     "const nodes = Array.isArray(data.nodes) ? data.nodes : [];",
-    "const online = nodes.filter((n) => n.online).length;",
+    "const online = typeof data.summary?.online === 'number' ? data.summary.online : nodes.filter((n) => n.online).length;",
+    "const total = typeof data.summary?.total === 'number' ? data.summary.total : nodes.length;",
     "",
     "const w = new ListWidget();",
     "w.backgroundColor = new Color('#0f172a');",
     "w.setPadding(12, 14, 12, 14);",
     "",
-    "const head = w.addText(`${data.site_name || 'Lee-probe'} · ${online}/${nodes.length} 在线`);",
+    "const head = w.addText(`${data.site_name || SITE_TITLE} · ${online}/${total} 在线`);",
     "head.font = Font.boldSystemFont(13);",
     "head.textColor = new Color('#f8fafc');",
     "w.addSpacer(6);",
@@ -1241,7 +1285,7 @@ export function buildScriptableWidget(site: string, apiKey = "lp_YOUR_WIDGET_KEY
     "  name.textColor = new Color('#e2e8f0');",
     "  name.lineLimit = 1;",
     "  row.addSpacer();",
-    "  const cpu = n.metrics ? `${Math.round(n.metrics.cpu)}%` : '--';",
+    "  const cpu = n.metrics && typeof n.metrics.cpu === 'number' ? `${Math.round(n.metrics.cpu)}%` : '--';",
     "  const stat = row.addText(cpu);",
     "  stat.font = Font.monospacedSystemFont(11, 'regular');",
     "  stat.textColor = new Color('#94a3b8');",

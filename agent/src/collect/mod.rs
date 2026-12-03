@@ -272,6 +272,13 @@ pub struct Ifaces {
     pub(super) skip: Vec<String>,
 }
 
+fn valid_iface_name(name: &str, allow_spaces: bool) -> bool {
+    if name.is_empty() || name.starts_with('-') || name.chars().any(char::is_control) {
+        return false;
+    }
+    allow_spaces || !name.contains(char::is_whitespace)
+}
+
 impl Ifaces {
     pub fn parse(spec: &str) -> Result<Self, String> {
         let entries: Vec<&str> = spec.split(',').map(str::trim).filter(|e| !e.is_empty()).collect();
@@ -281,7 +288,7 @@ impl Ifaces {
                 Some(name) => (&mut ifaces.skip, name),
                 None => (&mut ifaces.only, entry),
             };
-            if name.is_empty() || name.starts_with('-') || name.contains(char::is_whitespace) {
+            if !valid_iface_name(name, cfg!(windows)) {
                 return Err(format!(
                     "--iface: {entry:?} is not an interface name; give full names separated by commas"
                 ));
@@ -346,20 +353,7 @@ pub(super) fn pick(held: &[IpAddr], transient: &[Ipv6Addr]) -> (String, String) 
 }
 
 pub fn is_public(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            let [a, b, c, _] = v4.octets();
-            !(v4.is_private()
-                || v4.is_loopback()
-                || v4.is_link_local()
-                || a == 0
-                || a >= 224
-                || (a == 100 && b & 0xc0 == 64)
-                || (a == 192 && b == 0 && c == 0)
-                || (a == 198 && b & 0xfe == 18))
-        }
-        IpAddr::V6(v6) => v6.segments()[0] & 0xe000 == 0x2000,
-    }
+    net_policy::is_public(ip)
 }
 
 /// Shared per-interface byte-counter delta estimator used across all OS backends.
@@ -545,9 +539,27 @@ mod tests {
     fn the_report_names_the_filter_in_force() {
         let ifaces = Ifaces::parse(" wan , -eth0 , lan ,").unwrap();
         assert_eq!(Collector::new(ifaces).collect().iface, "wan,-eth0,lan");
-        for bad in ["eth0 eth1", "-", "eth0,-", "--eth0"] {
+        #[cfg(not(windows))]
+        for bad in ["eth0 eth1", "eth0\t1", "-", "eth0,-", "--eth0"] {
             assert!(Ifaces::parse(bad).is_err(), "{bad:?} must be refused");
         }
+        #[cfg(windows)]
+        {
+            let win = Ifaces::parse(" Ethernet 2 , -Wi-Fi 2 , Local Area Connection ").unwrap();
+            assert_eq!(win.spec, "Ethernet 2,-Wi-Fi 2,Local Area Connection");
+            assert_eq!(win.only, vec!["Ethernet 2", "Local Area Connection"]);
+            assert_eq!(win.skip, vec!["Wi-Fi 2"]);
+            for bad in ["Ethernet\t2", "Wi-Fi\n2", "-", "Ethernet 2,-", "--Ethernet 2"] {
+                assert!(Ifaces::parse(bad).is_err(), "{bad:?} must be refused");
+            }
+        }
+        assert!(valid_iface_name("Ethernet 2", true));
+        assert!(valid_iface_name("Wi-Fi 2", true));
+        assert!(valid_iface_name("Local Area Connection", true));
+        assert!(!valid_iface_name("Ethernet\t2", true));
+        assert!(!valid_iface_name("Ethernet\n2", true));
+        assert!(!valid_iface_name("-eth0", true));
+        assert!(!valid_iface_name("eth0 eth1", false));
     }
 
     #[test]
@@ -563,23 +575,23 @@ mod tests {
     #[test]
     fn a_wireguard_link_lends_only_a_public_v6() {
         let ip = |s: &str| s.parse::<IpAddr>().unwrap();
-        assert!(lends_address("wg0", ip("2001:db8::2")));
+        assert!(lends_address("wg0", ip("2401:b60:1c::5")));
         assert!(!lends_address("wg0", ip("203.0.113.9")));
         assert!(!lends_address("wg0", ip("10.0.0.2")));
         assert!(!lends_address("wg0", ip("fd00::2")));
         assert!(!lends_address("docker0", ip("2001:db8::1")));
-        assert!(!lends_address("tailscale0", ip("2001:db8::2")));
+        assert!(!lends_address("tailscale0", ip("2401:b60:1c::5")));
         for name in ["wgcf", "warp", "CloudflareWARP"] {
             assert!(!lends_address(name, ip("2606:4700:110:8a36::1")), "WARP under {name}");
         }
-        assert!(lends_address("warp", ip("2001:db8::3")));
+        assert!(lends_address("warp", ip("2401:b60:1c::6")));
 
-        let held: Vec<IpAddr> = [("eth0", "10.0.0.2"), ("wg0", "10.9.0.2"), ("wg0", "2001:db8::2")]
+        let held: Vec<IpAddr> = [("eth0", "10.0.0.2"), ("wg0", "10.9.0.2"), ("wg0", "2401:b60:1c::5")]
             .into_iter()
             .filter(|(n, a)| lends_address(n, ip(a)))
             .map(|(_, a)| ip(a))
             .collect();
-        assert_eq!(pick(&held, &[]), ("10.0.0.2".to_owned(), "2001:db8::2".to_owned()));
+        assert_eq!(pick(&held, &[]), ("10.0.0.2".to_owned(), "2401:b60:1c::5".to_owned()));
     }
 
     #[test]
@@ -595,19 +607,46 @@ mod tests {
             "169.254.1.1",
             "0.0.0.1",
             "192.0.0.4",
+            "192.0.2.1",
+            "192.88.99.1",
             "198.18.0.1",
             "198.19.255.1",
+            "198.51.100.1",
+            "203.0.113.1",
             "224.0.0.1",
             "fd42::1",
             "fc00::1",
             "fe80::1",
             "::1",
+            "2001:0::1",
+            "2001:2::1",
+            "2001:10::1",
+            "2001:20::1",
+            "2001:30::1",
+            "2001:db8::1",
+            "2002::1",
+            "2d00::1",
+            "3000::1",
+            "3fff::1",
+            "3fff:1000::1",
+            "::ffff:127.0.0.1",
         ] {
             assert!(!is_public(ip(s)), "{s}");
         }
-        for s in
-            ["1.1.1.1", "100.128.0.1", "198.20.0.1", "192.0.1.1", "223.5.5.5", "2401:b60:1c::5", "3fff::1"]
-        {
+        for s in [
+            "1.1.1.1",
+            "100.128.0.1",
+            "198.20.0.1",
+            "192.0.1.1",
+            "192.0.192.1",
+            "223.5.5.5",
+            "192.0.0.9",
+            "192.0.0.10",
+            "192.175.48.1",
+            "2401:b60:1c::5",
+            "2001:1::1",
+            "2001:3::1",
+        ] {
             assert!(is_public(ip(s)), "{s}");
         }
     }

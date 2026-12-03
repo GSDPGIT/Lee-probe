@@ -101,6 +101,9 @@ pub struct App {
     /// two have different threat models, and a batch install run with a stale
     /// key must not lock the operator out of the panel.
     pub registrations: auth::Throttle,
+    /// Shared secret required before a proxy-supplied client address can affect
+    /// authentication and subscription throttles.
+    pub(crate) proxy_ip_secret: Option<String>,
     pub http: reqwest::Client,
     /// Public base URL when `--site` was given, empty otherwise. In the default
     /// case the hub is reached at whatever ip:port the browser used and the
@@ -162,6 +165,7 @@ impl App {
             ops_waiters: Mutex::default(),
             path_probes: Arc::default(),
             registrations: auth::Throttle::default(),
+            proxy_ip_secret: auth::proxy_ip_secret_from_env(),
             http,
             site,
             themes,
@@ -174,7 +178,9 @@ impl App {
     #[cfg(test)]
     pub fn for_test(db: Db) -> Self {
         // Nothing delivers in tests; `notify::send` drops into the closed channel.
-        Self::new(db, String::new(), PathBuf::from("themes"), tokio::sync::mpsc::channel(1).0)
+        let mut app = Self::new(db, String::new(), PathBuf::from("themes"), tokio::sync::mpsc::channel(1).0);
+        app.proxy_ip_secret = None;
+        app
     }
 
     pub fn public_page(&self) -> bool {
@@ -965,7 +971,6 @@ fn router(app: Shared) -> Router {
         .route("/api/status-pages/_host", get(api::status_page_by_host))
         .route("/api/status-pages/{slug}", get(api::public_status_page))
         .route("/api/status-pages/{slug}/rss.xml", get(api::status_page_rss))
-        .route("/api/status-pages/{slug}/subscribe", post(api::subscribe_status_page))
         .route("/api/webpush/vapid-public-key", get(webpush::vapid_public_key))
         .route("/api/webpush/subscribe", post(webpush::subscribe))
         .route("/api/webpush/subscription", post(webpush::subscription))
@@ -1042,7 +1047,6 @@ fn router(app: Shared) -> Router {
             put(api::admin_update_incident).delete(api::admin_delete_incident),
         )
         .route("/api/admin/gitops/export", get(gitops::export_gitops))
-        .route("/api/admin/gitops/import", post(gitops::import_gitops))
         .route("/api/api-keys", get(api::list_api_keys).post(api::create_api_key))
         .route("/api/api-keys/{id}", delete(api::delete_api_key))
         .route("/api/sessions", get(api::sessions))
@@ -1080,12 +1084,27 @@ fn router(app: Shared) -> Router {
         // first request.
         .merge(
             Router::new()
+                .route("/api/admin/gitops/import", post(gitops::import_gitops))
+                .layer(tower_http::limit::RequestBodyLimitLayer::new(600 * 1024))
+                .with_state(app.clone()),
+        )
+        .merge(
+            Router::new()
                 .route("/api/db/restore", post(api::db_restore))
                 .route("/api/themes", post(api::upload_theme))
                 .layer(tower_http::limit::RequestBodyLimitLayer::new(api::MAX_CHUNK))
                 .with_state(app.clone()),
         )
         .layer(axum::middleware::from_fn(api::same_origin_writes))
+        .merge(
+            Router::new()
+                .route(
+                    "/api/status-pages/{slug}/subscribe",
+                    post(api::subscribe_status_page).options(api::subscribe_status_page_preflight),
+                )
+                .layer(tower_http::limit::RequestBodyLimitLayer::new(64 * 1024))
+                .with_state(app.clone()),
+        )
         .layer(axum::middleware::map_response(api::plain_errors))
         // Agents, merged after those layers: `install.sh` and the agent print these
         // replies beside their own English output, so they are left as written.

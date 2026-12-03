@@ -139,6 +139,7 @@ pub fn respawn_inspector(
 fn is_safe_identifier(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 64
+        && !s.starts_with('-')
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'@'))
 }
 
@@ -382,7 +383,7 @@ async fn check_bsd_proc(name: &str) -> bool {
     let res = tokio::time::timeout(
         Duration::from_secs(2),
         Command::new("pgrep")
-            .args(["-x", name])
+            .args(["-x", "--", name])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -745,5 +746,14 @@ traceroute to 113.108.81.189 (113.108.81.189), 18 hops max, 60 byte packets
         assert_eq!(hops.len(), 4);
         assert_eq!(rtt, Some(34));
         assert_eq!(classify_route_hops("CT", &hops).0, "CN2 GIA");
+    }
+
+    #[test]
+    fn safe_identifier_rejects_leading_dash_flags() {
+        assert!(is_safe_identifier("nginx"));
+        assert!(is_safe_identifier("docker-proxy"));
+        assert!(!is_safe_identifier(""));
+        assert!(!is_safe_identifier("-f"));
+        assert!(!is_safe_identifier("--exact"));
     }
 }

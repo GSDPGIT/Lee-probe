@@ -349,9 +349,9 @@ pub struct SshLogTracker {
     last_path: String,
     last_id: u64,
     last_len: u64,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", test))]
     journal_since: Option<u64>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", test))]
     journal_cursor: Option<String>,
 }
 
@@ -447,12 +447,31 @@ impl SshLogTracker {
         (failed, Vec::new(), "unavailable")
     }
 
+    #[cfg(any(target_os = "linux", test))]
+    pub fn process_journal_output(&mut self, text: &str, now: u64) -> (u64, Vec<String>) {
+        if let Some(cursor) = text.lines().last().and_then(|line| line.strip_prefix("-- cursor: ")) {
+            self.journal_cursor = Some(cursor.to_owned());
+        }
+        let mut alerts = Vec::new();
+        if self.journal_since.is_some() {
+            for line in text.lines() {
+                if let Some(ip) = extract_accepted_root_ssh_ip(line) {
+                    if !alerts.contains(&ip) {
+                        alerts.push(ip);
+                    }
+                }
+            }
+        }
+        self.journal_since.get_or_insert(now);
+        (count_ssh_failed_lines(text), alerts)
+    }
+
     #[cfg(target_os = "linux")]
     async fn sample_journal(&mut self) -> Option<(u64, Vec<String>)> {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
         let previous = self.journal_since.unwrap_or(now).min(now);
         let mut cmd = Command::new("journalctl");
-        cmd.args(["--no-pager", "--show-cursor", "-o", "cat", "-n", "2000", "-t", "sshd", "-t", "sshd-session"]);
+        cmd.args(["--no-pager", "--show-cursor", "-o", "short", "-n", "2000", "-t", "sshd", "-t", "sshd-session"]);
         if let Some(cursor) = &self.journal_cursor {
             cmd.arg(format!("--after-cursor={cursor}"));
         } else {
@@ -464,14 +483,7 @@ impl SshLogTracker {
             return None;
         }
         let text = String::from_utf8_lossy(&out.stdout);
-        if let Some(cursor) = text.lines().last().and_then(|line| line.strip_prefix("-- cursor: ")) {
-            self.journal_cursor = Some(cursor.to_owned());
-        }
-        let alerts = self.journal_since.map(|_| {
-            text.lines().filter_map(extract_accepted_root_ssh_ip).collect()
-        }).unwrap_or_default();
-        self.journal_since.get_or_insert(now);
-        Some((count_ssh_failed_lines(&text), alerts))
+        Some(self.process_journal_output(&text, now))
     }
 }
 
@@ -1070,6 +1082,32 @@ Dec  2 01:01:03 host sshd[204]: Accepted publickey for root from 2001:db8::99 po
         // Zero failures emit `None` rather than `Some(0)`.
         let mut clean_tracker = SshLogTracker::default();
         assert_eq!(clean_tracker.process_log_state("", 0, 0, "", None, Some(0)).0, None);
+    }
+
+    #[test]
+    fn ssh_journal_short_output_parses_failures_cursor_and_deduplicates_root_alerts() {
+        let mut tracker = SshLogTracker::default();
+        let first_tick = "\
+Dec 02 01:00:01 host sshd[101]: Failed password for invalid user admin from 203.0.113.5 port 51200 ssh2\n\
+Dec 02 01:00:02 host sshd-session[102]: Invalid user ubnt from 203.0.113.9 port 51201\n\
+Dec 02 01:00:05 host sshd-session[103]: Accepted publickey for root from 198.51.100.10 port 44112 ssh2\n\
+-- cursor: s=first;i=1;b=boot1\n";
+        let (failed1, alerts1) = tracker.process_journal_output(first_tick, 1_764_637_205);
+        assert_eq!(failed1, 2);
+        assert!(alerts1.is_empty(), "initial journal tick primes baseline without alerting");
+        assert_eq!(tracker.journal_cursor.as_deref(), Some("s=first;i=1;b=boot1"));
+
+        let second_tick = "\
+Dec 02 01:01:00 host sshd-session[201]: Failed keyboard-interactive/pam for root from 203.0.113.11 port 51210 ssh2\n\
+Dec 02 01:01:01 host sshd[202]: Accepted password for root from 198.51.100.77 port 33223 ssh2\n\
+Dec 02 01:01:02 host sshd-session[203]: Accepted publickey for root from 198.51.100.77 port 33224 ssh2\n\
+Dec 02 01:01:03 host sshd-session[204]: Accepted publickey for root from 127.0.0.1 port 33225 ssh2\n\
+Dec 02 01:01:04 host sshd-session[205]: Accepted publickey for root from 2001:db8::99 port 33226 ssh2\n\
+-- cursor: s=second;i=2;b=boot1\n";
+        let (failed2, alerts2) = tracker.process_journal_output(second_tick, 1_764_637_265);
+        assert_eq!(failed2, 1);
+        assert_eq!(alerts2, vec!["198.51.100.77".to_owned(), "2001:db8::99".to_owned()]);
+        assert_eq!(tracker.journal_cursor.as_deref(), Some("s=second;i=2;b=boot1"));
     }
 
     #[test]

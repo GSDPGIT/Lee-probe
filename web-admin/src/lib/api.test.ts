@@ -46,6 +46,7 @@ import {
   login,
   loopbackOrigin,
   normalizeGroupsCsv,
+  normalizePingSeries,
   outdatedAgents,
   provisioningSite,
   provisionRefusal,
@@ -518,10 +519,59 @@ for (const sample of [
     scriptableEndpoint("https://probe.example.com/"),
     "https://probe.example.com/api/v1/scriptable.js",
   )
-  const widgetCode = buildScriptableWidget("https://probe.example.com/", "lp_secret")
+  const widgetCode = buildScriptableWidget("https://probe.example.com/", "lp_secret", "My Fleet")
   assert.ok(widgetCode.includes('const HUB_URL = "https://probe.example.com";'))
   assert.ok(widgetCode.includes('const API_KEY = "lp_secret";'))
+  assert.ok(widgetCode.includes('const SITE_TITLE = "My Fleet";'))
   assert.ok(widgetCode.includes("/api/v1/widget"))
+  assert.ok(widgetCode.includes("data.summary?.online"))
+  assert.ok(widgetCode.includes("data.summary?.total"))
+  assert.ok(widgetCode.includes("data.site_name || SITE_TITLE"))
+  assert.ok(widgetCode.includes("typeof n.metrics.cpu === 'number'"))
+  assert.ok(!widgetCode.includes("v5.0"))
+
+  // Hub `/nodes/{id}/metrics` returns flat `ping` + `probes` map; group into PingSeries[] cleanly.
+  const groupedPing = normalizePingSeries({
+    ping: [
+      { ts: 200, task_id: 2, latency: 42.5, loss: 0 },
+      { ts: 100, task_id: 1, latency: 18.2, loss: 0 },
+      { ts: 200, task_id: 1, latency: null, loss: 100 },
+      { ts: 100, task_id: 2, latency: 40.0, loss: 0 },
+      { ts: 150, task_id: 9, latency: 12.0 },
+    ],
+    probes: { "1": "上海电信", "2": "北京联通" },
+  })
+  assert.deepEqual(groupedPing, [
+    {
+      id: 2,
+      task_id: 2,
+      name: "北京联通",
+      points: [
+        { ts: 100, latency: 40.0, loss: 0 },
+        { ts: 200, latency: 42.5, loss: 0 },
+      ],
+    },
+    {
+      id: 1,
+      task_id: 1,
+      name: "上海电信",
+      points: [
+        { ts: 100, latency: 18.2, loss: 0 },
+        { ts: 200, latency: null, loss: 100 },
+      ],
+    },
+    {
+      id: 9,
+      task_id: 9,
+      name: "探测 9",
+      points: [{ ts: 150, latency: 12.0, loss: undefined }],
+    },
+  ])
+  assert.deepEqual(
+    normalizePingSeries({ pings: [{ id: 3, name: "Fallback", points: [{ ts: 10, latency: 5 }] }] }),
+    [{ id: 3, name: "Fallback", points: [{ ts: 10, latency: 5 }] }],
+  )
+  assert.deepEqual(normalizePingSeries({ ping: [] }), [])
 
   const logCalls: { url: string; method: string; body: unknown }[] = []
   globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {

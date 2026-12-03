@@ -461,6 +461,7 @@ export function SettingsTab({ site, onSaved }: { site: string; onSaved: () => vo
   const iconPicker = useRef<HTMLInputElement>(null)
   if (!s) return null
   const cdnOnly = s.origin_cdn_only === "on"
+  const proxyIpSecretConfigured = s.proxy_ip_secret_configured === true
   const hubOffset = Number(s.timezone_offset ?? 0)
   const here = hubZoneName(browserZone(), zonesOf(s))
   const offZone = hubOffset !== browserOffset()
@@ -601,11 +602,11 @@ export function SettingsTab({ site, onSaved }: { site: string; onSaved: () => vo
             onChange={(v) => set("public_page", v ? "on" : "off")}
           />
           <SwitchRow
-            label="我确认源站只对 Cloudflare 或隧道开放"
-            hint="登录通知和限流取访客的真实地址"
+            label="信任已签名的代理客户端地址"
+            hint={proxyIpSecretConfigured ? "代理签名密钥已配置" : "未配置签名密钥时始终使用连接对端地址"}
             extra={
               <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-                <span>保存后核对，当前认出你的地址</span>
+                <span>当前用于登录和订阅限额的地址</span>
                 <code className="rounded-md border bg-muted/50 px-1.5 py-0.5 font-mono text-foreground select-all">
                   {String(s.your_address ?? "未知")}
                 </code>
@@ -614,13 +615,9 @@ export function SettingsTab({ site, onSaved }: { site: string; onSaved: () => vo
             helpWidth="max-w-62 min-[392px]:max-w-90 min-[440px]:max-w-104"
             help={
               <>
-                <p>打开前先确认源站只有 Cloudflare 连得上：用隧道，源站不开公网端口；或让 Cloudflare 回源带一个密钥头，反代没带就拒绝。</p>
-                <p>只放行 Cloudflare 的回源地址不够，别人的 Worker 也从那些地址连过来。</p>
-                <p>
-                  不是却打开，别人直连源站自己写 <span className="whitespace-nowrap">CF-Connecting-IP</span> 或{" "}
-                  <span className="whitespace-nowrap">X-Forwarded-For</span>，就能每次换一个地址猜密码，限流形同虚设。
-                </p>
-                <p>别家 CDN 用不上这个开关，在反代上配 realip。</p>
+                <p>先在 Hub 服务环境设置 MONITOR_TRUSTED_PROXY_SECRET，长度至少 32 字节。代理需从可信边界取得客户端 IP，并生成该地址的 HMAC-SHA256 签名。</p>
+                <p>可用 openssl rand -hex 32 生成密钥。代理发送单值 X-Lee-Probe-Client-IP 和 X-Lee-Probe-Client-IP-Signature，签名内容为 lee-probe-client-ip-v1: 后接规范化 IP，密钥使用环境变量的原始文本。</p>
+                <p>Hub 仅接受有效签名。缺少签名、签名错误或重复头时按 TCP 连接对端限流。</p>
               </>
             }
             checked={cdnOnly}

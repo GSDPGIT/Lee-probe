@@ -334,12 +334,26 @@ pub(crate) async fn open(path: &Path, optional: bool) -> Result<Option<Service>>
         Err(err) => return Err(err).context("inspect path probe configuration"),
     };
     ensure!(info.is_file() && info.len() <= MAX_CONFIG, "path probe config must be a small regular file");
-    let file = std::fs::File::open(path).context("read path probe configuration")?;
+    let file = {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW);
+        }
+        options.open(path).context("read path probe configuration")?
+    };
     let actual = file.metadata()?;
     ensure!(actual.is_file(), "path probe configuration is not a regular file");
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let uid = actual.uid();
+        ensure!(
+            uid == 0 || uid == unsafe { libc::geteuid() },
+            "path probe config must be owned by root or the agent user"
+        );
         ensure!(actual.permissions().mode() & 0o027 == 0, "path probe config must be private (0600 or 0640)");
     }
     let mut text = String::new();
@@ -633,11 +647,19 @@ impl Node {
             return Measurement::failure(error);
         }
         match reply.header {
-            Some(Header::Latency(rtt)) => Measurement {
-                end_to_end_us: Some(micros(start)),
-                exit_rtt_us: Some(rtt),
-                ..Measurement::default()
-            },
+            Some(Header::Latency(rtt)) => {
+                let measured = micros(start);
+                let (end_to_end_us, exit_rtt_us) = if command.route.len() == 1 {
+                    (measured, rtt.min(measured))
+                } else {
+                    (measured.max(rtt), rtt)
+                };
+                Measurement {
+                    end_to_end_us: Some(end_to_end_us),
+                    exit_rtt_us: Some(exit_rtt_us),
+                    ..Measurement::default()
+                }
+            }
             Some(Header::Download(total)) if total == reply.written => Measurement {
                 bytes: Some(total),
                 elapsed_us: reply.body_start.map(|start| micros(start).max(1)),
@@ -740,9 +762,9 @@ async fn relay(peer: &Peer, request: Request, output: &mut Reply<'_>) -> Result<
         let request_mac =
             send_request(&mut stream, &peer.key, challenge, &request).await.map_err(|_| Fault::PeerAuth)?;
         let mut packet = [0; 41];
-        timeout(HANDSHAKE, stream.read_exact(&mut packet))
+        timeout(ROUND, stream.read_exact(&mut packet))
             .await
-            .map_err(|_| Fault::PeerAuth)?
+            .map_err(|_| Fault::Timeout)?
             .map_err(|_| Fault::PeerAuth)?;
         let (data, tag) = packet.split_at(9);
         let data: [u8; 9] = data.try_into().map_err(|_| Fault::PeerAuth)?;

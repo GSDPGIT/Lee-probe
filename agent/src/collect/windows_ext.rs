@@ -422,12 +422,15 @@ fn query_ioctl_drive(idx: usize) -> Option<SmartInfo> {
 }
 
 fn query_storage_model(handle: HANDLE) -> Option<String> {
+    #[repr(C, align(8))]
+    struct AlignedBuf([u8; 1024]);
+
     let query = STORAGE_PROPERTY_QUERY {
         PropertyId: StorageDeviceProperty,
         QueryType: PropertyStandardQuery,
         AdditionalParameters: [0],
     };
-    let mut out_buf = [0u8; 1024];
+    let mut out_buf = AlignedBuf([0u8; 1024]);
     let mut returned: u32 = 0;
     let ok = unsafe {
         DeviceIoControl(
@@ -435,22 +438,23 @@ fn query_storage_model(handle: HANDLE) -> Option<String> {
             IOCTL_STORAGE_QUERY_PROPERTY,
             (&raw const query).cast::<c_void>(),
             std::mem::size_of::<STORAGE_PROPERTY_QUERY>() as u32,
-            out_buf.as_mut_ptr().cast::<c_void>(),
-            out_buf.len() as u32,
+            out_buf.0.as_mut_ptr().cast::<c_void>(),
+            out_buf.0.len() as u32,
             &mut returned,
             std::ptr::null_mut(),
         )
     };
-    if ok == 0 || (returned as usize) < std::mem::size_of::<STORAGE_DEVICE_DESCRIPTOR>() {
+    let limit = (returned as usize).min(out_buf.0.len());
+    if ok == 0 || limit < std::mem::size_of::<STORAGE_DEVICE_DESCRIPTOR>() {
         return None;
     }
-    let desc = unsafe { &*(out_buf.as_ptr().cast::<STORAGE_DEVICE_DESCRIPTOR>()) };
+    let desc = unsafe { std::ptr::read_unaligned(out_buf.0.as_ptr().cast::<STORAGE_DEVICE_DESCRIPTOR>()) };
     let read_cstr = |off: u32| -> &str {
         let idx = off as usize;
-        if idx == 0 || idx >= returned as usize || idx >= out_buf.len() {
+        if idx == 0 || idx >= limit {
             return "";
         }
-        let slice = &out_buf[idx..returned as usize];
+        let slice = &out_buf.0[idx..limit];
         let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
         std::str::from_utf8(&slice[..end]).unwrap_or("").trim()
     };

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react"
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import { Copy, GlobeLock, HeartPulse, Pencil, Play, Plus, RefreshCw, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 
@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
+import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import {
@@ -1106,22 +1107,39 @@ function PushMonitorsFold({ site, isAdmin }: { site: string; isAdmin: boolean })
   )
 }
 
+const PathProbes = lazy(() => import("@/pages/PathProbes").then(({ PathProbes }) => ({ default: PathProbes })))
+
 export function Ping({
   nodes,
   site = "",
   role = "admin",
+  initialTab = "probe",
+  onTabChange,
 }: {
   nodes: Node[]
   site?: string
   role?: UserRole
+  initialTab?: "probe" | "path"
+  onTabChange?: (next: "probe" | "path") => void
 }) {
   const isAdmin = role === "admin"
+  const [tabChoice, setTabChoice] = useState<{ base: "probe" | "path"; value: "probe" | "path" } | null>(null)
+  const tab: "probe" | "path" = !isAdmin
+    ? "probe"
+    : tabChoice?.base === initialTab
+      ? tabChoice.value
+      : initialTab
   const [tasks, setTasks] = useState<PingTask[] | null>(null)
   const [loading, setLoading] = useState(false)
   const [editing, setEditing] = useState<Partial<PingTask> | null>(null)
   const [deleting, setDeleting] = useState<PingTask | null>(null)
   const [removing, setRemoving] = useState(false)
   const [view, setView] = useState<"task" | "node">("task")
+
+  const pickTab = (next: "probe" | "path") => {
+    setTabChoice({ base: initialTab, value: next })
+    onTabChange?.(next)
+  }
 
   const load = () =>
     api<{ tasks: PingTask[] }>("/ping-tasks")
@@ -1158,10 +1176,30 @@ export function Ping({
     }
   }
 
-  if (!tasks) return null
+  if (!isAdmin && !tasks) return null
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      {isAdmin && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Segments
+            label="探测模块"
+            value={tab}
+            onPick={pickTab}
+            options={[
+              { key: "probe", label: "主动拨测" },
+              { key: "path", label: "链路测速" },
+            ]}
+          />
+        </div>
+      )}
+
+      {isAdmin && tab === "path" ? (
+        <Suspense fallback={<Skeleton className="h-48 w-full" aria-label="加载链路测速" />}>
+          <PathProbes />
+        </Suspense>
+      ) : tasks ? (
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-2">
         <Segments
           label="视图"
           value={view}
@@ -1315,6 +1353,8 @@ export function Ping({
           onConfirm={remove}
         />
       )}
+        </>
+      ) : null}
     </div>
   )
 }

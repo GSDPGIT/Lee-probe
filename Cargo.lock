@@ -1002,6 +1002,7 @@ dependencies = [
  "futures-util",
  "if-addrs",
  "libc",
+ "net-policy",
  "ring",
  "rustix",
  "rustls",
@@ -1030,6 +1031,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "mime_guess",
+ "net-policy",
  "rand 0.9.5",
  "reqwest",
  "ring",
@@ -1051,6 +1053,10 @@ dependencies = [
  "tz-rs",
  "webpki-roots 1.0.12",
 ]
+
+[[package]]
+name = "net-policy"
+version = "5.1.3"
 
 [[package]]
 name = "nu-ansi-term"

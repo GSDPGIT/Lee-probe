@@ -8,10 +8,10 @@
 #   sudo sh install.sh --upgrade
 #   sudo sh install.sh --uninstall
 set -eu
-# useradd, rc-update, and service/sysrc reside in sbin, which a root shell
-# entered through `su` without `-` lacks on Debian: su keeps the caller's PATH
-# unless ALWAYS_SET_PATH is set.
-PATH="$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/sbin"
+# Use only the system and standard local-admin command directories when running
+# as root. `su` can preserve a caller-controlled PATH on some distributions.
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
 
 REPO="${LEE_PROBE_REPO:-GSDPGIT/Lee-probe}"
 # Binary and token in one directory, giving a node a single path to inspect and
@@ -43,6 +43,10 @@ UNINSTALL=""
 UPGRADE=""
 BINARY=""
 BUNDLE=""
+OPENSSL_BIN="openssl"
+OPENSSL_SET=""
+CURL_BIN="curl"
+CURL_SET=""
 
 NL='
 '
@@ -100,6 +104,8 @@ Uninstall: install.sh --uninstall
 
   --bundle DIR  Import and verify a directory of official agent release assets
   --binary FILE Import a locally trusted agent binary (including source builds)
+  --openssl FILE  Use this absolute OpenSSL 3 executable for release verification
+  --curl FILE  Use this absolute curl executable for downloads and registration
   --interval N  Reporting interval in seconds (1-3600)
   --iface LIST  comma-separated interfaces
   --name NAME   Node name for new registration
@@ -110,7 +116,7 @@ USAGE
 
 while [ $# -gt 0 ]; do
 	case "$1" in
-	--server | --token | --register | --name | --iface | --interval | --binary | --bundle | --admin-pubkey)
+	--server | --token | --register | --name | --iface | --interval | --binary | --bundle | --admin-pubkey | --openssl | --curl)
 		[ $# -ge 2 ] || { echo "$1 needs a value" >&2; exit 2; } ;;
 	esac
 	case "$1" in
@@ -122,6 +128,8 @@ while [ $# -gt 0 ]; do
 	--interval) INTERVAL="$2"; shift 2 ;;
 	--binary) BINARY="$2"; shift 2 ;;
 	--bundle) BUNDLE="$2"; shift 2 ;;
+	--openssl) OPENSSL_BIN="$2"; OPENSSL_SET=1; shift 2 ;;
+	--curl) CURL_BIN="$2"; CURL_SET=1; shift 2 ;;
 	-h | --help) usage; exit 0 ;;
 	--admin-pubkey) ADMIN_PUBKEY="$2"; ADMIN_PUBKEY_SET=1; shift 2 ;;
 	--insecure) INSECURE=1; INSECURE_SET=1; shift ;;
@@ -133,6 +141,21 @@ while [ $# -gt 0 ]; do
 	*) echo "unknown option: $1" >&2; exit 2 ;;
 	esac
 done
+
+if [ -n "$OPENSSL_SET" ]; then
+	case "$OPENSSL_BIN" in /*) ;; *) echo "--openssl must be an absolute executable path" >&2; exit 2 ;; esac
+	if [ ! -f "$OPENSSL_BIN" ] || [ ! -x "$OPENSSL_BIN" ]; then
+		echo "--openssl is not an executable file: $OPENSSL_BIN" >&2
+		exit 2
+	fi
+fi
+if [ -n "$CURL_SET" ]; then
+	case "$CURL_BIN" in /*) ;; *) echo "--curl must be an absolute executable path" >&2; exit 2 ;; esac
+	if [ ! -f "$CURL_BIN" ] || [ ! -x "$CURL_BIN" ]; then
+		echo "--curl is not an executable file: $CURL_BIN" >&2
+		exit 2
+	fi
+fi
 
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 1; }
 for directory in "${ROOT%/*}" "$ROOT"; do
@@ -299,6 +322,21 @@ if [ -z "$INSECURE_SET" ] && [ -n "$UPGRADE" ]; then
 fi
 
 OPS_RESTART_ALLOWLIST=$(sed -n 's/^MONITOR_OPS_RESTART_ALLOWLIST=//p' "$ENV_FILE" 2>/dev/null | tail -n 1)
+case "$OPS_RESTART_ALLOWLIST" in
+"") ;;
+*[[:cntrl:]]* | *"$NL"* | *"$CR"*)
+	echo "invalid MONITOR_OPS_RESTART_ALLOWLIST in $ENV_FILE: must not contain control characters" >&2
+	exit 2
+	;;
+esac
+PATH_CONFIG=$(sed -n 's/^MONITOR_PATH_CONFIG=//p' "$ENV_FILE" 2>/dev/null | tail -n 1)
+case "$PATH_CONFIG" in
+"") ;;
+*[[:cntrl:]]* | *"$NL"* | *"$CR"*)
+	echo "invalid MONITOR_PATH_CONFIG in $ENV_FILE: must not contain control characters" >&2
+	exit 2
+	;;
+esac
 
 if [ -n "$INSECURE" ]; then SCHEME=http; else SCHEME=https; fi
 lower_scheme() { printf '%s://%s' "$(printf '%s' "${1%%://*}" | tr '[:upper:]' '[:lower:]')" "${1#*://}"; }
@@ -425,18 +463,18 @@ TMP="$STAGE/monitor-agent"
 decode_header() {
 	encoded=$(awk -v key="$1:" 'tolower($1) == key { print $2 }' "$STAGE/download.headers" | tail -n 1 | tr -d '\r')
 	[ -n "$encoded" ] || { echo "hub omitted $1; upgrade the hub first" >&2; exit 1; }
-	printf '%s' "$encoded" | openssl base64 -d -A >"$2"
+	printf '%s' "$encoded" | "$OPENSSL_BIN" base64 -d -A >"$2"
 }
 
 verify_agent_release() {
 	for pair in "monitor-agent binary.sig" "agent.release agent.release.sig"; do
-		openssl pkeyutl -verify -rawin -pubin -inkey "$STAGE/release.pem" \
+		"$OPENSSL_BIN" pkeyutl -verify -rawin -pubin -inkey "$STAGE/release.pem" \
 			-in "$STAGE/${pair% *}" -sigfile "$STAGE/${pair#* }" >/dev/null ||
 			{ echo "agent release signature is invalid or OpenSSL 3 is unavailable" >&2; exit 1; }
 	done
 	version=$(sed -n '1p' "$STAGE/agent.release")
 	printf '%s\n' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || exit 1
-	digest=$(openssl dgst -sha256 "$TMP" | awk '{ print $NF }')
+	digest=$("$OPENSSL_BIN" dgst -sha256 "$TMP" | awk '{ print $NF }')
 	[ "$(sed -n '2p' "$STAGE/agent.release")" = "$digest  $GH_ASSET" ] ||
 		{ echo "signed release does not match this agent binary or platform" >&2; exit 1; }
 	previous=$(cat "$RELEASE_FILE" 2>/dev/null || true)
@@ -457,7 +495,18 @@ if [ -n "$BINARY" ]; then
 	echo "installing $BINARY instead of downloading"
 	cp "$BINARY" "$TMP"
 else
-	command -v openssl >/dev/null 2>&1 || { echo "OpenSSL 3 is required to verify release signatures" >&2; exit 1; }
+	if [ -z "$BUNDLE" ]; then
+		command -v "$CURL_BIN" >/dev/null 2>&1 || {
+			echo "curl is required to download the agent; on FreeBSD pass --curl /usr/local/bin/curl" >&2
+			exit 1
+		}
+	fi
+	command -v "$OPENSSL_BIN" >/dev/null 2>&1 || { echo "OpenSSL 3 is required to verify release signatures" >&2; exit 1; }
+	OPENSSL_VERSION=$("$OPENSSL_BIN" version 2>/dev/null || true)
+	case "$OPENSSL_VERSION" in
+		"OpenSSL "[3-9].* | "OpenSSL "[1-9][0-9].*) ;;
+		*) echo "OpenSSL 3+ is required to verify release signatures; use --openssl with its absolute path" >&2; exit 1 ;;
+	esac
 	transport='=https'
 	case "$SERVER" in http://*) transport='=http,https' ;; esac
 	printf '%s\n' '-----BEGIN PUBLIC KEY-----' \
@@ -473,7 +522,7 @@ else
 		TRIES=0
 		while :; do
 			RC=0 WHY=""
-			OUT=$(curl -sSL --proto "$transport" --proto-redir '=https' --max-time 300 \
+			OUT=$("$CURL_BIN" -sSL --proto "$transport" --proto-redir '=https' --max-time 300 \
 				-D "$STAGE/download.headers" -w '%{http_code} %{size_download}' "$URL" -o "$TMP") || RC=$?
 			CODE=${OUT% *} GOT=${OUT#* }
 			case "$RC:$CODE:$GOT" in
@@ -490,12 +539,12 @@ else
 		if [ "$CODE" = "404" ]; then
 			echo "hub does not host $OS_KERNEL binary; fetching $GH_ASSET from GitHub releases"
 			RC=0
-			OUT=$(curl -sSL --proto '=https' --proto-redir '=https' --max-time 300 \
+			OUT=$("$CURL_BIN" -sSL --proto '=https' --proto-redir '=https' --max-time 300 \
 				-w '%{http_code} %{size_download}' "$GH_FALLBACK_URL" -o "$TMP") || RC=$?
 			CODE=${OUT% *}
 			if [ "$RC" = 0 ] && [ "$CODE" = 200 ]; then
 				for pair in "sig binary.sig" "release agent.release" "release.sig agent.release.sig"; do
-					curl -fsSL --proto '=https' --proto-redir '=https' --max-time 30 \
+					"$CURL_BIN" -fsSL --proto '=https' --proto-redir '=https' --max-time 30 \
 						"$GH_FALLBACK_URL.${pair% *}" -o "$STAGE/${pair#* }" || exit 1
 				done
 			fi
@@ -552,6 +601,10 @@ fi
 chmod 0755 "$TMP"
 
 if [ -z "$TOKEN" ]; then
+	command -v "$CURL_BIN" >/dev/null 2>&1 || {
+		echo "curl is required for registration; on FreeBSD pass --curl /usr/local/bin/curl" >&2
+		exit 1
+	}
 	HELD=""
 	CACHED=$(sed -n 's/^MONITOR_SERVER=//p' "$ENV_FILE" 2>/dev/null | tail -n 1 || true)
 	if [ -n "$CACHED" ] && [ "$(lower_scheme "${CACHED%/}")" = "${SERVER%/}" ]; then
@@ -562,7 +615,7 @@ if [ -z "$TOKEN" ]; then
 		esac
 	fi
 	echo "registering ${NAME:-this machine} with the hub"
-	REPLY=$(printf '%s' "$NAME" | curl -sS --max-time 30 -w '\n%{http_code}' -H "Authorization: Bearer $REGISTER" \
+	REPLY=$(printf '%s' "$NAME" | "$CURL_BIN" -sS --max-time 30 -w '\n%{http_code}' -H "Authorization: Bearer $REGISTER" \
 		-H "X-Node-Token: $HELD" --data-binary @- "${SERVER%/}/api/agent/register") || exit 1
 	CODE=$(printf '%s\n' "$REPLY" | tail -n 1)
 	TOKEN=$(printf '%s\n' "$REPLY" | sed '$d')
@@ -594,6 +647,7 @@ ENV
 	[ -z "$NO_CBOR" ] || printf 'MONITOR_CBOR=0\n' >>"$STAGE/agent.env"
 	[ -z "$ADMIN_PUBKEY" ] || printf 'MONITOR_ADMIN_PUBKEY=%s\n' "$ADMIN_PUBKEY" >>"$STAGE/agent.env"
 	[ -z "$OPS_RESTART_ALLOWLIST" ] || printf 'MONITOR_OPS_RESTART_ALLOWLIST=%s\n' "$OPS_RESTART_ALLOWLIST" >>"$STAGE/agent.env"
+	[ -z "$PATH_CONFIG" ] || printf 'MONITOR_PATH_CONFIG=%s\n' "$PATH_CONFIG" >>"$STAGE/agent.env"
 )
 
 if [ "$INIT" = launchd ]; then
@@ -658,7 +712,7 @@ monitor_agent_prestart() {
 	if [ -f "$ENV_FILE" ]; then
 		while IFS='=' read -r k v || [ -n "\$k" ]; do
 			case "\$k" in
-			MONITOR_SERVER | MONITOR_TOKEN | MONITOR_IFACE | MONITOR_ALLOW_PRIVATE_PING | MONITOR_ADMIN_PUBKEY | MONITOR_CBOR | MONITOR_OPS_STATE_DIR | MONITOR_OPS_RESTART_ALLOWLIST)
+			MONITOR_SERVER | MONITOR_TOKEN | MONITOR_IFACE | MONITOR_ALLOW_PRIVATE_PING | MONITOR_ADMIN_PUBKEY | MONITOR_CBOR | MONITOR_OPS_STATE_DIR | MONITOR_OPS_RESTART_ALLOWLIST | MONITOR_PATH_CONFIG)
 				v=\$(sed -n "s/^\$k=//p" "$ENV_FILE" | tail -n 1)
 				export "\$k=\$v"
 				;;
@@ -705,7 +759,7 @@ start_pre() {
 	if [ -f "$ENV_FILE" ]; then
 		while IFS='=' read -r k v || [ -n "\$k" ]; do
 			case "\$k" in
-			MONITOR_SERVER | MONITOR_TOKEN | MONITOR_IFACE | MONITOR_ALLOW_PRIVATE_PING | MONITOR_ADMIN_PUBKEY | MONITOR_CBOR | MONITOR_OPS_STATE_DIR | MONITOR_OPS_RESTART_ALLOWLIST)
+			MONITOR_SERVER | MONITOR_TOKEN | MONITOR_IFACE | MONITOR_ALLOW_PRIVATE_PING | MONITOR_ADMIN_PUBKEY | MONITOR_CBOR | MONITOR_OPS_STATE_DIR | MONITOR_OPS_RESTART_ALLOWLIST | MONITOR_PATH_CONFIG)
 				v=\$(sed -n "s/^\$k=//p" "$ENV_FILE" | tail -n 1)
 				export "\$k=\$v"
 				;;
@@ -734,7 +788,7 @@ start_service() {
 	if [ -f "$ENV_FILE" ]; then
 		while IFS='=' read -r k v || [ -n "\$k" ]; do
 			case "\$k" in
-			MONITOR_SERVER | MONITOR_TOKEN | MONITOR_IFACE | MONITOR_ALLOW_PRIVATE_PING | MONITOR_ADMIN_PUBKEY | MONITOR_CBOR | MONITOR_OPS_STATE_DIR | MONITOR_OPS_RESTART_ALLOWLIST)
+			MONITOR_SERVER | MONITOR_TOKEN | MONITOR_IFACE | MONITOR_ALLOW_PRIVATE_PING | MONITOR_ADMIN_PUBKEY | MONITOR_CBOR | MONITOR_OPS_STATE_DIR | MONITOR_OPS_RESTART_ALLOWLIST | MONITOR_PATH_CONFIG)
 				v=\$(sed -n "s/^\$k=//p" "$ENV_FILE" | tail -n 1)
 				procd_append_param env "\$k=\$v"
 				;;

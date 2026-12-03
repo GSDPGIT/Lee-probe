@@ -112,9 +112,10 @@ export function StatusSubscribeModal({
       if (!pubKey) {
         throw new Error("站点尚未启用 VAPID Web Push 公钥")
       }
-      const reg =
-        (await navigator.serviceWorker.getRegistration()) ??
-        (await navigator.serviceWorker.register("/sw.js"))
+      if (!(await navigator.serviceWorker.getRegistration())) {
+        await navigator.serviceWorker.register("/sw.js")
+      }
+      const reg = await navigator.serviceWorker.ready
       const sub =
         (await reg.pushManager.getSubscription()) ??
         (await reg.pushManager.subscribe({

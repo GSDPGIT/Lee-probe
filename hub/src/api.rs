@@ -163,7 +163,8 @@ fn origin_matches_host(origin: &str, host_header: &str) -> bool {
     match (url.port(), req_port) {
         (Some(op), Some(rp)) => op == rp,
         (None, Some(rp)) => url.port_or_known_default() == Some(rp),
-        _ => true,
+        (None, None) => true,
+        (Some(_), None) => false,
     }
 }
 
@@ -2361,7 +2362,7 @@ fn probe_config_error(watch_targets: Option<&mut String>, probe_extra: Option<i6
 /// Normalizes a patch, or names the first value that cannot be stored. The one
 /// check both the single and the batch write pass through, so the two accept
 /// exactly the same values.
-fn patch_error(node: &mut NodePatch) -> Option<&'static str> {
+pub(crate) fn patch_error(node: &mut NodePatch) -> Option<&'static str> {
     if let Some(message) = node.name.as_mut().and_then(name_error) {
         return Some(message);
     }
@@ -4235,10 +4236,10 @@ pub async fn settings(
     headers: HeaderMap,
 ) -> Json<Value> {
     let mut out = serde_json::Map::new();
-    // The address this request is taken for under the saved `origin_cdn_only`,
-    // so the admin can see whether the switch recognizes them: behind a CDN the
-    // proxy's own address means it does not.
+    // The address used by authentication and subscription throttles. Without a
+    // valid proxy attestation this is always the transport peer.
     out.insert("your_address".into(), json!(client_ip(&app, &headers, peer.ip()).to_string()));
+    out.insert("proxy_ip_secret_configured".into(), json!(app.proxy_ip_secret.is_some()));
     for key in READABLE_SETTINGS {
         out.insert((*key).to_owned(), json!(app.db.get(key).unwrap_or_default()));
     }
@@ -4319,28 +4320,6 @@ pub async fn settings(
     out.insert("timezones_unresolved".into(), json!(unresolved));
     crate::notify::settings(&app, &mut out);
     Json(Value::Object(out))
-}
-
-fn valid_public_https_url(raw: &str) -> bool {
-    let Ok(url) = reqwest::Url::parse(raw.trim()) else { return false };
-    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
-        return false;
-    }
-    let Some(host) = url.host_str() else { return false };
-    let bare = host.trim_start_matches('[').trim_end_matches(']').trim_end_matches('.');
-    let lower = bare.to_ascii_lowercase();
-    if lower.is_empty()
-        || lower == "localhost"
-        || lower.ends_with(".localhost")
-        || lower.ends_with(".local")
-        || lower.ends_with(".internal")
-    {
-        return false;
-    }
-    if let Ok(ip) = bare.parse::<IpAddr>() {
-        return agent_ws::public(ip.to_canonical());
-    }
-    true
 }
 
 fn valid_site_url_setting(raw: &str) -> bool {
@@ -4436,7 +4415,7 @@ fn setting_error(app: &App, key: &str, value: &Value) -> Option<String> {
             Some("OIDC 管理员 sub 名单无效".into())
         }
         "oidc_auth_url" | "oidc_token_url" | "oidc_userinfo_url"
-            if !(value.trim().is_empty() || valid_public_https_url(value)) =>
+            if !(value.trim().is_empty() || crate::egress::public_https_url(value.trim()).is_some()) =>
         {
             Some("OIDC 端点地址必须是合法的公网 https:// URL".into())
         }
@@ -4449,7 +4428,7 @@ fn setting_error(app: &App, key: &str, value: &Value) -> Option<String> {
         "admin_password" if value.len() < 12 => Some("密码至少 12 位".into()),
         "admin_password" => None,
         "origin_cdn_only" if !matches!(value, "" | "on" | "off") => {
-            Some("源站只允许 CDN 访问：取值是 on 或 off".into())
+            Some("代理客户端地址信任开关取值只能是 on 或 off".into())
         }
         "tsdb_compact" if !matches!(value, "" | "on" | "off") => {
             Some("Gorilla 时序压缩开关取值只能是 on 或 off".into())
@@ -4469,7 +4448,7 @@ fn setting_error(app: &App, key: &str, value: &Value) -> Option<String> {
             Some("异地备份目标只能是 s3、webdav 或 telegram".into())
         }
         "backup_s3_endpoint" | "backup_webdav_url"
-            if !(value.trim().is_empty() || valid_public_https_url(value)) =>
+            if !(value.trim().is_empty() || crate::egress::public_https_url(value.trim()).is_some()) =>
         {
             Some("远端存储端点地址必须是合法的公网 https:// URL".into())
         }
@@ -4627,7 +4606,7 @@ fn default_show_matrix() -> bool {
 
 /// `GET /api/incidents`: global active/recent incidents for the main status page.
 pub async fn public_incidents(State(app): State<Shared>, headers: HeaderMap) -> Response {
-    let full = !from_other_origin(&headers) && authed(&app, &headers);
+    let full = !from_other_origin(&headers) && ViewerUser::from_headers(&app, &headers).is_some();
     if !full && !app.public_page() {
         return cors_public(answer(StatusCode::UNAUTHORIZED, "需要登录后查看"));
     }
@@ -4861,25 +4840,25 @@ pub async fn status_page_rss(
 
 #[derive(Deserialize)]
 pub struct StatusPageBody {
-    slug: String,
-    title: String,
+    pub(crate) slug: String,
+    pub(crate) title: String,
     #[serde(default)]
-    subtitle: String,
+    pub(crate) subtitle: String,
     #[serde(default)]
-    logo_url: String,
+    pub(crate) logo_url: String,
     #[serde(default)]
-    custom_domain: String,
+    pub(crate) custom_domain: String,
     #[serde(default, deserialize_with = "string_or_csv_vec")]
-    groups: String,
+    pub(crate) groups: String,
     #[serde(default, deserialize_with = "id_vec_or_csv")]
-    node_ids: Vec<i64>,
+    pub(crate) node_ids: Vec<i64>,
     #[serde(default)]
-    show_hardware: bool,
+    pub(crate) show_hardware: bool,
     #[serde(default = "default_show_matrix")]
-    show_matrix: bool,
+    pub(crate) show_matrix: bool,
 }
 
-fn validate_status_page(body: StatusPageBody) -> Result<db::StatusPageInput, &'static str> {
+pub(crate) fn validate_status_page(body: StatusPageBody) -> Result<db::StatusPageInput, &'static str> {
     let slug = body.slug.trim().to_ascii_lowercase();
     if !valid_slug(&slug) {
         return Err("状态页路径 slug 只能包含小写字母、数字和连字符（1-48 位，首字符为字母或数字）");
@@ -5047,7 +5026,7 @@ fn validate_incident(raw: IncidentBody) -> Result<db::IncidentInput, &'static st
         "" | "investigating" => "investigating",
         "identified" => "identified",
         "monitoring" => "monitoring",
-        "scheduled" => "scheduled",
+        "scheduled" | "maintenance" => "scheduled",
         "resolved" => "resolved",
         _ => return Err("事件状态只能是 investigating、identified、monitoring、scheduled 或 resolved"),
     }
@@ -5149,9 +5128,30 @@ pub struct StatusSubscribeBody {
     target: String,
 }
 
+fn allow_public_status_subscription(app: &App, headers: &HeaderMap, peer: IpAddr) -> bool {
+    static ATTEMPTS: std::sync::OnceLock<crate::auth::Throttle> = std::sync::OnceLock::new();
+    ATTEMPTS.get_or_init(Default::default).allow_attempt(client_ip(app, headers, peer))
+}
+
+/// `OPTIONS /api/status-pages/{slug}/subscribe`: CORS preflight for cross-origin
+/// custom-domain status page webhook subscriptions.
+pub async fn subscribe_status_page_preflight() -> Response {
+    (
+        StatusCode::NO_CONTENT,
+        [
+            (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
+            (header::ACCESS_CONTROL_ALLOW_METHODS, "POST, OPTIONS"),
+            (header::ACCESS_CONTROL_ALLOW_HEADERS, "Content-Type"),
+        ],
+    )
+        .into_response()
+}
+
 /// `POST /api/status-pages/{slug}/subscribe`: visitor self-service webhook subscription.
 pub async fn subscribe_status_page(
     State(app): State<Shared>,
+    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
     Path(slug): Path<String>,
     body: Result<Json<StatusSubscribeBody>, JsonRejection>,
 ) -> Response {
@@ -5174,7 +5174,10 @@ pub async fn subscribe_status_page(
     if target.len() > 1024 || crate::egress::public_https_url(target).is_none() {
         return cors_public(bad("请输入合法的公网 HTTPS Webhook 地址"));
     }
-    match app.db.create_status_subscriber(&slug, kind, target) {
+    if !allow_public_status_subscription(&app, &headers, peer.ip()) {
+        return cors_public(answer(StatusCode::TOO_MANY_REQUESTS, "订阅次数过多，请稍后再试"));
+    }
+    match app.db.create_status_subscriber_from_client(&slug, kind, target, client_ip(&app, &headers, peer.ip())) {
         Ok(id) => cors_public(Json(json!({ "ok": true, "id": id }))),
         Err(e) => cors_public(fail(e)),
     }
@@ -5627,9 +5630,15 @@ pub async fn widget_overview(State(app): State<Shared>, headers: HeaderMap) -> R
         let cpu = live.and_then(|a| a.metrics.as_ref()?.figure("cpu"));
         json!({ "name": node.name, "online": live.is_some(), "metrics": { "cpu": cpu } })
     }).collect();
+    let site_name = app
+        .db
+        .get("site_name")
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Monitor".into());
     (
         [(header::CACHE_CONTROL, "no-store")],
         Json(json!({
+            "site_name": site_name,
             "summary": { "total": nodes.len(), "online": online, "offline": nodes.len() - online },
             "nodes": rows,
         })),
@@ -5948,12 +5957,82 @@ mod tests {
         assert!(!from_other_origin(&HeaderMap::new()));
     }
 
+    #[test]
+    fn origin_host_comparison_keeps_non_default_ports_distinct() {
+        assert!(!origin_matches_host("https://monitor.example.com:8443", "monitor.example.com"));
+        assert!(!origin_matches_host("https://monitor.example.com:8443", "monitor.example.com:443"));
+        assert!(origin_matches_host("https://monitor.example.com:443", "monitor.example.com"));
+        assert!(origin_matches_host("https://monitor.example.com", "monitor.example.com:443"));
+        assert!(origin_matches_host("http://monitor.example.com:80", "monitor.example.com"));
+    }
+
     fn app() -> App {
         App::for_test(Db::open(":memory:").unwrap())
     }
 
     fn peer() -> ConnectInfo<std::net::SocketAddr> {
         ConnectInfo("198.51.100.7:40000".parse().unwrap())
+    }
+
+    #[tokio::test]
+    async fn public_status_subscriptions_are_deduplicated_and_rate_limited_per_client() {
+        let app = std::sync::Arc::new(app());
+        for slug in ["public", "other"] {
+            app.db
+                .create_status_page(&db::StatusPageInput {
+                    slug: slug.into(),
+                    title: slug.into(),
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        let peer_for = |last_octet| {
+            ConnectInfo(std::net::SocketAddr::from(([198, 51, 100, last_octet], 40000)))
+        };
+        let call = |peer: ConnectInfo<std::net::SocketAddr>, target: String| {
+            subscribe_status_page(
+                State(app.clone()),
+                peer,
+                HeaderMap::new(),
+                Path("public".into()),
+                Ok(Json(StatusSubscribeBody { kind: "webhook".into(), target })),
+            )
+        };
+
+        let duplicate = "https://hooks.example.com/incidents".to_owned();
+        let first = call(peer_for(201), duplicate.clone()).await;
+        assert_eq!(first.status(), StatusCode::OK);
+        let first_body = axum::body::to_bytes(first.into_body(), usize::MAX).await.unwrap();
+        let first_id = serde_json::from_slice::<Value>(&first_body).unwrap()["id"].clone();
+        let repeated = call(peer_for(201), duplicate).await;
+        assert_eq!(repeated.status(), StatusCode::OK);
+        let repeated_body = axum::body::to_bytes(repeated.into_body(), usize::MAX).await.unwrap();
+        let repeated_id = serde_json::from_slice::<Value>(&repeated_body).unwrap()["id"].clone();
+        assert_eq!(first_id, repeated_id, "repeating a target returns its existing subscription");
+
+        for index in 0..3 {
+            let response = call(peer_for(201), format!("https://hooks.example.com/incidents/{index}")).await;
+            assert_eq!(response.status(), StatusCode::OK);
+        }
+        let limited = call(peer_for(201), "https://hooks.example.com/incidents/new".into()).await;
+        assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(limited.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
+        let across_pages = subscribe_status_page(
+            State(app.clone()),
+            peer_for(201),
+            HeaderMap::new(),
+            Path("other".into()),
+            Ok(Json(StatusSubscribeBody {
+                kind: "webhook".into(),
+                target: "https://hooks.example.com/across-pages".into(),
+            })),
+        )
+        .await;
+        assert_eq!(across_pages.status(), StatusCode::TOO_MANY_REQUESTS);
+
+        let other_client = call(peer_for(202), "https://hooks.example.com/other-client".into()).await;
+        assert_eq!(other_client.status(), StatusCode::OK, "another client has its own attempt window");
+        assert_eq!(app.db.status_subscribers(Some("public")).unwrap().len(), 5);
     }
 
     /// Taken by every test that calls `metrics`. `HISTORY_GATE` is process-wide,

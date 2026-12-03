@@ -71,6 +71,7 @@ export function incidentStatusMeta(status: string) {
       return { label: "根因已定位", cls: "bg-warn/16 text-warn ring-warn/32", dot: "bg-warn" }
     case "monitoring":
       return { label: "恢复观察中", cls: "bg-brand/14 text-brand ring-brand/30", dot: "bg-brand" }
+    case "scheduled":
     case "maintenance":
       return { label: "计划维护", cls: "bg-maint/15 text-maint ring-maint/32", dot: "bg-maint" }
     case "resolved":
@@ -86,8 +87,12 @@ export function incidentSeverityMeta(severity?: string) {
       return { label: "严重故障", cls: "bg-danger/15 text-danger ring-danger/32" }
     case "major":
       return { label: "重要异常", cls: "bg-warn/16 text-warn ring-warn/32" }
+    case "warning":
+      return { label: "部分降级", cls: "bg-warn/16 text-warn ring-warn/32" }
     case "maintenance":
-      return { label: "例行维护", cls: "bg-maint/14 text-maint ring-maint/30" }
+      return { label: "计划维护", cls: "bg-maint/14 text-maint ring-maint/30" }
+    case "info":
+      return { label: "常规通知", cls: "bg-brand/12 text-brand ring-brand/26" }
     case "minor":
       return { label: "轻微波动", cls: "bg-brand/12 text-brand ring-brand/26" }
     default:
@@ -315,7 +320,7 @@ function exportSlaPng(
   ctx.fillStyle = "#64748b"
   ctx.font = `500 10.5px ${fontSans}`
   ctx.fillText(`${location.origin}/s/${data.page.slug}`, padX, H - 16)
-  const foot = `Powered by Lee-Probe v5.0 · ${new Date().toLocaleString("zh-CN", { hour12: false })}`
+  const foot = `Powered by Lee-probe v5.1.3 · ${new Date().toLocaleString("zh-CN", { hour12: false })}`
   ctx.fillText(foot, W - padX - ctx.measureText(foot).width, H - 16)
 
   const a = document.createElement("a")
@@ -407,6 +412,7 @@ export function StatusPage({
         (activeIncidents.length > 0 &&
           activeIncidents.every(
             (i) =>
+              i.status.toLowerCase() === "scheduled" ||
               i.status.toLowerCase() === "maintenance" ||
               (i.severity || "").toLowerCase() === "maintenance",
           )))

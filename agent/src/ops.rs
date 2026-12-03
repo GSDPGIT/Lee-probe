@@ -795,6 +795,8 @@ async fn bsd_listening_sockets() -> Vec<OpsPort> {
 
 fn valid_unit_token(s: &str) -> bool {
     !s.is_empty()
+        && s != "."
+        && s != ".."
         && s.len() <= 64
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'@'))
 }
@@ -1043,5 +1045,13 @@ mod tests {
         };
         let exp_err = verifier.verify(&expired_env, now).unwrap_err();
         assert!(exp_err.error.contains("300s"), "{}", exp_err.error);
+    }
+
+    #[test]
+    fn valid_unit_token_rejects_dot_segments() {
+        assert!(valid_unit_token("nginx.service"));
+        assert!(!valid_unit_token(""));
+        assert!(!valid_unit_token("."));
+        assert!(!valid_unit_token(".."));
     }
 }

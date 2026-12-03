@@ -235,19 +235,7 @@ fn checked_host(raw: &str) -> Option<String> {
 }
 
 pub(crate) fn public_ip(ip: IpAddr) -> bool {
-    if !crate::collect::is_public(ip) {
-        return false;
-    }
-    match ip {
-        IpAddr::V4(v4) => {
-            let [a, b, c, _] = v4.octets();
-            !v4.is_documentation() && !matches!((a, b, c), (192, 0, 192) | (192, 88, 99) | (192, 175, 48))
-        }
-        IpAddr::V6(v6) => {
-            let [a, b, ..] = v6.segments();
-            !(a == 0x2002 || (a == 0x2001 && (b < 0x200 || b == 0xdb8)) || (a == 0x3fff && b < 0x1000))
-        }
-    }
+    net_policy::is_public(ip.to_canonical())
 }
 
 async fn public_addresses(host: &str, port: u16) -> Result<Vec<SocketAddr>, ExitError> {
@@ -520,10 +508,11 @@ mod tests {
 
     #[tokio::test]
     async fn direct_address_resolution_returns_only_vetted_numeric_addresses() {
-        for ip in ["127.0.0.1", "169.254.169.254", "::1", "192.168.17.8", "192.0.2.42"] {
+        for ip in ["127.0.0.1", "169.254.169.254", "::1", "192.168.17.8", "192.0.2.42", "2001:20::1"] {
             assert!(public_addresses(ip, 443).await.is_err());
         }
         assert_eq!(public_addresses("8.8.8.8", 443).await.unwrap(), ["8.8.8.8:443".parse().unwrap()]);
+        assert_eq!(public_addresses("192.0.192.1", 443).await.unwrap(), ["192.0.192.1:443".parse().unwrap()]);
     }
 
     #[tokio::test]

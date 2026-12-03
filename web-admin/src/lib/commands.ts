@@ -17,11 +17,13 @@ function scriptCommand(site: string, args: (site: string) => string[]) {
   const url = shellQuote(`${site}/install.sh`)
   return [
     '(set -eu; stage=$(mktemp -d); trap \'rm -f "$stage/install.sh" "$stage/install.sig" "$stage/release.pem"; rmdir "$stage"\' EXIT;',
-    `curl -fsSL --proto '=https' --proto-redir '=https' ${url} -o "$stage/install.sh";`,
-    `curl -fsSL --proto '=https' --proto-redir '=https' ${shellQuote(`${site}/install.sh.sig`)} -o "$stage/install.sig";`,
+    'curl_bin=${LEE_PROBE_CURL:-$(command -v curl || true)}; case "$curl_bin" in /*) ;; *) echo "Set LEE_PROBE_CURL to an absolute curl path" >&2; exit 1 ;; esac;',
+    'openssl_bin=${LEE_PROBE_OPENSSL:-$(command -v openssl || true)}; case "$openssl_bin" in /*) ;; *) echo "Set LEE_PROBE_OPENSSL to an absolute OpenSSL 3 path" >&2; exit 1 ;; esac;',
+    `"$curl_bin" -fsSL --proto '=https' --proto-redir '=https' ${url} -o "$stage/install.sh";`,
+    `"$curl_bin" -fsSL --proto '=https' --proto-redir '=https' ${shellQuote(`${site}/install.sh.sig`)} -o "$stage/install.sig";`,
     `printf '%s\\n' ${releaseKey.map(shellQuote).join(" ")} > "$stage/release.pem";`,
-    'openssl pkeyutl -verify -rawin -pubin -inkey "$stage/release.pem" -in "$stage/install.sh" -sigfile "$stage/install.sig";',
-    `sh "$stage/install.sh" ${args(site).join(" ")})`,
+    '"$openssl_bin" pkeyutl -verify -rawin -pubin -inkey "$stage/release.pem" -in "$stage/install.sh" -sigfile "$stage/install.sig";',
+    `sh "$stage/install.sh" ${args(site).join(" ")} --openssl "$openssl_bin" --curl "$curl_bin")`,
   ].join(" ")
 }
 
@@ -91,6 +93,16 @@ function psIfaceArg(iface: string | undefined) {
   return iface === undefined ? [] : [`-Iface ${psQuote(iface)}`]
 }
 
+function nameArg(name: string | undefined) {
+  const clean = name?.replace(/[\r\n]+/g, " ").trim() ?? ""
+  return clean ? [`--name ${shellQuote(clean)}`] : []
+}
+
+function psNameArg(name: string | undefined) {
+  const clean = name?.replace(/[\r\n]+/g, " ").trim() ?? ""
+  return clean ? [`-Name ${psQuote(clean)}`] : []
+}
+
 export function registerCommand(
   site: string,
   key: string,
@@ -98,11 +110,13 @@ export function registerCommand(
   iface: string | undefined,
   platform: CommandPlatform = "unix",
   adminPubkey?: string,
+  name?: string,
 ) {
   if (platform === "windows") {
     return psScriptCommand(site, (s) => [
       `-Server ${psQuote(s)}`,
       `-Register ${psQuote(key)}`,
+      ...psNameArg(name),
       ...psIntervalArg(seconds),
       ...psIfaceArg(iface),
       ...pubkeyArg(adminPubkey, true),
@@ -111,6 +125,7 @@ export function registerCommand(
   return scriptCommand(site, (s) => [
     `--server ${shellQuote(s)}`,
     `--register ${shellQuote(key)}`,
+    ...nameArg(name),
     ...intervalArg(seconds),
     ...ifaceArg(iface),
     ...pubkeyArg(adminPubkey, false),

@@ -2,7 +2,7 @@
 // in the theme's own page, it answers the public API reads a theme may make from
 // deterministic generated data through fetch, XMLHttpRequest and WebSocket.
 // Values follow the clock, so a theme polling or listening on the socket sees
-// them move. Updated for Lee-probe v5.0 (Web Worker Delta WS, i18n, Wallpaper
+// them move. Updated for Lee-probe v5.1.3 (Web Worker Delta WS, i18n, Wallpaper
 // Workshop, PWA/WebPush, Homelab PVE/UPS/ZFS, NetDiag/RBL & SSH Shield).
 
 (() => {
@@ -328,7 +328,7 @@
       ]
     }
 
-    // v5.0 SSH Brute-Force Audit (`ssh_failed`) & Homelab Deep Telemetry (`pve`, `ups`, `zfs`)
+    // SSH Brute-Force Audit (`ssh_failed`) & Homelab Deep Telemetry (`pve`, `ups`, `zfs`)
     // Strict UI Iron Rule #1: ordinary cloud VPS nodes omit all of these!
     if (id === 2) {
       extras.ssh_failed = 386
@@ -835,7 +835,7 @@ ${items}
         status: 200,
         type: "application/manifest+json; charset=utf-8",
         body: JSON.stringify({
-          name: "Aurora Monitor v5.0",
+          name: "Aurora Monitor",
           short_name: "Monitor",
           start_url: "/",
           display: "standalone",
@@ -872,7 +872,7 @@ ${items}
         history_days: HISTORY_DAYS,
         public_page: true,
         site: url.origin,
-        site_name: "Aurora Flagship v5.0 · 预览站",
+        site_name: "Aurora Flagship · 预览站",
         totp_enabled: true,
         passkey_enabled: true,
         oidc_enabled: false,
@@ -905,7 +905,7 @@ ${items}
         wallpaper_url: "",
         wallpaper_blur: 16,
         card_opacity: 0.82,
-        notice: "Lee-probe v5.0 旗舰升级：支持 Web Worker 独立流解码、三语动态切换 (中/EN/JP)、毛玻璃壁纸工坊、Homelab 宿主机深采 (PVE/UPS/ZFS)、跨境网络诊断/RBL 信誉与状态页故障通知订阅！",
+        notice: "Lee-probe v5.1.3 旗舰预览：支持 Web Worker 独立流解码、三语动态切换 (中/EN/JP)、毛玻璃壁纸工坊、Homelab 宿主机深采 (PVE/UPS/ZFS)、跨境网络诊断/RBL 信誉与状态页故障通知订阅！",
       })
     }
     return text(404, "主题预览站没有这个接口")

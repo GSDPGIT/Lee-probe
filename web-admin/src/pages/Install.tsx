@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { Copy } from "lucide-react"
 import { toast } from "sonner"
 
@@ -28,7 +28,7 @@ const PLATFORM_HINT: Record<CommandPlatform, string> = {
 // reports the seconds left rather than the deadline, so the countdown runs from
 // the moment its answer arrives and needs this browser's clock to keep time, not
 // to agree with the hub's.
-export function useRegisterWindow() {
+export function useRegisterWindow(enabled = true) {
   const [key, setKey] = useState("")
   const [until, setUntil] = useState(0)
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000))
@@ -44,16 +44,17 @@ export function useRegisterWindow() {
   // Also run as the dialog opens: the window may have been closed or reopened
   // from another device since this page loaded, and the command shown must
   // carry the key the hub holds now.
-  const sync = () => {
+  const sync = useCallback(() => {
+    if (!enabled) return
     const at = ++epoch.current
     api<Settings>("/settings")
       .then((s) => at === epoch.current && begin(String(s.register_key ?? ""), Number(s.register_left ?? 0)))
       .catch(() => {})
-  }
+  }, [enabled])
 
   useEffect(() => {
-    sync()
-  }, [])
+    if (enabled) sync()
+  }, [enabled, sync])
 
   // Tick only while a registration window is actively counting down AND the tab is
   // visible -- zero idle 1Hz wakeups during normal dashboard use or backgrounded tabs.
@@ -120,13 +121,17 @@ export function RegisterDialog({ site, reg, onClose }: {
   onClose: () => void
 }) {
   const [platform, setPlatform] = useState<CommandPlatform>("unix")
+  const [nodeName, setNodeName] = useState("")
   const iface = useIfaceOption(undefined)
   const interval = useIntervalOption()
   const pubkey = usePubkeyOption()
   const command =
     reg.left > 0 && iface.valid && pubkey.valid
-      ? registerCommand(site, reg.key, interval.flag, iface.flag, platform, pubkey.flag)
+      ? registerCommand(site, reg.key, interval.flag, iface.flag, platform, pubkey.flag, nodeName)
       : ""
+  const placeholder = !iface.valid
+    ? "网卡名有误，改正后显示命令"
+    : "管理员公钥有误，改正后显示命令"
   const clock = `${Math.floor(reg.left / 60)}:${String(reg.left % 60).padStart(2, "0")}`
 
   return (
@@ -143,6 +148,15 @@ export function RegisterDialog({ site, reg, onClose }: {
           </p>
           <section className="space-y-3">
             <h3 className="text-sm font-medium">安装选项</h3>
+            <Field label="自定义节点名（可选）" hint="留空则默认命名为「节点 N」，只对新注册的节点生效；填入后会自动嵌入安装命令参数">
+              <Input
+                maxLength={64}
+                value={nodeName}
+                onChange={(e) => setNodeName(e.target.value)}
+                placeholder="例如：HK-CMI-01（留空按默认编号）"
+                className="bg-background"
+              />
+            </Field>
             <IntervalOption option={interval} batch />
             <IfaceOption option={iface} batch />
             <PubkeyOption option={pubkey} />
@@ -155,11 +169,10 @@ export function RegisterDialog({ site, reg, onClose }: {
               </div>
               <p className="text-xs text-muted-foreground">{PLATFORM_HINT[platform]}</p>
               <Command className={`max-h-40 min-h-24 ${command ? "" : "text-muted-foreground"}`}>
-                {command || "网卡名有误，改正后显示命令"}
+                {command || placeholder}
               </Command>
-              {/* Per machine, so it cannot be part of the one command. */}
               <p className="text-xs leading-relaxed text-muted-foreground">
-                要给某台单独起名，在它执行的命令末尾加 <code>--name 名字</code>，只对新建的节点生效。
+                如需给单台机器单独命名，可在上方填写「自定义节点名」生成专属命令。
                 <a
                   className="ml-1 underline underline-offset-2 hover:text-foreground"
                   href="https://github.com/GSDPGIT/Lee-probe#readme"

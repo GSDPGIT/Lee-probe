@@ -3,12 +3,14 @@
 //! The history charts, whose scans are not, read through a second connection.
 
 use std::collections::{HashMap, HashSet};
+use std::net::{IpAddr, Ipv6Addr};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, RwLock, TryLockError};
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, TimeZone, Utc};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use ring::hmac;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::runtime::RuntimeFlavor;
@@ -492,6 +494,7 @@ CREATE TABLE IF NOT EXISTS status_subscriber (
   kind        TEXT    NOT NULL DEFAULT 'webhook',
   target_enc  TEXT    NOT NULL,
   target_mask TEXT    NOT NULL,
+  source_hash TEXT    NOT NULL DEFAULT '',
   created_at  INTEGER NOT NULL
 );
 
@@ -526,6 +529,7 @@ CREATE TABLE IF NOT EXISTS webpush_subscription (
   p256dh       TEXT    NOT NULL,
   auth         TEXT    NOT NULL,
   admin_session TEXT   NOT NULL DEFAULT '',
+  source_hash  TEXT    NOT NULL DEFAULT '',
   created_at   INTEGER NOT NULL,
   UNIQUE(scope, endpoint)
 );
@@ -554,7 +558,7 @@ CREATE TABLE IF NOT EXISTS agent_event (
 /// cannot: `open` runs `SCHEMA` before migrating, and on an older file the
 /// column is not there yet. `an_upgraded_release_matches_a_fresh_database`
 /// holds every migration to these rules, starting from v1.0.0's schema.
-const SCHEMA_VERSION: i64 = 22;
+const SCHEMA_VERSION: i64 = 23;
 
 /// Adds a column older databases lack. A duplicate column indicates the
 /// migration has already run; every other error must propagate.
@@ -991,6 +995,7 @@ fn migrate(conn: &Connection, from: i64, keyring: &Keyring) -> Result<()> {
   p256dh       TEXT    NOT NULL,
   auth         TEXT    NOT NULL,
   admin_session TEXT   NOT NULL DEFAULT '',
+  source_hash  TEXT    NOT NULL DEFAULT '',
   created_at   INTEGER NOT NULL,
   UNIQUE(scope, endpoint)
 );
@@ -1027,6 +1032,12 @@ fn migrate(conn: &Connection, from: i64, keyring: &Keyring) -> Result<()> {
             put_setting(&tx, key, &keyring.seal(&secret)?)?;
         }
     }
+    if from < 23 {
+        add_column(&tx, "status_subscriber", "source_hash TEXT NOT NULL DEFAULT ''")?;
+        if !columns_of(&tx, "webpush_subscription")?.is_empty() {
+            add_column(&tx, "webpush_subscription", "source_hash TEXT NOT NULL DEFAULT ''")?;
+        }
+    }
     if columns_of(&tx, "node")?.contains("token_hash") {
         tx.execute_batch(
             "CREATE INDEX IF NOT EXISTS idx_node_token_hash ON node(token_hash);",
@@ -1040,6 +1051,16 @@ fn migrate(conn: &Connection, from: i64, keyring: &Keyring) -> Result<()> {
     if columns_of(&tx, "push_monitor")?.contains("token_hash") {
         tx.execute_batch(
             "CREATE INDEX IF NOT EXISTS idx_push_monitor_token ON push_monitor(token_hash);",
+        )?;
+    }
+    if columns_of(&tx, "status_subscriber")?.contains("source_hash") {
+        tx.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_status_subscriber_source ON status_subscriber(source_hash);",
+        )?;
+    }
+    if columns_of(&tx, "webpush_subscription")?.contains("source_hash") {
+        tx.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_webpush_subscription_source ON webpush_subscription(source_hash);",
         )?;
     }
     tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
@@ -1117,6 +1138,7 @@ fn migrate_to_19(conn: &Connection, keyring: &Keyring) -> Result<()> {
            kind        TEXT    NOT NULL DEFAULT 'webhook',
            target_enc  TEXT    NOT NULL,
            target_mask TEXT    NOT NULL,
+           source_hash TEXT    NOT NULL DEFAULT '',
            created_at  INTEGER NOT NULL
          );
          CREATE TABLE IF NOT EXISTS ddns_rule (
@@ -6060,9 +6082,13 @@ impl Db {
     pub const MAX_PANEL_USERS: i64 = 64;
     pub const MAX_DOMAIN_WATCHES: i64 = 128;
     pub const MAX_PUSH_MONITORS: i64 = 128;
-    pub const MAX_STATUS_SUBSCRIBERS: i64 = 500;
+    pub const MAX_STATUS_SUBSCRIBERS_PER_PAGE: i64 = 100;
+    pub const MAX_STATUS_SUBSCRIBERS_GLOBAL: i64 = 1000;
+    /// Active source quota; unlike the request throttle, this does not expire until a row is removed.
+    pub const MAX_STATUS_SUBSCRIBERS_PER_SOURCE: i64 = 5;
     pub const MAX_DDNS_RULES: i64 = 128;
     pub const MAX_WEBPUSH_SUBS: i64 = 500;
+    pub const MAX_WEBPUSH_SUBS_PER_SOURCE: i64 = 10;
 
     pub fn panel_users(&self) -> Result<Vec<PanelUserRow>> {
         let conn = self.reader();
@@ -6501,33 +6527,90 @@ impl Db {
         }
     }
 
+    fn client_source_hash(&self, domain: &str, source: IpAddr) -> String {
+        // Use a /64 bucket for IPv6 and a keyed digest so SQLite never stores raw client addresses.
+        let bucket = match source.to_canonical() {
+            IpAddr::V4(ip) => ip.to_string(),
+            IpAddr::V6(ip) => Ipv6Addr::from(u128::from(ip) & (!0u128 << 64)).to_string(),
+        };
+        let key = hmac::Key::new(hmac::HMAC_SHA256, self.keyring.raw_bytes());
+        hex::encode(hmac::sign(&key, format!("{domain}:{bucket}").as_bytes()).as_ref())
+    }
+
+    #[cfg(test)]
     pub fn create_status_subscriber(&self, page_slug: &str, kind: &str, target: &str) -> Result<i64> {
+        self.create_status_subscriber_with_source(page_slug, kind, target, "")
+    }
+
+    pub(crate) fn create_status_subscriber_from_client(
+        &self,
+        page_slug: &str,
+        kind: &str,
+        target: &str,
+        source: IpAddr,
+    ) -> Result<i64> {
+        let source_hash = self.client_source_hash("status-subscriber-source-v1", source);
+        self.create_status_subscriber_with_source(page_slug, kind, target, &source_hash)
+    }
+
+    fn create_status_subscriber_with_source(
+        &self,
+        page_slug: &str,
+        kind: &str,
+        target: &str,
+        source_hash: &str,
+    ) -> Result<i64> {
         let sealed = self.keyring.seal(target)?;
         let target_mask = mask_subscriber_target(target);
         let mut conn = self.conn();
         let tx = conn.transaction()?;
+        let mut cross_source_duplicate = None;
         {
             let mut stmt = tx.prepare(
-                "SELECT id, target_enc FROM status_subscriber WHERE page_slug = ?1 AND kind = ?2",
+                "SELECT id, target_enc, source_hash FROM status_subscriber WHERE page_slug = ?1 AND kind = ?2",
             )?;
             let mut rows = stmt.query(params![page_slug, kind])?;
             while let Some(r) = rows.next()? {
                 let existing_id: i64 = r.get(0)?;
                 let enc: String = r.get(1)?;
+                let existing_source: String = r.get(2)?;
                 if self.keyring.open(&enc) == target {
-                    return Ok(existing_id);
+                    if existing_source == source_hash {
+                        return Ok(existing_id);
+                    }
+                    cross_source_duplicate = Some(existing_id);
+                    break;
                 }
             }
         }
-        let count: i64 = tx.query_row("SELECT COUNT(*) FROM status_subscriber", [], |r| r.get(0))?;
-        if count >= Self::MAX_STATUS_SUBSCRIBERS {
-            refuse!("状态页订阅数量已达上限");
+        if !source_hash.is_empty() {
+            let source_count: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM status_subscriber WHERE source_hash = ?1",
+                [source_hash],
+                |r| r.get(0),
+            )?;
+            if source_count >= Self::MAX_STATUS_SUBSCRIBERS_PER_SOURCE {
+                refuse!("该来源的状态页订阅数量已达上限");
+            }
+        }
+        if let Some(existing_id) = cross_source_duplicate {
+            return Ok(existing_id);
+        }
+        let page_count: i64 =
+            tx.query_row("SELECT COUNT(*) FROM status_subscriber WHERE page_slug = ?1", [page_slug], |r| r.get(0))?;
+        if page_count >= Self::MAX_STATUS_SUBSCRIBERS_PER_PAGE {
+            refuse!("单个状态页订阅数量已达上限");
+        }
+        let total_count: i64 =
+            tx.query_row("SELECT COUNT(*) FROM status_subscriber", [], |r| r.get(0))?;
+        if total_count >= Self::MAX_STATUS_SUBSCRIBERS_GLOBAL {
+            refuse!("全局状态页订阅数量已达上限");
         }
         let id = next_id(&tx, "status_subscriber")?;
         tx.execute(
-            "INSERT INTO status_subscriber (id, page_slug, kind, target_enc, target_mask, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![id, page_slug, kind, sealed, target_mask, Utc::now().timestamp()],
+            "INSERT INTO status_subscriber (id, page_slug, kind, target_enc, target_mask, source_hash, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![id, page_slug, kind, sealed, target_mask, source_hash, Utc::now().timestamp()],
         )?;
         tx.commit()?;
         self.settings
@@ -6701,6 +6784,30 @@ impl Db {
         auth: &str,
         session: Option<&str>,
     ) -> Result<i64> {
+        self.upsert_webpush_sub_with_source(scope, endpoint, p256dh, auth, session, "")
+    }
+
+    pub(crate) fn upsert_webpush_sub_from_client(
+        &self,
+        scope: &str,
+        endpoint: &str,
+        p256dh: &str,
+        auth: &str,
+        source: IpAddr,
+    ) -> Result<i64> {
+        let source_hash = self.client_source_hash("webpush-subscription-source-v1", source);
+        self.upsert_webpush_sub_with_source(scope, endpoint, p256dh, auth, None, &source_hash)
+    }
+
+    fn upsert_webpush_sub_with_source(
+        &self,
+        scope: &str,
+        endpoint: &str,
+        p256dh: &str,
+        auth: &str,
+        session: Option<&str>,
+        source_hash: &str,
+    ) -> Result<i64> {
         let p256dh_enc = self.keyring.seal(p256dh)?;
         let auth_enc = self.keyring.seal(auth)?;
         let mut conn = self.conn();
@@ -6750,6 +6857,16 @@ impl Db {
             tx.commit()?;
             return Ok(id);
         }
+        if !is_admin && !source_hash.is_empty() {
+            let source_count: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM webpush_subscription WHERE scope <> 'admin' AND source_hash = ?1",
+                [source_hash],
+                |r| r.get(0),
+            )?;
+            if source_count >= Self::MAX_WEBPUSH_SUBS_PER_SOURCE {
+                refuse!("该来源的 Web Push 订阅数量已达上限");
+            }
+        }
         let count: i64 = tx.query_row(
             "SELECT COUNT(*) FROM webpush_subscription WHERE (scope = 'admin') = ?1",
             [is_admin],
@@ -6766,10 +6883,11 @@ impl Db {
             refuse!("该范围的 Web Push 订阅数量已达上限");
         }
         let id = next_id(&tx, "webpush_subscription")?;
+        let stored_source = if is_admin { "" } else { source_hash };
         tx.execute(
-            "INSERT INTO webpush_subscription (id, scope, endpoint, p256dh, auth, admin_session, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![id, scope, endpoint, p256dh_enc, auth_enc, owner, now],
+            "INSERT INTO webpush_subscription (id, scope, endpoint, p256dh, auth, admin_session, source_hash, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![id, scope, endpoint, p256dh_enc, auth_enc, owner, stored_source, now],
         )?;
         tx.commit()?;
         Ok(id)
@@ -9797,5 +9915,260 @@ mod tests {
             })
             .unwrap();
         assert_eq!(db.status_page_by_domain("status.example.com").unwrap().unwrap().id, sp_id);
+    }
+
+    #[test]
+    fn a_status_page_webhook_target_is_stored_once_per_page() {
+        let scratch = Scratch::new();
+        let db = Db::open(&scratch.0).unwrap();
+        db.create_status_page(&StatusPageInput {
+            slug: "public".into(),
+            title: "Public".into(),
+            ..Default::default()
+        })
+        .unwrap();
+
+        let target = "https://hooks.example.com/incidents";
+        let first = db.create_status_subscriber("public", "webhook", target).unwrap();
+        let repeated = db.create_status_subscriber("public", "webhook", target).unwrap();
+
+        assert_eq!(first, repeated);
+        assert_eq!(db.status_subscribers(None).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn one_status_page_cannot_consume_another_pages_subscriber_quota() {
+        let scratch = Scratch::new();
+        let db = Db::open(&scratch.0).unwrap();
+        for slug in ["first", "second"] {
+            db.create_status_page(&StatusPageInput { slug: slug.into(), title: slug.into(), ..Default::default() }).unwrap();
+        }
+
+        for index in 0..Db::MAX_STATUS_SUBSCRIBERS_PER_PAGE {
+            db.create_status_subscriber("first", "webhook", &format!("https://hooks.example.com/{index}")).unwrap();
+        }
+        assert!(db.create_status_subscriber("first", "webhook", "https://hooks.example.com/overflow").is_err());
+        db.create_status_subscriber("second", "webhook", "https://hooks.example.com/second").unwrap();
+        assert_eq!(db.status_subscribers(None).unwrap().len(), Db::MAX_STATUS_SUBSCRIBERS_PER_PAGE as usize + 1);
+    }
+
+    #[test]
+    fn status_subscriber_capacity_is_independent_per_page() {
+        let scratch = Scratch::new();
+        let db = Db::open(&scratch.0).unwrap();
+        for page in 0..6 {
+            let slug = format!("page-{page}");
+            db.create_status_page(&StatusPageInput { slug: slug.clone(), title: slug.clone(), ..Default::default() }).unwrap();
+            for index in 0..Db::MAX_STATUS_SUBSCRIBERS_PER_PAGE {
+                db.create_status_subscriber(
+                    &slug,
+                    "webhook",
+                    &format!("https://hooks.example.com/{page}/{index}"),
+                )
+                .unwrap();
+            }
+        }
+        assert_eq!(db.status_subscribers(None).unwrap().len(), 600);
+    }
+
+    #[test]
+    fn one_client_cannot_refill_status_page_subscriptions_after_rate_windows() {
+        let scratch = Scratch::new();
+        let db = Db::open(&scratch.0).unwrap();
+        for slug in ["public", "other"] {
+            db.create_status_page(&StatusPageInput {
+                slug: slug.into(),
+                title: slug.into(),
+                ..Default::default()
+            })
+            .unwrap();
+        }
+        let first: IpAddr = "2001:db8:1234:5678::1".parse().unwrap();
+        let same_network: IpAddr = "2001:db8:1234:5678::ffff".parse().unwrap();
+        let other_network: IpAddr = "2001:db8:1234:5679::1".parse().unwrap();
+
+        let first_id = db
+            .create_status_subscriber_from_client(
+                "public",
+                "webhook",
+                "https://hooks.example.com/client/0",
+                first,
+            )
+            .unwrap();
+        for index in 1..Db::MAX_STATUS_SUBSCRIBERS_PER_SOURCE {
+            db.create_status_subscriber_from_client(
+                "public",
+                "webhook",
+                &format!("https://hooks.example.com/client/{index}"),
+                first,
+            )
+            .unwrap();
+        }
+        let duplicate_id = db
+            .create_status_subscriber_from_client(
+                "public",
+                "webhook",
+                "https://hooks.example.com/client/0",
+                same_network,
+            )
+            .unwrap();
+        assert_eq!(duplicate_id, first_id, "duplicate targets reuse their existing subscription");
+        assert!(db
+            .create_status_subscriber_from_client("other", "webhook", "https://hooks.example.com/client/overflow", same_network)
+            .is_err());
+        db.create_status_subscriber_from_client("other", "webhook", "https://hooks.example.com/other-network", other_network).unwrap();
+        assert_eq!(
+            db.status_subscribers(None).unwrap().len(),
+            Db::MAX_STATUS_SUBSCRIBERS_PER_SOURCE as usize + 1
+        );
+        drop(db);
+        let reopened = Db::open(&scratch.0).unwrap();
+        assert!(reopened
+            .create_status_subscriber_from_client(
+                "other",
+                "webhook",
+                "https://hooks.example.com/client/after-restart",
+                first,
+            )
+            .is_err());
+    }
+
+    #[test]
+    fn schema_v22_adds_the_status_subscriber_source_hash() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE status_subscriber (
+               id INTEGER PRIMARY KEY,
+               page_slug TEXT NOT NULL,
+               kind TEXT NOT NULL DEFAULT 'webhook',
+               target_enc TEXT NOT NULL,
+               target_mask TEXT NOT NULL,
+               created_at INTEGER NOT NULL
+             );
+             PRAGMA user_version = 22;",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO status_subscriber (id, page_slug, kind, target_enc, target_mask, created_at)
+             VALUES (1, 'public', 'webhook', 'enc:v1:legacy', 'h***s', 1)",
+            [],
+        )
+        .unwrap();
+        let keyring = Keyring::from_bytes([7; 32]).unwrap();
+
+        migrate(&conn, 22, &keyring).unwrap();
+
+        assert!(columns_of(&conn, "status_subscriber").unwrap().contains("source_hash"));
+        let legacy: (String, String) = conn
+            .query_row("SELECT target_enc, source_hash FROM status_subscriber WHERE id = 1", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!(legacy, ("enc:v1:legacy".into(), String::new()));
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, 23);
+    }
+
+    #[test]
+    fn schema_v22_adds_webpush_subscription_source_hash() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE status_subscriber (
+               id INTEGER PRIMARY KEY,
+               page_slug TEXT NOT NULL,
+               kind TEXT NOT NULL DEFAULT 'webhook',
+               target_enc TEXT NOT NULL,
+               target_mask TEXT NOT NULL,
+               created_at INTEGER NOT NULL
+             );
+             CREATE TABLE webpush_subscription (
+               id INTEGER PRIMARY KEY,
+               scope TEXT NOT NULL,
+               endpoint TEXT NOT NULL,
+               p256dh TEXT NOT NULL,
+               auth TEXT NOT NULL,
+               admin_session TEXT NOT NULL DEFAULT '',
+               created_at INTEGER NOT NULL,
+               UNIQUE(scope, endpoint)
+             );
+             PRAGMA user_version = 22;",
+        )
+        .unwrap();
+        let keyring = Keyring::from_bytes([7; 32]).unwrap();
+
+        migrate(&conn, 22, &keyring).unwrap();
+
+        assert!(columns_of(&conn, "webpush_subscription").unwrap().contains("source_hash"));
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, 23);
+    }
+
+    #[test]
+    fn one_client_cannot_exhaust_webpush_subscriptions_for_a_status_page() {
+        let scratch = Scratch::new();
+        let db = Db::open(&scratch.0).unwrap();
+        db.create_status_page(&StatusPageInput {
+            slug: "public".into(),
+            title: "Public".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let first: IpAddr = "2001:db8:aaaa:bbbb::1".parse().unwrap();
+        let same_network: IpAddr = "2001:db8:aaaa:bbbb::ffff".parse().unwrap();
+        let other_network: IpAddr = "2001:db8:aaaa:cccc::1".parse().unwrap();
+
+        for idx in 0..Db::MAX_WEBPUSH_SUBS_PER_SOURCE {
+            db.upsert_webpush_sub_from_client(
+                "status:public",
+                &format!("https://push.example.com/sub/{idx}"),
+                "p256dh",
+                "auth",
+                first,
+            )
+            .unwrap();
+        }
+        assert!(db
+            .upsert_webpush_sub_from_client(
+                "status:public",
+                "https://push.example.com/sub/overflow",
+                "p256dh",
+                "auth",
+                same_network,
+            )
+            .is_err());
+        db.upsert_webpush_sub_from_client(
+            "status:public",
+            "https://push.example.com/sub/other",
+            "p256dh",
+            "auth",
+            other_network,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn exhausted_source_cannot_probe_other_sources_status_subscribers() {
+        let scratch = Scratch::new();
+        let db = Db::open(&scratch.0).unwrap();
+        db.create_status_page(&StatusPageInput {
+            slug: "public".into(),
+            title: "Public".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let victim: IpAddr = "198.51.100.10".parse().unwrap();
+        let attacker: IpAddr = "198.51.100.20".parse().unwrap();
+        let secret_hook = "https://hooks.example.com/victim-secret";
+        db.create_status_subscriber_from_client("public", "webhook", secret_hook, victim).unwrap();
+        for idx in 0..Db::MAX_STATUS_SUBSCRIBERS_PER_SOURCE {
+            db.create_status_subscriber_from_client(
+                "public",
+                "webhook",
+                &format!("https://hooks.example.com/attacker/{idx}"),
+                attacker,
+            )
+            .unwrap();
+        }
+        assert!(db
+            .create_status_subscriber_from_client("public", "webhook", secret_hook, attacker)
+            .is_err());
     }
 }

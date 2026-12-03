@@ -25,23 +25,7 @@ impl Resolve for PublicDns {
 }
 
 pub(crate) fn public_address(ip: IpAddr) -> bool {
-    match ip.to_canonical() {
-        IpAddr::V4(ip) => {
-            let [a, b, c, _] = ip.octets();
-            a != 0
-                && (a, b, c) != (192, 0, 0)
-                && (a, b, c) != (192, 88, 99)
-                && crate::netdiag::is_public_ipv4(ip)
-        }
-        IpAddr::V6(ip) => {
-            let [a, b, ..] = ip.segments();
-            a & 0xe000 == 0x2000 // Global unicast, excluding translated and local addresses.
-                && (a != 0x2001 || b >= 0x200) // IETF protocol assignments, including Teredo.
-                && a != 0x2002 // 6to4 encapsulates an IPv4 destination.
-                && (a != 0x3fff || b & 0xf000 != 0) // Documentation block.
-                && !(a == 0x2001 && b == 0x0db8)
-        }
-    }
+    net_policy::is_public(ip.to_canonical())
 }
 
 pub(crate) fn public_host(host: &str) -> bool {
@@ -99,6 +83,8 @@ mod tests {
     fn only_https_and_public_destinations_are_eligible() {
         assert!(public_https_url("https://api.example.com/delivery").is_some());
         assert!(public_https_url("https://[2606:4700::1]/delivery").is_some());
+        assert!(public_https_url("https://[2001:3::1]/delivery").is_some());
+        assert!(public_https_url("https://192.0.0.9/delivery").is_some());
         for url in [
             "http://api.example.com/delivery",
             "https://name:password@api.example.com/delivery",
@@ -106,6 +92,10 @@ mod tests {
             "https://127.0.0.1/delivery",
             "https://[::ffff:10.0.0.1]/delivery",
             "https://[fec0::1]/delivery",
+            "https://[2d00::1]/delivery",
+            "https://[3000::1]/delivery",
+            "https://[3fff:1000::1]/delivery",
+            "https://192.0.0.4/delivery",
         ] {
             assert!(public_https_url(url).is_none(), "{url}");
         }

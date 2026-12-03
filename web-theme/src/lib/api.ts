@@ -235,6 +235,8 @@ export function useNodes(enabled = true) {
     let socket: WebSocket | null = null
     let worker: Worker | null = null
     let workerOwnsSocket = false
+    let workerPreOpenCloses = 0
+    let resetMainWatch: (() => void) | null = null
     let poll: ReturnType<typeof setInterval> | null = null
     let retry: ReturnType<typeof setTimeout> | null = null
     let silent: ReturnType<typeof setTimeout> | null = null
@@ -281,8 +283,10 @@ export function useNodes(enabled = true) {
           if (msg.type === "frame") {
             if (msg.source === "seed" && streamCurrent) return
             if (msg.source === "stream") {
+              workerPreOpenCloses = 0
               streamCurrent = true
               streamRevision++
+              resetMainWatch?.()
             }
             if (msg.source === "stream" && poll) {
               clearInterval(poll)
@@ -294,10 +298,15 @@ export function useNodes(enabled = true) {
             resume()
           } else if (msg.type === "close") {
             streamCurrent = false
-            if (!msg.everOpened && workerOwnsSocket) {
-              workerOwnsSocket = false
-              connectMain()
-              return
+            if (msg.everOpened) {
+              workerPreOpenCloses = 0
+            } else if (workerOwnsSocket) {
+              workerPreOpenCloses++
+              if (workerPreOpenCloses >= 3) {
+                workerOwnsSocket = false
+                connectMain()
+                return
+              }
             }
             poll ??= setInterval(fetchOnce, 5000)
             retry = setTimeout(connect, 5000)
@@ -365,13 +374,13 @@ export function useNodes(enabled = true) {
           resume()
         }, 10_000)
       }
+      resetMainWatch = watch
       watch()
 
       let decoded = Promise.resolve()
       opened.onmessage = (event) => {
         if (socket !== opened || opened.readyState !== WebSocket.OPEN) return
         if (worker) {
-          watch()
           postWorker({ cmd: "ingest", data: event.data })
           return
         }
@@ -393,6 +402,7 @@ export function useNodes(enabled = true) {
       opened.onerror = () => opened.close()
       opened.onclose = () => {
         streamCurrent = false
+        resetMainWatch = null
         postWorker({ cmd: "disconnect" })
         if (silent) clearTimeout(silent)
         poll ??= setInterval(fetchOnce, 5000)
@@ -411,6 +421,7 @@ export function useNodes(enabled = true) {
     const pause = () => {
       epoch++
       streamCurrent = false
+      resetMainWatch = null
       postWorker({ cmd: "disconnect" })
       if (socket) {
         socket.onclose = null

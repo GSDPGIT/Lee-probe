@@ -41,6 +41,7 @@ import {
   type MetricPoint,
   type Node,
   type NodeMetricsResponse,
+  normalizePingSeries,
   type PingSeries,
   type PveInfo,
   type RouteInfo,
@@ -909,7 +910,7 @@ export function NodeMonitorDrawer({
       .then(([res, mat]) => {
         if (cancelled) return
         setHistory(Array.isArray(res.metrics) ? res.metrics : [])
-        setPingSeries(Array.isArray(res.pings) ? res.pings : [])
+        setPingSeries(normalizePingSeries(res))
         setMatrix(mat)
         setErr("")
       })

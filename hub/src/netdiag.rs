@@ -77,16 +77,7 @@ pub fn parse_rbl_hits(csv: &str) -> Vec<String> {
 }
 
 pub fn is_public_ipv4(ip: Ipv4Addr) -> bool {
-    let o = ip.octets();
-    !ip.is_private()
-        && !ip.is_loopback()
-        && !ip.is_link_local()
-        && !ip.is_broadcast()
-        && !ip.is_documentation()
-        && !ip.is_unspecified()
-        && !(o[0] == 100 && (o[1] & 0xc0) == 64)
-        && !(o[0] == 198 && (o[1] == 18 || o[1] == 19))
-        && o[0] < 224
+    net_policy::is_public(IpAddr::V4(ip))
 }
 
 pub fn is_public_ip(ip: IpAddr) -> bool {
@@ -356,10 +347,13 @@ fn read_der_tlv(input: &[u8]) -> Result<(u8, &[u8], &[u8])> {
         }
         (l, 2 + num_octets)
     };
-    if input.len() < hdr_len + len {
+    let Some(end) = hdr_len.checked_add(len) else {
+        bail!("DER length overflow");
+    };
+    if input.len() < end {
         bail!("DER value exceeds outer container");
     }
-    Ok((tag, &input[hdr_len..hdr_len + len], &input[hdr_len + len..]))
+    Ok((tag, &input[hdr_len..end], &input[end..]))
 }
 
 fn parse_asn1_time(tag: u8, bytes: &[u8]) -> Result<i64> {
@@ -501,11 +495,26 @@ async fn fetch_rdap_days(domain: &str, now: i64) -> Option<i64> {
             }
             None
         };
-        let Ok(Some(resp)) = tokio::time::timeout(Duration::from_secs(7), response).await else { continue };
+        const RDAP_MAX_BYTES: usize = 256 * 1024;
+        let Ok(Some(mut resp)) = tokio::time::timeout(Duration::from_secs(7), response).await else {
+            continue;
+        };
         if !resp.status().is_success() {
             continue;
         }
-        let Ok(body) = resp.json::<serde_json::Value>().await else { continue };
+        let body_bytes = tokio::time::timeout(Duration::from_secs(7), async {
+            let mut buf = Vec::new();
+            while let Some(chunk) = resp.chunk().await.ok()? {
+                if chunk.len() > RDAP_MAX_BYTES - buf.len() {
+                    return None;
+                }
+                buf.extend_from_slice(&chunk);
+            }
+            Some(buf)
+        })
+        .await;
+        let Ok(Some(raw)) = body_bytes else { continue };
+        let Ok(body) = serde_json::from_slice::<serde_json::Value>(&raw) else { continue };
         if let Some(exp_ts) = parse_rdap_expiration_ts(&body) {
             return Some((exp_ts - now).div_euclid(86_400));
         }
@@ -698,32 +707,27 @@ pub struct DomainWatchBody {
     pub alert_days: i64,
 }
 
-fn validate_domain_watch_body(b: DomainWatchBody) -> Result<DomainWatchInput, Response> {
+pub(crate) fn validate_domain_watch(b: DomainWatchBody) -> Result<DomainWatchInput, String> {
     let name = b.name.trim().to_owned();
     if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
-        return Err(answer(StatusCode::BAD_REQUEST, "监控名称不能为空且不超过 64 个字符"));
+        return Err("监控名称不能为空且不超过 64 个字符".into());
     }
-    let domain = match validate_watch_domain(&b.domain) {
-        Ok(d) => d,
-        Err(e) => return Err(answer(StatusCode::BAD_REQUEST, e.to_string())),
-    };
+    let domain = validate_watch_domain(&b.domain).map_err(|e| e.to_string())?;
     if b.port == 0 {
-        return Err(answer(StatusCode::BAD_REQUEST, "端口必须在 1-65535 之间"));
+        return Err("端口必须在 1-65535 之间".into());
     }
     if !(60..=86_400).contains(&b.interval_secs) {
-        return Err(answer(StatusCode::BAD_REQUEST, "检测间隔需在 60-86400 秒之间"));
+        return Err("检测间隔需在 60-86400 秒之间".into());
     }
     if !(0..=365).contains(&b.alert_days) {
-        return Err(answer(StatusCode::BAD_REQUEST, "提前告警天数需在 0-365 天之间"));
+        return Err("提前告警天数需在 0-365 天之间".into());
     }
     let mut expect_ips = Vec::new();
     for item in b.expect_dns.split(',').map(str::trim).filter(|s| !s.is_empty()) {
         match item.parse::<IpAddr>() {
             Ok(ip) if is_public_ip(ip) => expect_ips.push(ip.to_string()),
-            Ok(_) => return Err(answer(StatusCode::BAD_REQUEST, "预期 DNS 白名单仅支持公网 IP")),
-            Err(_) => {
-                return Err(answer(StatusCode::BAD_REQUEST, "预期 DNS 格式不合法，请填写逗号分隔的 IP"))
-            }
+            Ok(_) => return Err("预期 DNS 白名单仅支持公网 IP".into()),
+            Err(_) => return Err("预期 DNS 格式不合法，请填写逗号分隔的 IP".into()),
         }
     }
     Ok(DomainWatchInput {
@@ -734,6 +738,10 @@ fn validate_domain_watch_body(b: DomainWatchBody) -> Result<DomainWatchInput, Re
         interval_secs: b.interval_secs,
         alert_days: b.alert_days,
     })
+}
+
+fn validate_domain_watch_body(b: DomainWatchBody) -> Result<DomainWatchInput, Response> {
+    validate_domain_watch(b).map_err(|msg| answer(StatusCode::BAD_REQUEST, msg))
 }
 
 pub async fn list_domain_watches(_: Admin, State(app): State<Shared>) -> Response {

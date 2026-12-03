@@ -617,75 +617,85 @@ export function App() {
 
       <main className="relative z-10 mx-auto max-w-[1440px] space-y-4 px-4 pt-4 sm:px-6">
         {/* Global Active Incident / Maintenance Banner (`/api/incidents` or WS stream) */}
-        {activeIncidents.length > 0 && activeIncKey !== dismissedIncKey && (
-          <div
-            className={cn(
-              "surface overflow-hidden px-4 py-2.5 text-xs",
-              activeIncidents.some((i) => (i.severity || "").toLowerCase() === "critical")
-                ? "border-danger/35 bg-danger/[0.06]"
-                : activeIncidents.every(
-                      (i) =>
-                        i.status.toLowerCase() === "maintenance" ||
-                        (i.severity || "").toLowerCase() === "maintenance",
-                    )
-                  ? "border-maint/35 bg-maint/[0.06]"
-                  : "border-warn/35 bg-warn/[0.06]",
-            )}
-          >
-            <div className="flex items-center justify-between gap-3">
-              <button
-                type="button"
-                onClick={() => setIncidentCollapsed((c) => !c)}
-                className="flex min-w-0 flex-1 items-center gap-2 text-left"
-              >
-                <IconAlert className="size-4 shrink-0 text-warn" />
-                <span className="rounded bg-warn/18 px-1.5 py-0.5 text-[10px] font-semibold text-warn">
-                  {activeIncidents[0].status === "maintenance" ? "计划维护" : "实时事件"}
-                </span>
-                <span className="truncate font-semibold text-foreground">{activeIncidents[0].title}</span>
-                {activeIncidents.length > 1 && (
-                  <span className="tnum shrink-0 text-[11px] text-muted-foreground">
-                    (+{activeIncidents.length - 1} 项)
+        {activeIncidents.length > 0 && activeIncKey !== dismissedIncKey && (() => {
+          const lo = (s?: string) => (s || "").toLowerCase()
+          const isMaint = (i: (typeof activeIncidents)[number]) => {
+            const st = lo(i.status)
+            return st === "scheduled" || st === "maintenance" || lo(i.severity) === "maintenance"
+          }
+          const first = activeIncidents[0]
+          const kind = activeIncidents.some((i) => lo(i.severity) === "critical")
+            ? 0
+            : activeIncidents.every(isMaint)
+              ? 1
+              : activeIncidents.every((i) => lo(i.severity) === "info")
+                ? 2
+                : 3
+          const [wrap, icon, badge, label] = (
+            [
+              ["border-danger/35 bg-danger/[0.06]", "text-danger", "bg-danger/16 text-danger", "严重故障"],
+              ["border-maint/35 bg-maint/[0.06]", "text-maint", "bg-maint/16 text-maint", "计划维护"],
+              ["border-brand/35 bg-brand/[0.06]", "text-brand", "bg-brand/14 text-brand", "常规通知"],
+              ["border-warn/35 bg-warn/[0.06]", "text-warn", "bg-warn/18 text-warn", lo(first.severity) === "warning" ? "部分降级" : "实时事件"],
+            ] as const
+          )[kind]
+          return (
+            <div className={cn("surface overflow-hidden px-4 py-2.5 text-xs", wrap)}>
+              <div className="flex items-center justify-between gap-3">
+                <button
+                  type="button"
+                  onClick={() => setIncidentCollapsed((c) => !c)}
+                  className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                >
+                  <IconAlert className={cn("size-4 shrink-0", icon)} />
+                  <span className={cn("rounded px-1.5 py-0.5 text-[10px] font-semibold", badge)}>
+                    {label}
                   </span>
-                )}
-                {incidentCollapsed ? (
-                  <IconChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
-                ) : (
-                  <IconChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
-                )}
-              </button>
-              <button
-                type="button"
-                title="隐藏当前事件提示"
-                onClick={() => {
-                  setDismissedIncKey(activeIncKey)
-                  try {
-                    sessionStorage.setItem("dismissed_incidents", activeIncKey)
-                  } catch {}
-                }}
-                className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
-              >
-                <IconX className="size-3.5" />
-              </button>
-            </div>
-
-            {!incidentCollapsed && (
-              <div className="mt-2 space-y-1.5 border-t border-border/60 pt-2">
-                {activeIncidents.map((inc) => {
-                  const body = incidentBody(inc)
-                  return (
-                    <div key={inc.id} className="leading-relaxed text-muted-foreground">
-                      {activeIncidents.length > 1 && (
-                        <span className="mr-1.5 font-semibold text-foreground">{inc.title}：</span>
-                      )}
-                      <span>{body || "运维团队正在跟进处理中。"}</span>
-                    </div>
-                  )
-                })}
+                  <span className="truncate font-semibold text-foreground">{first.title}</span>
+                  {activeIncidents.length > 1 && (
+                    <span className="tnum shrink-0 text-[11px] text-muted-foreground">
+                      (+{activeIncidents.length - 1} 项)
+                    </span>
+                  )}
+                  {incidentCollapsed ? (
+                    <IconChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
+                  ) : (
+                    <IconChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  title="隐藏当前事件提示"
+                  onClick={() => {
+                    setDismissedIncKey(activeIncKey)
+                    try {
+                      sessionStorage.setItem("dismissed_incidents", activeIncKey)
+                    } catch {}
+                  }}
+                  className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                >
+                  <IconX className="size-3.5" />
+                </button>
               </div>
-            )}
-          </div>
-        )}
+
+              {!incidentCollapsed && (
+                <div className="mt-2 space-y-1.5 border-t border-border/60 pt-2">
+                  {activeIncidents.map((inc) => {
+                    const body = incidentBody(inc)
+                    return (
+                      <div key={inc.id} className="leading-relaxed text-muted-foreground">
+                        {activeIncidents.length > 1 && (
+                          <span className="mr-1.5 font-semibold text-foreground">{inc.title}：</span>
+                        )}
+                        <span>{body || "运维团队正在跟进处理中。"}</span>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          )
+        })()}
 
         {/* Collapsible Site Notice Banner */}
         {showNotice && config && (

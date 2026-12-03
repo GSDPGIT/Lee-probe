@@ -16,6 +16,7 @@ use axum::Json;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use chrono::Utc;
+use ring::hmac;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
@@ -123,6 +124,27 @@ impl Throttle {
         }
     }
 
+    /// Atomically records a bounded attempt and reports whether it was admitted.
+    pub(crate) fn allow_attempt(&self, ip: IpAddr) -> bool {
+        self.allow_burst(ip, MAX_ATTEMPTS, self.window)
+    }
+
+    pub(crate) fn allow_burst(&self, ip: IpAddr, limit: u32, window: Duration) -> bool {
+        let ip = Self::key(ip);
+        let mut map = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        map.retain(|_, (_, since)| since.elapsed() < window);
+        if map.get(&ip).is_some_and(|(n, _)| *n >= limit) {
+            return false;
+        }
+        if !map.contains_key(&ip) && map.len() >= MAX_TRACKED_IPS {
+            if let Some(oldest) = map.iter().min_by_key(|(_, (_, since))| *since).map(|(k, _)| *k) {
+                map.remove(&oldest);
+            }
+        }
+        map.entry(ip).and_modify(|(n, _)| *n += 1).or_insert((1, Instant::now()));
+        true
+    }
+
     pub(crate) fn record_failure(&self, ip: IpAddr) {
         let ip = Self::key(ip);
         let mut map = self.seen.lock().unwrap_or_else(|e| e.into_inner());
@@ -144,10 +166,10 @@ impl Throttle {
 
 fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
     headers
-        .get(header::COOKIE)?
-        .to_str()
-        .ok()?
-        .split(';')
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|raw| raw.split(';'))
         .filter_map(|part| part.trim().split_once('='))
         .find(|(k, _)| *k == name)
         .map(|(_, v)| v.to_owned())
@@ -658,62 +680,113 @@ pub fn keep_listed(ids: &str, list: &str) -> String {
         .join(",")
 }
 
-/// Peer address, or the last hop in X-Forwarded-For when the request arrived
-/// through a local reverse proxy. Used for throttling and the sign-in
-/// notification, never for authorization.
-///
-/// The header is honoured only when the peer is itself local. Otherwise a
-/// caller could mint a fresh identity per request, bypassing the lockout and
-/// growing the throttle map without bound.
-///
-/// The last value is taken, not the first. Each documented proxy puts the
-/// address it observed last: nginx's `$proxy_add_x_forwarded_for` appends it to
-/// whatever the caller sent, and caddy's `reverse_proxy` replaces the header
-/// from a peer outside `trusted_proxies`. A value the caller supplies thus
-/// never reaches the tail. Reading the head would return control of the
-/// lockout to the caller: rotating the header makes every attempt a fresh
-/// address, and writing the operator's address locks them out of the sign-in
-/// page.
-///
-/// A second trusted proxy in front of the local one places its own address at
-/// the tail instead. No single value in this header identifies the client, so
-/// such a deployment must have its edge write the client address.
-///
-/// With `origin_cdn_only` on, the operator states that nothing but a CDN or
-/// tunnel can reach the hub, and the peer no longer matters: the visitor is
-/// `CF-Connecting-IP`, which Cloudflare overwrites, else the rightmost public
-/// address in `X-Forwarded-For`, past any private hops a local proxy appended.
-/// Rightmost, because a CDN appends what it saw and everything before that is
-/// the caller's. Behind a public proxy of the operator's own the tail is still
-/// that proxy's address, which its realip setting turns into the visitor. The
-/// operator's statement is theirs to have made true -- a tunnel with no public
-/// port, a secret header the CDN adds and the proxy requires -- and with it
-/// untrue the caller writes its own address and the lockout means nothing.
-///
-/// Both addresses are canonicalized: the default dual-stack `[::]` listener
-/// reports IPv4 peers, 127.0.0.1 included, as `::ffff:a.b.c.d`, which no IPv6
-/// range below recognizes as local.
+/// Uses the transport peer by default. A proxy address is trusted only when
+/// `origin_cdn_only` is enabled, the process has an attestation key, and the
+/// proxy supplies a valid HMAC over its trusted client address. This prevents
+/// caller-controlled forwarding headers from choosing a throttle identity.
+pub fn proxy_ip_secret_from_env() -> Option<String> {
+    let secret = std::env::var("MONITOR_TRUSTED_PROXY_SECRET").ok()?;
+    if secret.is_empty() {
+        return None;
+    }
+    if secret.trim().len() < 32 {
+        warn!("MONITOR_TRUSTED_PROXY_SECRET must contain at least 32 bytes; forwarded client IP headers will be ignored");
+        return None;
+    }
+    Some(secret)
+}
+
+fn trusted_proxy_ips() -> &'static [IpAddr] {
+    static PROXIES: std::sync::OnceLock<Vec<IpAddr>> = std::sync::OnceLock::new();
+    PROXIES.get_or_init(|| {
+        std::env::var("MONITOR_TRUSTED_PROXY_IPS")
+            .unwrap_or_default()
+            .split(',')
+            .filter_map(|part| part.trim().parse::<IpAddr>().ok().map(IpAddr::to_canonical))
+            .collect()
+    })
+}
+
+fn forwarded_client_ip(headers: &HeaderMap, trusted: &[IpAddr]) -> Option<IpAddr> {
+    if let Some(ip) = headers
+        .get("cf-connecting-ip")
+        .and_then(|v| v.to_str().ok())
+        .and_then(entry)
+        .map(IpAddr::to_canonical)
+        .filter(|ip| !trusted.contains(ip))
+    {
+        return Some(ip);
+    }
+    let chain: Vec<IpAddr> = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|line| line.split(','))
+        .filter_map(entry)
+        .map(IpAddr::to_canonical)
+        .collect();
+    chain.into_iter().rev().find(|ip| !trusted.contains(ip))
+}
+
+fn proxy_ip_attestation_message(ip: IpAddr) -> String {
+    format!("lee-probe-client-ip-v1:{}", ip.to_canonical())
+}
+
+#[cfg(test)]
+fn proxy_client_ip_signature(secret: &str, ip: IpAddr) -> String {
+    let key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes());
+    hex::encode(hmac::sign(&key, proxy_ip_attestation_message(ip).as_bytes()).as_ref())
+}
+
+fn proxy_client_ip(headers: &HeaderMap, expected_secret: &str) -> Option<IpAddr> {
+    let mut ip_values = headers.get_all("x-lee-probe-client-ip").iter();
+    let client_ip = ip_values
+        .next()?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse::<IpAddr>()
+        .ok()?
+        .to_canonical();
+    if ip_values.next().is_some() {
+        return None;
+    }
+
+    let mut signature_values = headers.get_all("x-lee-probe-client-ip-signature").iter();
+    let signature = signature_values.next()?.to_str().ok()?.trim();
+    if signature_values.next().is_some()
+        || signature.len() != 64
+        || !signature.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return None;
+    }
+    let signature = hex::decode(signature).ok()?;
+    let key = hmac::Key::new(hmac::HMAC_SHA256, expected_secret.as_bytes());
+    hmac::verify(
+        &key,
+        proxy_ip_attestation_message(client_ip).as_bytes(),
+        &signature,
+    )
+    .ok()?;
+    Some(client_ip)
+}
+
 pub fn client_ip(app: &crate::App, headers: &HeaderMap, peer: IpAddr) -> IpAddr {
+    let peer = peer.to_canonical();
     if app.db.get("origin_cdn_only").as_deref() == Some("on") {
-        let visitor = written(headers, "cf-connecting-ip").next();
-        if let Some(ip) = visitor.or_else(|| written(headers, "x-forwarded-for").last()) {
+        if let Some(secret) = app.proxy_ip_secret.as_deref() {
+            if let Some(ip) = proxy_client_ip(headers, secret) {
+                return ip;
+            }
+        }
+    }
+    let trusted = trusted_proxy_ips();
+    if !trusted.is_empty() && trusted.contains(&peer) {
+        if let Some(ip) = forwarded_client_ip(headers, trusted) {
             return ip;
         }
     }
-    let peer = peer.to_canonical();
-    if !behind_local_proxy(peer) {
-        return peer;
-    }
-    // The last line: a proxy that adds a line of its own, HAProxy's
-    // `option forwardfor` for one, leaves the caller's lines ahead of it.
-    headers
-        .get_all("x-forwarded-for")
-        .iter()
-        .next_back()
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.rsplit(',').next())
-        .and_then(entry)
-        .map_or(peer, |ip| ip.to_canonical())
+    peer
 }
 
 /// One entry of a forwarding header. Some proxies, Azure's gateways among
@@ -745,10 +818,7 @@ fn written<'a>(headers: &'a HeaderMap, name: &str) -> impl Iterator<Item = IpAdd
 /// its country falls back to. Called only once the node's token has checked out.
 ///
 /// What a proxy in front of the hub says, believed: `CF-Connecting-IP` if there
-/// is one, else the first public address in `X-Forwarded-For`, which is where a
-/// CDN puts the address it received the connection from. Behind a CDN,
-/// `client, edge` is thus the client with nothing configured, where
-/// [`client_ip`] sees the edge.
+/// is one, else the first public address in `X-Forwarded-For`.
 ///
 /// That would be no way to read a throttle's key, which anyone can write to
 /// lock others out or to slip past a lockout. Here a forged value costs the
@@ -760,19 +830,6 @@ pub fn node_ip(app: &crate::App, headers: &HeaderMap, peer: IpAddr) -> IpAddr {
     written_by_proxy
         .or_else(|| written(headers, "x-forwarded-for").next())
         .unwrap_or_else(|| client_ip(app, headers, peer))
-}
-
-/// Loopback or a private network, where a reverse proxy resides.
-fn behind_local_proxy(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
-        // Unique-local (fc00::/7) and link-local (fe80::/10); the stable
-        // standard library provides no predicate for either.
-        IpAddr::V6(v6) => {
-            let head = v6.segments()[0];
-            v6.is_loopback() || head & 0xfe00 == 0xfc00 || head & 0xffc0 == 0xfe80
-        }
-    }
 }
 
 pub(crate) fn constant_eq(a: &[u8], b: &[u8]) -> bool {
@@ -1520,8 +1577,14 @@ pub async fn delete_passkey(
 
 pub async fn passkey_login_start(
     State(app): State<crate::Shared>,
+    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
     headers: HeaderMap,
 ) -> Response {
+    static PASSKEY_START_RATE: std::sync::OnceLock<Throttle> = std::sync::OnceLock::new();
+    let ip = client_ip(&app, &headers, peer.ip());
+    if !PASSKEY_START_RATE.get_or_init(Default::default).allow_burst(ip, 20, Duration::from_secs(60)) {
+        return answer(StatusCode::TOO_MANY_REQUESTS, "请求通行密钥登录过于频繁，请稍后再试");
+    }
     if !app.db.has_passkeys() {
         return answer(StatusCode::PRECONDITION_FAILED, "没有注册通行密钥");
     }
@@ -1659,7 +1722,7 @@ fn oidc_redirect_uri(app: &App, headers: &HeaderMap) -> Result<String> {
     Ok(format!("{scheme}://{raw_host}/api/auth/oidc/callback"))
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct OidcProvider {
     issuer: String,
     authorization_endpoint: String,
@@ -1704,6 +1767,17 @@ async fn oidc_provider(app: &App) -> Result<OidcProvider> {
     let issuer = app.db.auth_setting("oidc_issuer")?.unwrap_or_default();
     let issuer = issuer.trim();
     let configured = oidc_issuer_url(issuer).context("bad OIDC issuer")?;
+    static DISCOVERY_CACHE: std::sync::OnceLock<Mutex<Option<(String, Instant, OidcProvider)>>> =
+        std::sync::OnceLock::new();
+    let cache = DISCOVERY_CACHE.get_or_init(Mutex::default);
+    {
+        let guard = crate::db::lock(cache);
+        if let Some((cached_issuer, at, provider)) = guard.as_ref() {
+            if cached_issuer == issuer && at.elapsed() < Duration::from_secs(60) {
+                return Ok(provider.clone());
+            }
+        }
+    }
     let discovery = oidc_endpoint(&format!("{}/.well-known/openid-configuration", configured.as_str().trim_end_matches('/')))?;
     let metadata: OidcProvider = oidc_json(crate::egress::public_client()?.get(discovery)).await?;
     if metadata.issuer != issuer {
@@ -1712,10 +1786,20 @@ async fn oidc_provider(app: &App) -> Result<OidcProvider> {
     for endpoint in [&metadata.authorization_endpoint, &metadata.token_endpoint, &metadata.jwks_uri] {
         oidc_endpoint(endpoint)?;
     }
+    *crate::db::lock(cache) = Some((issuer.to_owned(), Instant::now(), metadata.clone()));
     Ok(metadata)
 }
 
-pub async fn oidc_start(State(app): State<crate::Shared>, headers: HeaderMap) -> Response {
+pub async fn oidc_start(
+    State(app): State<crate::Shared>,
+    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    static OIDC_START_RATE: std::sync::OnceLock<Throttle> = std::sync::OnceLock::new();
+    let ip = client_ip(&app, &headers, peer.ip());
+    if !OIDC_START_RATE.get_or_init(Default::default).allow_burst(ip, 20, Duration::from_secs(60)) {
+        return answer(StatusCode::TOO_MANY_REQUESTS, "正在进行的 OIDC 登录过多，请稍后再试");
+    }
     if !oidc_enabled(&app) {
         return answer(StatusCode::PRECONDITION_FAILED, "OIDC 需要 HTTPS 发行者、客户端凭据及非空的管理员 sub 名单");
     }
@@ -2358,57 +2442,54 @@ mod tests {
     }
 
     #[test]
-    fn forwarded_header_is_trusted_only_behind_a_local_proxy() {
+    fn proxy_client_addresses_require_a_single_valid_ip_signature() {
         let ip = |s: &str| s.parse::<IpAddr>().unwrap();
-        let app = crate::App::for_test(crate::db::Db::open(":memory:").unwrap());
+        let mut app = crate::App::for_test(crate::db::Db::open(":memory:").unwrap());
+        let secret = "proxy-attestation-key-with-at-least-32-bytes";
+        app.proxy_ip_secret = Some(secret.into());
+        app.db.set("origin_cdn_only", "on").unwrap();
         let xff = |v: &str| {
             let mut h = HeaderMap::new();
             h.insert("x-forwarded-for", v.parse().unwrap());
             h
         };
+        let attested = |secret: &str, address: &str| {
+            let address = ip(address);
+            let mut headers = HeaderMap::new();
+            headers.insert("x-lee-probe-client-ip", address.to_string().parse().unwrap());
+            headers.insert(
+                "x-lee-probe-client-ip-signature",
+                proxy_client_ip_signature(secret, address).parse().unwrap(),
+            );
+            headers
+        };
 
-        // Nothing arrived with the request: the proxy appended the single
-        // address it observed, which is the entire header.
-        assert_eq!(client_ip(&app, &xff("198.51.100.9"), ip("127.0.0.1")).to_string(), "198.51.100.9");
-
-        // The caller supplied a header of its own. Both documented proxies
-        // append, so the fabricated value sits at the head and the proxy's
-        // observation at the tail; reading the head would let a caller choose its
-        // own throttle bucket each request, or claim the operator's address.
+        let peer = ip("127.0.0.1");
         let forged = xff("10.0.0.2, 198.51.100.9");
-        for peer in ["127.0.0.1", "10.0.0.1", "::1", "fd00::1", "fe80::1"] {
-            assert_eq!(client_ip(&app, &forged, ip(peer)).to_string(), "198.51.100.9", "{peer}");
-        }
+        assert_eq!(client_ip(&app, &forged, peer), peer, "forwarding headers alone are ignored");
+        assert_eq!(client_ip(&app, &attested("wrong-proxy-attestation-key-that-is-long-enough", "198.51.100.9"), peer), peer);
+        assert_eq!(client_ip(&app, &attested(secret, "198.51.100.9"), peer), ip("198.51.100.9"));
 
-        // A dual-stack `[::]` listener reports an IPv4 proxy as `::ffff:a.b.c.d`,
-        // which is the same local peer.
-        assert_eq!(client_ip(&app, &forged, ip("::ffff:172.18.0.4")).to_string(), "198.51.100.9");
-        assert_eq!(client_ip(&app, &HeaderMap::new(), ip("::ffff:203.0.113.5")), ip("203.0.113.5"));
+        let mut duplicate_signature = attested(secret, "198.51.100.9");
+        let signature = proxy_client_ip_signature(secret, ip("198.51.100.9"));
+        duplicate_signature.append("x-lee-probe-client-ip-signature", signature.parse().unwrap());
+        assert_eq!(client_ip(&app, &duplicate_signature, peer), peer);
+        let mut duplicate_address = attested(secret, "198.51.100.9");
+        duplicate_address.append("x-lee-probe-client-ip", "198.51.100.10".parse().unwrap());
+        assert_eq!(client_ip(&app, &duplicate_address, peer), peer);
+        let mut mismatched_address = attested(secret, "198.51.100.9");
+        mismatched_address.insert("x-lee-probe-client-ip", "198.51.100.10".parse().unwrap());
+        assert_eq!(client_ip(&app, &mismatched_address, peer), peer);
 
-        // A proxy that adds a line of its own puts it after the caller's.
-        let mut lines = HeaderMap::new();
-        lines.append("x-forwarded-for", "10.0.0.2".parse().unwrap());
-        lines.append("x-forwarded-for", "198.51.100.9".parse().unwrap());
-        assert_eq!(client_ip(&app, &lines, ip("127.0.0.1")).to_string(), "198.51.100.9");
+        app.db.set("origin_cdn_only", "off").unwrap();
+        assert_eq!(client_ip(&app, &attested(secret, "198.51.100.9"), peer), peer);
 
-        // Directly from the internet the entire header is caller-supplied, and
-        // honouring any part of it bypasses the lockout.
-        assert_eq!(client_ip(&app, &forged, ip("203.0.113.5")), ip("203.0.113.5"));
-        assert_eq!(client_ip(&app, &forged, ip("2001:db8::5")), ip("2001:db8::5"));
-        // No header at all: the peer address is used.
-        assert_eq!(client_ip(&app, &HeaderMap::new(), ip("10.0.0.1")), ip("10.0.0.1"));
-
-        // Cloudflare in front of the local proxy: the tail is its edge. The
-        // throttle stays on it, as anyone on Cloudflare's network can write
-        // CF-Connecting-IP; a node's address follows the header.
+        // Node geolocation may use its reported forwarding headers. They never
+        // participate in authentication or subscription rate-limit identities.
         let mut edge = xff("10.0.0.2, 203.0.113.7, 162.158.88.126");
         edge.insert("cf-connecting-ip", "::ffff:203.0.113.7".parse().unwrap());
-        assert_eq!(client_ip(&app, &edge, ip("127.0.0.1")), ip("162.158.88.126"));
         assert_eq!(node_ip(&app, &edge, ip("127.0.0.1")), ip("203.0.113.7"));
-        // Without the header a node's address is the first public one in the
-        // list, private hops ahead of it passed over.
         assert_eq!(node_ip(&app, &forged, ip("127.0.0.1")), ip("198.51.100.9"));
-        // And with no proxy to speak of, there is nothing else to go by.
         assert_eq!(node_ip(&app, &HeaderMap::new(), ip("203.0.113.5")), ip("203.0.113.5"));
         assert_eq!(node_ip(&app, &xff("10.0.0.2"), ip("203.0.113.5")), ip("203.0.113.5"));
     }
@@ -2425,53 +2506,44 @@ mod tests {
         for peer in ["127.0.0.1", "10.0.0.1", "162.158.88.126"] {
             assert_eq!(node_ip(&app, &h, ip(peer)), ip("198.51.100.77"), "{peer}");
         }
-        assert_eq!(client_ip(&app, &h, ip("127.0.0.1")), ip("162.158.88.126"));
+        assert_eq!(client_ip(&app, &h, ip("127.0.0.1")), ip("127.0.0.1"));
         assert_eq!(client_ip(&app, &h, ip("162.158.88.126")), ip("162.158.88.126"));
         // A list with nothing public in it falls back to the throttle's rule.
         let mut junk = HeaderMap::new();
         junk.insert("x-forwarded-for", "nonsense, 10.0.0.9".parse().unwrap());
-        assert_eq!(node_ip(&app, &junk, ip("127.0.0.1")), ip("10.0.0.9"));
+        assert_eq!(node_ip(&app, &junk, ip("127.0.0.1")), ip("127.0.0.1"));
     }
 
     /// With the origin declared reachable by a CDN only, the visitor is what the
     /// CDN wrote, and what the caller put ahead of it never chooses the key.
     #[test]
-    fn with_the_origin_declared_cdn_only_the_visitor_is_the_address() {
+    fn origin_cdn_only_uses_a_visitor_only_with_a_valid_proxy_signature() {
         let ip = |s: &str| s.parse::<IpAddr>().unwrap();
-        let app = crate::App::for_test(crate::db::Db::open(":memory:").unwrap());
+        let mut app = crate::App::for_test(crate::db::Db::open(":memory:").unwrap());
+        let secret = "another-proxy-attestation-key-with-at-least-32-bytes";
+        app.proxy_ip_secret = Some(secret.into());
         let xff = |v: &str| {
             let mut h = HeaderMap::new();
             h.insert("x-forwarded-for", v.parse().unwrap());
             h
         };
-        // A tunnel, then the local proxy that appended the tunnel's address,
-        // behind a caller-written prefix: the CDN's entry is the one to take.
+        // Forwarding headers without a valid signature are ignored.
         let tunnel = xff("192.0.2.1, 198.51.100.77, 127.0.0.1");
-        // Off, and not set at all, is the strict rule.
         assert_eq!(client_ip(&app, &tunnel, ip("127.0.0.1")), ip("127.0.0.1"));
         app.db.set("origin_cdn_only", "off").unwrap();
         assert_eq!(client_ip(&app, &tunnel, ip("127.0.0.1")), ip("127.0.0.1"));
 
         app.db.set("origin_cdn_only", "on").unwrap();
-        for peer in ["127.0.0.1", "10.0.0.1", "162.158.88.126"] {
-            assert_eq!(client_ip(&app, &tunnel, ip(peer)), ip("198.51.100.77"), "{peer}");
-        }
-        // The tunnel straight into the hub.
-        assert_eq!(client_ip(&app, &xff("192.0.2.1, 198.51.100.77"), ip("127.0.0.1")), ip("198.51.100.77"));
-        // Cloudflare writes the header itself, whatever the list says.
-        let mut cf = xff("192.0.2.1, 198.51.100.77, 162.158.88.126");
-        cf.insert("cf-connecting-ip", "198.51.100.88".parse().unwrap());
-        assert_eq!(client_ip(&app, &cf, ip("127.0.0.1")), ip("198.51.100.88"));
-        // A private value there is not a visitor.
-        cf.insert("cf-connecting-ip", "127.0.0.1".parse().unwrap());
-        assert_eq!(client_ip(&app, &cf, ip("127.0.0.1")), ip("162.158.88.126"));
-        // A CDN edge that is the proxy's peer is the tail, and stays one bucket.
-        let edge = xff("192.0.2.1, 198.51.100.77, 162.158.88.126");
-        assert_eq!(client_ip(&app, &edge, ip("127.0.0.1")), ip("162.158.88.126"));
-        // Nothing written: the peer, as ever.
-        assert_eq!(client_ip(&app, &HeaderMap::new(), ip("203.0.113.5")), ip("203.0.113.5"));
-        // The cost of saying it falsely.
-        assert_eq!(client_ip(&app, &xff("192.0.2.1"), ip("203.0.113.5")), ip("192.0.2.1"));
+        let mut proxy = HeaderMap::new();
+        proxy.insert("x-lee-probe-client-ip", "198.51.100.77".parse().unwrap());
+        proxy.insert(
+            "x-lee-probe-client-ip-signature",
+            proxy_client_ip_signature(secret, ip("198.51.100.77")).parse().unwrap(),
+        );
+        proxy.insert("x-forwarded-for", "192.0.2.1, 162.158.88.126".parse().unwrap());
+        assert_eq!(client_ip(&app, &proxy, ip("127.0.0.1")), ip("198.51.100.77"));
+        assert_eq!(client_ip(&app, &proxy, ip("162.158.88.126")), ip("198.51.100.77"));
+        assert_eq!(client_ip(&app, &tunnel, ip("162.158.88.126")), ip("162.158.88.126"));
     }
 
     #[test]
@@ -2705,7 +2777,7 @@ mod tests {
         assert!(app.db.has_passkeys());
 
         // 2. Start login & sign real ES256 assertion
-        let login_start = passkey_login_start(State(app.clone()), headers.clone()).await;
+        let login_start = passkey_login_start(State(app.clone()), peer(), headers.clone()).await;
         let login_json: serde_json::Value =
             serde_json::from_slice(&axum::body::to_bytes(login_start.into_body(), 4096).await.unwrap()).unwrap();
         let login_challenge = login_json["challenge"].as_str().unwrap();
@@ -2742,7 +2814,7 @@ mod tests {
         assert!(login_fin.headers().get(header::SET_COOKIE).is_some());
 
         // 3. Replay / rolled-back signCount (= 2 again) must be rejected
-        let login_start2 = passkey_login_start(State(app.clone()), headers.clone()).await;
+        let login_start2 = passkey_login_start(State(app.clone()), peer(), headers.clone()).await;
         let ch2 = serde_json::from_slice::<serde_json::Value>(
             &axum::body::to_bytes(login_start2.into_body(), 4096).await.unwrap(),
         )

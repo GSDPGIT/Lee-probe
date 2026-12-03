@@ -483,8 +483,8 @@ function UserFormDialog({
     const cleanUser = username.trim()
     if (!cleanUser) return toast.error("请填写子账号用户名")
     if (cleanUser.toLowerCase() === "admin") return toast.error("admin 为主控保留标识，请使用其它子账号用户名")
-    if (!isEdit && password.length < 8) return toast.error("子账号初始密码至少需要 8 位")
-    if (isEdit && password !== "" && password.length < 8) return toast.error("新密码至少需要 8 位（留空则保持不变）")
+    if (!isEdit && password.length < 10) return toast.error("子账号初始密码至少需要 10 位")
+    if (isEdit && password !== "" && password.length < 10) return toast.error("新密码至少需要 10 位（留空则保持不变）")
 
     const allowed_groups = role === "admin" ? "" : normalizeGroupsCsv(groupsCsv)
     setSaving(true)
@@ -537,13 +537,13 @@ function UserFormDialog({
                 placeholder="例如：ops-asia"
               />
             </Field>
-            <Field label={isEdit ? "重置密码（可选）" : "初始密码"} hint={isEdit ? "留空保持原密码不变" : "至少 8 位"}>
+            <Field label={isEdit ? "重置密码（可选）" : "初始密码"} hint={isEdit ? "留空保持原密码不变；修改时至少 10 位" : "至少 10 位"}>
               <Input
                 type="password"
                 autoComplete="new-password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder={isEdit ? "••••••••" : "至少 8 位密码"}
+                placeholder={isEdit ? "••••••••••" : "至少 10 位密码"}
               />
             </Field>
           </div>

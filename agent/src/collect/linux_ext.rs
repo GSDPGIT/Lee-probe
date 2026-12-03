@@ -10,7 +10,7 @@ use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use super::hw_parsers::{
@@ -33,7 +33,67 @@ const SOCKET_CANDIDATES: &[&str] = &[
 
 type ExtSample = (Option<u64>, Option<u64>, Vec<ContainerInfo>, Vec<GpuInfo>, Vec<SmartInfo>);
 
+#[derive(Default, Clone)]
+struct ExtSnapshot {
+    containers_running: Option<u64>,
+    containers_total: Option<u64>,
+    containers: Vec<ContainerInfo>,
+    gpus: Vec<GpuInfo>,
+    smart: Vec<SmartInfo>,
+}
+
 pub(super) struct ExtCollector {
+    snapshot: Arc<Mutex<ExtSnapshot>>,
+}
+
+impl ExtCollector {
+    pub(super) fn new(host_cores: u32) -> Self {
+        let snapshot = Arc::new(Mutex::new(ExtSnapshot::default()));
+        let sink = Arc::downgrade(&snapshot);
+        if let Err(err) = std::thread::Builder::new()
+            .name("linux-hw".into())
+            .spawn(move || ext_worker(host_cores, sink))
+        {
+            eprintln!("cannot start Linux hardware worker: {err}");
+        }
+        Self { snapshot }
+    }
+
+    pub(super) fn sample(&mut self, _now: Instant) -> ExtSample {
+        let Ok(g) = self.snapshot.lock() else {
+            return (None, None, Vec::new(), Vec::new(), Vec::new());
+        };
+        (
+            g.containers_running,
+            g.containers_total,
+            g.containers.clone(),
+            g.gpus.clone(),
+            g.smart.clone(),
+        )
+    }
+}
+
+fn ext_worker(host_cores: u32, sink: Weak<Mutex<ExtSnapshot>>) {
+    let mut sampler = LinuxExtSampler::new(host_cores);
+    while sink.strong_count() > 0 {
+        let snap = sampler.poll(Instant::now());
+        let Some(shared) = sink.upgrade() else {
+            return;
+        };
+        if let Ok(mut state) = shared.lock() {
+            *state = snap;
+        }
+        drop(shared);
+        for _ in 0..10 {
+            if sink.strong_count() == 0 {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
+}
+
+struct LinuxExtSampler {
     max_cpu_pct: f64,
     last_containers_at: Option<Instant>,
     containers_running: Option<u64>,
@@ -48,8 +108,8 @@ pub(super) struct ExtCollector {
     buf: String,
 }
 
-impl ExtCollector {
-    pub(super) fn new(host_cores: u32) -> Self {
+impl LinuxExtSampler {
+    fn new(host_cores: u32) -> Self {
         Self {
             max_cpu_pct: f64::from(host_cores.max(1)) * 100.0,
             last_containers_at: None,
@@ -66,7 +126,7 @@ impl ExtCollector {
         }
     }
 
-    pub(super) fn sample(&mut self, now: Instant) -> ExtSample {
+    fn poll(&mut self, now: Instant) -> ExtSnapshot {
         if self.last_containers_at.is_none_or(|t| now.saturating_duration_since(t) >= CONTAINER_TTL) {
             self.refresh_containers(now);
             self.last_containers_at = Some(now);
@@ -79,13 +139,13 @@ impl ExtCollector {
             self.smart = collect_linux_smart();
             self.last_smart_at = Some(now);
         }
-        (
-            self.containers_running,
-            self.containers_total,
-            self.containers.clone(),
-            self.gpus.clone(),
-            self.smart.clone(),
-        )
+        ExtSnapshot {
+            containers_running: self.containers_running,
+            containers_total: self.containers_total,
+            containers: self.containers.clone(),
+            gpus: self.gpus.clone(),
+            smart: self.smart.clone(),
+        }
     }
 
     fn refresh_containers(&mut self, now: Instant) {

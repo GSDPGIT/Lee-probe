@@ -190,9 +190,11 @@ async fn sync_cloudflare(
     let list_resp: serde_json::Value =
         tokio::time::timeout(DDNS_TIMEOUT, http.get(&list_url).bearer_auth(token.trim()).send())
             .await
-            .map_err(|_| anyhow!("Cloudflare API timeout"))??
+            .map_err(|_| anyhow!("Cloudflare API timeout"))?
+            .map_err(|e| e.without_url())?
             .json()
-            .await?;
+            .await
+            .map_err(|e| e.without_url())?;
 
     if list_resp.get("success").and_then(|v| v.as_bool()) != Some(true) {
         bail!("Cloudflare 查询记录失败");
@@ -225,9 +227,11 @@ async fn sync_cloudflare(
             http.put(&put_url).bearer_auth(token.trim()).json(&body).send(),
         )
         .await
-        .map_err(|_| anyhow!("Cloudflare update timeout"))??
+        .map_err(|_| anyhow!("Cloudflare update timeout"))?
+        .map_err(|e| e.without_url())?
         .json()
-        .await?;
+        .await
+        .map_err(|e| e.without_url())?;
         if upd.get("success").and_then(|v| v.as_bool()) != Some(true) {
             bail!("Cloudflare 更新记录失败");
         }
@@ -248,9 +252,11 @@ async fn sync_cloudflare(
             http.post(&post_url).bearer_auth(token.trim()).json(&body).send(),
         )
         .await
-        .map_err(|_| anyhow!("Cloudflare create timeout"))??
+        .map_err(|_| anyhow!("Cloudflare create timeout"))?
+        .map_err(|e| e.without_url())?
         .json()
-        .await?;
+        .await
+        .map_err(|e| e.without_url())?;
         if created.get("success").and_then(|v| v.as_bool()) != Some(true) {
             bail!("Cloudflare 创建记录失败");
         }
@@ -279,9 +285,11 @@ async fn sync_dnspod(
         http.post("https://dnsapi.cn/Record.List").form(&list_form).send(),
     )
     .await
-    .map_err(|_| anyhow!("DNSPod timeout"))??
+    .map_err(|_| anyhow!("DNSPod timeout"))?
+    .map_err(|e| e.without_url())?
     .json()
-    .await?;
+    .await
+    .map_err(|e| e.without_url())?;
 
     let existing = list_resp.get("records").and_then(|v| v.as_array()).and_then(|arr| arr.first());
 
@@ -306,9 +314,11 @@ async fn sync_dnspod(
             http.post("https://dnsapi.cn/Record.Modify").form(&mod_form).send(),
         )
         .await
-        .map_err(|_| anyhow!("DNSPod modify timeout"))??
+        .map_err(|_| anyhow!("DNSPod modify timeout"))?
+        .map_err(|e| e.without_url())?
         .json()
-        .await?;
+        .await
+        .map_err(|e| e.without_url())?;
         if upd.pointer("/status/code").and_then(|v| v.as_str()) != Some("1") {
             bail!("DNSPod 修改记录失败");
         }
@@ -327,9 +337,11 @@ async fn sync_dnspod(
             http.post("https://dnsapi.cn/Record.Create").form(&create_form).send(),
         )
         .await
-        .map_err(|_| anyhow!("DNSPod create timeout"))??
+        .map_err(|_| anyhow!("DNSPod create timeout"))?
+        .map_err(|e| e.without_url())?
         .json()
-        .await?;
+        .await
+        .map_err(|e| e.without_url())?;
         if created.pointer("/status/code").and_then(|v| v.as_str()) != Some("1") {
             bail!("DNSPod 创建记录失败");
         }
@@ -365,9 +377,11 @@ async fn sync_aliyun(
     let url1 = format!("https://alidns.aliyuncs.com/?{query1}");
     let desc: serde_json::Value = tokio::time::timeout(DDNS_TIMEOUT, http.get(&url1).send())
         .await
-        .map_err(|_| anyhow!("Aliyun DNS timeout"))??
+        .map_err(|_| anyhow!("Aliyun DNS timeout"))?
+        .map_err(|e| e.without_url())?
         .json()
-        .await?;
+        .await
+        .map_err(|e| e.without_url())?;
 
     if let Some(code) = desc.get("Code").and_then(|v| v.as_str()) {
         bail!("阿里云查询失败: {code}");
@@ -416,9 +430,11 @@ async fn sync_aliyun(
     let url2 = format!("https://alidns.aliyuncs.com/?{query2}");
     let upd: serde_json::Value = tokio::time::timeout(DDNS_TIMEOUT, http.get(&url2).send())
         .await
-        .map_err(|_| anyhow!("Aliyun DNS update timeout"))??
+        .map_err(|_| anyhow!("Aliyun DNS update timeout"))?
+        .map_err(|e| e.without_url())?
         .json()
-        .await?;
+        .await
+        .map_err(|e| e.without_url())?;
     if let Some(code) = upd.get("Code").and_then(|v| v.as_str()) {
         bail!("阿里云更新失败: {code}");
     }
@@ -448,7 +464,8 @@ async fn sync_webhook(
     let resp = if raw_tpl.contains("{{ip}}") || raw_tpl.contains("{{ipv4}}") || raw_tpl.contains("{{ipv6}}") {
         tokio::time::timeout(DDNS_TIMEOUT, http.get(endpoint.clone()).send())
             .await
-            .map_err(|_| anyhow!("Webhook DDNS timeout"))??
+            .map_err(|_| anyhow!("Webhook DDNS timeout"))?
+            .map_err(|e| e.without_url())?
     } else {
         let payload = serde_json::json!({
             "domain": record_name.trim(),
@@ -459,7 +476,8 @@ async fn sync_webhook(
         });
         tokio::time::timeout(DDNS_TIMEOUT, http.post(endpoint).json(&payload).send())
             .await
-            .map_err(|_| anyhow!("Webhook DDNS timeout"))??
+            .map_err(|_| anyhow!("Webhook DDNS timeout"))?
+            .map_err(|e| e.without_url())?
     };
     if !resp.status().is_success() {
         bail!("Webhook DDNS 返回 HTTP {}", resp.status().as_u16());
@@ -648,7 +666,7 @@ fn validate_ddns_body(b: DdnsRuleBody, is_create: bool) -> Result<DdnsRuleInput,
                 .replace("{{ipv6}}", "2606:4700::1")
                 .replace("{{domain}}", &record_name)
                 .replace("{{type}}", "A");
-            if !crate::notify::valid_public_https_url(&probe) {
+            if crate::egress::public_https_url(probe.trim()).is_none() {
                 return Err(answer(StatusCode::BAD_REQUEST, "Webhook DDNS 仅支持公网 HTTPS 地址"));
             }
         }

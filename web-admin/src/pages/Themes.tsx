@@ -247,9 +247,9 @@ export function Themes() {
     }
   }
 
-  // Only a theme whose manifest names a GitHub repository has a source to update
-  // from; the hub refuses anything else, and this merely hides the button.
-  const updatable = (theme: Theme) => theme.url.startsWith("https://github.com/")
+  // Only a non-builtin theme whose manifest names a GitHub repository has a
+  // source to update from; the built-in theme ships embedded in monitor-hub.
+  const updatable = (theme: Theme) => !theme.builtin && theme.url.startsWith("https://github.com/")
 
   async function update(theme: Theme) {
     setBusy(`update:${theme.short}`)

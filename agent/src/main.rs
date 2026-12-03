@@ -1455,11 +1455,11 @@ mod tests {
     #[test]
     fn a_second_connection_is_wanted_only_for_a_private_address_in_the_other_family() {
         assert_eq!(glimpse_family(false, "10.0.0.5", "fd00::5"), Some(true));
-        assert_eq!(glimpse_family(false, "203.0.113.5", "fd42::1"), Some(true));
-        assert_eq!(glimpse_family(false, "10.0.0.5", "2001:db8::5"), None);
+        assert_eq!(glimpse_family(false, "1.1.1.1", "fd42::1"), Some(true));
+        assert_eq!(glimpse_family(false, "10.0.0.5", "2001:db8::5"), Some(true));
         assert_eq!(glimpse_family(false, "10.0.0.5", ""), None);
-        assert_eq!(glimpse_family(true, "10.0.0.5", "2001:db8::5"), Some(false));
-        assert_eq!(glimpse_family(true, "203.0.113.5", "2001:db8::5"), None);
+        assert_eq!(glimpse_family(true, "10.0.0.5", "2606:4700:4700::1111"), Some(false));
+        assert_eq!(glimpse_family(true, "1.1.1.1", "2001:db8::5"), None);
         assert_eq!(glimpse_family(true, "", "2001:db8::5"), None);
     }
 

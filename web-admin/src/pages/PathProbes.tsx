@@ -44,7 +44,7 @@ function rowStatus(step: PathProbeStep, outcome: PathProbeOutcome) {
       if (error) return { text: error, failed: true }
       const present = step.request.mode === "download"
         ? formatProbeSpeed(measurement) !== "—"
-        : formatProbeRtt(measurement.end_to_end_us) !== "—" && formatProbeRtt(measurement.exit_rtt_us) !== "—"
+        : formatProbeRtt(measurement.end_to_end_us) !== "—"
       return present ? { text: "已完成", failed: false } : { text: "未取得完整测量值", failed: true }
     }
   }

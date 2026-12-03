@@ -769,35 +769,6 @@ fn record_delivery(app: &App, channel: &Channel, note: &Note, outcome: &Result<u
     }
 }
 
-/// Validates that `raw` is a public `https://` URL (no credentials, no loopback
-/// or RFC1918/ULA literal, no `.local`/`.internal`/`localhost`), suitable for
-/// visitor status-page webhooks, Web Push endpoints, and remote backup targets.
-pub(crate) fn valid_public_https_url(raw: &str) -> bool {
-    let Ok(url) = reqwest::Url::parse(raw.trim()) else {
-        return false;
-    };
-    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
-        return false;
-    }
-    let Some(host) = url.host_str() else {
-        return false;
-    };
-    let clean = host.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
-    if clean.is_empty()
-        || clean == "localhost"
-        || clean.ends_with(".localhost")
-        || clean.ends_with(".local")
-        || clean.ends_with(".internal")
-        || clean.ends_with(".arpa")
-    {
-        return false;
-    }
-    if let Ok(ip) = clean.parse::<IpAddr>() {
-        return crate::netdiag::is_public_ip(ip);
-    }
-    clean.contains('.')
-}
-
 /// Queues an alert without waiting, so that sign-in and housekeeping never
 /// stall behind a slow channel.
 pub fn send(app: &App, mut note: Note) {
@@ -878,23 +849,45 @@ pub fn fanout_incident(
     severity: String,
     body: String,
 ) {
+    static INCIDENT_WEBHOOK_DELIVERY: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
+    const FANOUT_PARALLELISM: usize = 16;
+    const WEBHOOK_TIMEOUT: Duration = Duration::from_secs(10);
+
     tokio::spawn(async move {
         let slug_filter = if page_slug.is_empty() { None } else { Some(page_slug.as_str()) };
         if let Ok(subs) = app.db.status_subscribers(slug_filter) {
-            let payload = json!({
-                "event": "incident",
-                "page_slug": page_slug,
-                "title": title,
-                "status": status,
-                "severity": severity,
-                "body": body,
-                "ts": Utc::now().timestamp(),
-            });
-            for sub in subs {
-                if sub.kind == "webhook" {
-                    let Some(url) = crate::egress::public_https_url(&sub.target) else { continue };
-                    let Ok(client) = crate::egress::public_client() else { break };
-                    let _ = client.post(url).json(&payload).send().await;
+            if let Ok(client) = crate::egress::public_client() {
+                let payload = std::sync::Arc::new(json!({
+                    "event": "incident",
+                    "page_slug": page_slug,
+                    "title": title,
+                    "status": status,
+                    "severity": severity,
+                    "body": body,
+                    "ts": Utc::now().timestamp(),
+                }));
+                let mut remaining = subs
+                    .into_iter()
+                    .filter(|sub| sub.kind == "webhook")
+                    .filter_map(|sub| crate::egress::public_https_url(&sub.target))
+                    .take(crate::db::Db::MAX_STATUS_SUBSCRIBERS_GLOBAL as usize);
+                let mut running = tokio::task::JoinSet::new();
+                loop {
+                    while running.len() < FANOUT_PARALLELISM {
+                        let Some(url) = remaining.next() else { break };
+                        let payload = payload.clone();
+                        running.spawn(async move {
+                            let Ok(_permit) = INCIDENT_WEBHOOK_DELIVERY.acquire().await else { return };
+                            let _ = tokio::time::timeout(
+                                WEBHOOK_TIMEOUT,
+                                client.post(url).json(payload.as_ref()).send(),
+                            )
+                            .await;
+                        });
+                    }
+                    if running.join_next().await.is_none() {
+                        break;
+                    }
                 }
             }
         }

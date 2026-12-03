@@ -62,6 +62,8 @@ status.example.com {
 }
 ```
 
+若公网 HTTPS 使用非默认端口，反向代理需将该端口保留在转发的 `Host` 请求头中。
+
 #### Docker Compose
 
 从同一个 GitHub Release 下载 `compose.yaml`、本机架构的镜像归档和各自的 `.sig` 文件。选择 `linux-amd64` 或 `linux-arm64`，并使用上文的 `leep-release.pem` 验签。命名卷 `hub-data` 保存 SQLite 数据、密钥和主题，宿主机反向代理连接 `127.0.0.1:28080`。
@@ -90,14 +92,14 @@ docker compose logs hub
 
 ### 2. 接入或升级 Agent
 
-在面板「节点」里生成有时限的安装命令，在目标机器以 root 或在管理员 PowerShell 中执行。命令会先下载并验签安装脚本，脚本再校验所下载二进制的签名、版本、SHA-256 和平台。使用受信任安装源提供的 OpenSSL 3。升级可在「版本更新」获取命令，并在节点本地执行。
+在面板「节点」里生成有时限的安装命令，在目标机器以 root 或在管理员 PowerShell 中执行。命令会先下载并验签安装脚本，脚本再校验所下载二进制的签名、版本、SHA-256 和平台。Unix 安装器以特权运行时只使用 `/usr/sbin:/usr/bin:/sbin:/bin`。macOS 若 OpenSSL 3 位于 Homebrew 目录，可先执行 `export LEE_PROBE_OPENSSL=/opt/homebrew/opt/openssl@3/bin/openssl`，Intel Homebrew 通常使用 `/usr/local/opt/openssl@3/bin/openssl`。FreeBSD 若 curl 位于 `/usr/local/bin` 且不在调用者的 PATH 中，可先执行 `export LEE_PROBE_CURL=/usr/local/bin/curl`。也可在直接运行 `install.sh` 时使用 `--openssl` 和 `--curl` 传入绝对路径。这些路径只用于当前命令，不会保存为后续 root 操作的默认值。
 
 | 平台 | 官方发行架构 |
 | --- | --- |
 | Linux（systemd、OpenRC、OpenWrt procd） | x86-64、ARM64、ARMv7 硬浮点 |
 | macOS（launchd） | x86-64、ARM64 |
 | Windows（SCM） | x86-64、ARM64 |
-| FreeBSD（rc.d） | 自行构建 Agent，再通过 `sudo sh install.sh --binary FILE ...` 安装 |
+| FreeBSD（rc.d） | 自行构建 Agent，再通过 `sudo sh install.sh --binary FILE ...` 安装；使用注册密钥时可传 `--curl /usr/local/bin/curl` |
 
 Unix 支持用 `--bundle DIR` 导入官方离线制品。目录中提供目标 Agent 二进制及其 `.sig`、`.release`、`.release.sig` 三个配套文件。升级使用 `sudo sh install.sh --upgrade --bundle DIR`，沿用节点凭据并检查 Agent 认证回连。自行构建的 Agent 可通过 `--binary FILE` 导入。FreeBSD 请自行构建并核对目标架构。
 
@@ -127,6 +129,10 @@ DDNS 优先使用管理员明确填写的固定公网 IP。没有固定地址时
 
 使用反向代理时，请在 Hub 服务环境设置 `MONITOR_DDNS_PROXY_IPS`，以逗号分隔 Hub 在入站连接中看到的代理对端 IP。让这些代理从自己验证过的客户端地址生成单一的 `X-Lee-Probe-Client-IP` 值，并覆盖请求携带的同名头。代理直接面向 Agent 时可以使用连接对端地址。多级代理应在可信边界解析客户端地址，并拒绝来源不受信任的转发信息。Hub 仅接受来自显式配置的代理的单值公网 IP。
 
+登录和匿名状态页订阅限流默认始终使用 TCP 连接对端。要让它们使用反向代理提供的客户端地址，先生成至少 32 字节随机密钥，例如 `openssl rand -hex 32`，将其作为 `MONITOR_TRUSTED_PROXY_SECRET` 注入 Hub 服务。代理必须从可信边界取得客户端 IP，并发送单值 `X-Lee-Probe-Client-IP` 与 `X-Lee-Probe-Client-IP-Signature` 请求头。签名为小写十六进制 HMAC-SHA256，消息是 UTF-8 文本 `lee-probe-client-ip-v1:` 后接规范化 IP 地址，密钥使用环境变量中的原始文本。开启管理设置里的代理信任开关后，Hub 只接受有效签名；缺少密钥或签名无效时回退到连接对端。不要把密钥放进公开可读的 systemd unit 文件。
+
+Docker Compose 可在运行环境设置 `MONITOR_TRUSTED_PROXY_SECRET`。systemd 部署可把密钥放在权限为 `0600` 的环境文件，再通过 `EnvironmentFile=` 注入服务。代理必须基于可信边界验证过的连接地址生成签名，不能为访客提交的 IP 地址签名。状态页订阅数量按页面分别限制，不再有跨页面共用的总量配额；每页最多 100 条，最多创建 32 个状态页。分布式来源仍可逐步填满所有页面的配额，彻底阻止这种情况需要增加订阅者验证或管理员审核。
+
 ## 本地全栈编译
 
 使用 Node.js 22.12 或更高的 22.x 版本，Rust 工具链由 `rust-toolchain.toml` 固定。Vite 默认连接 `http://127.0.0.1:28080`，可通过 `MONITOR_HUB` 覆盖。
@@ -143,8 +149,6 @@ GitHub 环境 `release-signing` 需要配置 `RELEASE_ED25519_PRIVATE_KEY_PEM`�
 
 ---
 
-## 开源许可与功能参考
+## 感谢名单
 
-本项目基于上游 [monitor-probe](https://github.com/monitor-probe/monitor) 开源，采用 [MIT License](./LICENSE)，保留原项目版权声明。
-
-功能设计与同类面板对照参考了以下项目的公开资料，排名不分先后： [Beszel](https://github.com/henrygd/beszel) · [哪吒监控](https://github.com/nezhahq/nezha) · [Komari](https://github.com/komari-monitor/komari) · [ServerStatus-Rust](https://github.com/zdz/ServerStatus-Rust)。
+感谢 [monitor-probe](https://github.com/monitor-probe/monitor)、[Beszel](https://github.com/henrygd/beszel)、[哪吒监控](https://github.com/nezhahq/nezha)、[Komari](https://github.com/komari-monitor/komari) 和 [ServerStatus-Rust](https://github.com/zdz/ServerStatus-Rust)，排名不分先后。

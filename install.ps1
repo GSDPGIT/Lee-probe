@@ -18,6 +18,7 @@ param(
     [string]$Iface = "",
     [int]$Interval = 0,
     [string]$Binary = "",
+    [string]$OpenSsl = "",
     [string]$AdminPubkey = "",
     [switch]$Insecure,
     [switch]$AllowPrivatePing,
@@ -390,7 +391,7 @@ try {
     }
 
     if (-not $Server -or (-not $Token -and -not $Register) -or ($Token -and $Register)) {
-        Fail "usage: install.ps1 -Server URL (-Token TOKEN | -Register KEY) [-Name NAME] [-Interval SECONDS] [-Iface LIST] [-Binary FILE] [-Insecure] [-AllowPrivatePing]"
+        Fail "usage: install.ps1 -Server URL (-Token TOKEN | -Register KEY) [-Name NAME] [-Interval SECONDS] [-Iface LIST] [-Binary FILE] [-OpenSsl FILE] [-Insecure] [-AllowPrivatePing]"
     }
 
     if ($Name -and $Token) {
@@ -398,6 +399,9 @@ try {
     }
     if ($Binary -and -not (Test-Path -LiteralPath $Binary -PathType Leaf)) {
         Fail "-Binary file does not exist: $Binary"
+    }
+    if ($OpenSsl -and (-not [IO.Path]::IsPathRooted($OpenSsl) -or -not (Test-Path -LiteralPath $OpenSsl -PathType Leaf))) {
+        Fail "-OpenSsl must be an absolute path to an openssl.exe executable: $OpenSsl"
     }
 
     if ($Interval -eq 0) {
@@ -484,8 +488,25 @@ try {
         Write-Host "installing operator-supplied binary $Binary"
         Copy-Item -LiteralPath $Binary -Destination $StageExe
     } else {
-        $openssl = Get-Command openssl.exe -CommandType Application -ErrorAction SilentlyContinue
-        if (-not $openssl) { throw "OpenSSL 3 from a trusted installation is required to verify the release" }
+        $opensslPath = if ($OpenSsl) {
+            $OpenSsl
+        } else {
+            $opensslCmd = Get-Command openssl.exe -CommandType Application -ErrorAction SilentlyContinue
+            if (-not $opensslCmd) {
+                throw "OpenSSL 3+ from a trusted installation is required to verify the release; install OpenSSL 3+ or pass -OpenSsl C:\path\to\openssl.exe"
+            }
+            $opensslCmd.Source
+        }
+        $opensslVersion = ""
+        try {
+            $opensslVersion = [string]((& $opensslPath version 2>$null) | Select-Object -First 1)
+        } catch {
+            $opensslVersion = ""
+        }
+        $opensslVersion = $opensslVersion.Trim()
+        if ($LASTEXITCODE -ne 0 -or $opensslVersion -notmatch '^OpenSSL ([3-9]|[1-9][0-9]+)\.') {
+            throw "OpenSSL 3+ is required to verify release signatures (found '$opensslVersion' at $opensslPath); install OpenSSL 3+ or pass -OpenSsl C:\path\to\openssl.exe"
+        }
         @(
             '-----BEGIN PUBLIC KEY-----',
             'MCowBQYDK2VwAyEAXAlwfRSPPOCakPe7Bf0ty/Usd4RwVf4veSz+FFfrG6U=',
@@ -517,8 +538,8 @@ try {
         }
         foreach ($proof in @(@($StageExe, $SigFile), @($ManifestFile, $ManifestSig))) {
             if ((Get-Item -LiteralPath $proof[1]).Length -ne 64) { throw "invalid Ed25519 release signature length" }
-            & $openssl.Source pkeyutl -verify -rawin -pubin -inkey $releasePem -in $proof[0] -sigfile $proof[1] | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw "agent release signature is invalid or OpenSSL 3 is unavailable" }
+            & $opensslPath pkeyutl -verify -rawin -pubin -inkey $releasePem -in $proof[0] -sigfile $proof[1] | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "agent release signature is invalid or OpenSSL 3+ is unavailable" }
         }
         $manifest = @(Get-Content -LiteralPath $ManifestFile -Encoding Ascii)
         $sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $StageExe).Hash.ToLowerInvariant()
@@ -582,8 +603,19 @@ try {
     if ($AllowPrivatePing) { $envLines += "MONITOR_ALLOW_PRIVATE_PING=1" }
     if ($NoCbor) { $envLines += "MONITOR_CBOR=0" }
     if ($AdminPubkey) { $envLines += "MONITOR_ADMIN_PUBKEY=$AdminPubkey" }
-    if ($prevEnv["MONITOR_OPS_RESTART_ALLOWLIST"]) {
-        $envLines += "MONITOR_OPS_RESTART_ALLOWLIST=$($prevEnv["MONITOR_OPS_RESTART_ALLOWLIST"])"
+    if ($prevEnv.ContainsKey("MONITOR_OPS_RESTART_ALLOWLIST") -and $prevEnv["MONITOR_OPS_RESTART_ALLOWLIST"]) {
+        $allowlist = $prevEnv["MONITOR_OPS_RESTART_ALLOWLIST"]
+        if ($allowlist -match '[\x00-\x1f\x7f]') {
+            Fail "invalid MONITOR_OPS_RESTART_ALLOWLIST in ${EnvFile}: must not contain control characters"
+        }
+        $envLines += "MONITOR_OPS_RESTART_ALLOWLIST=$allowlist"
+    }
+    if ($prevEnv.ContainsKey("MONITOR_PATH_CONFIG") -and $prevEnv["MONITOR_PATH_CONFIG"]) {
+        $pathConfig = $prevEnv["MONITOR_PATH_CONFIG"]
+        if ($pathConfig -match '[\x00-\x1f\x7f]') {
+            Fail "invalid MONITOR_PATH_CONFIG in ${EnvFile}: must not contain control characters"
+        }
+        $envLines += "MONITOR_PATH_CONFIG=$pathConfig"
     }
     [System.IO.File]::WriteAllLines($stagedEnv, $envLines, [System.Text.UTF8Encoding]::new($false))
     if ($version) { [IO.File]::WriteAllText($stagedVersion, $version) }

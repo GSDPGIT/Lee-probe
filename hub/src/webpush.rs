@@ -371,15 +371,17 @@ pub async fn subscribe(
         Ok(None) => return answer(StatusCode::NOT_FOUND, "状态页不存在"),
         Err(e) => return err(e),
     };
-    if session.is_none() {
+    let public_source = if session.is_none() {
         static PUBLIC_SUBS: std::sync::OnceLock<auth::Throttle> = std::sync::OnceLock::new();
         let attempts = PUBLIC_SUBS.get_or_init(Default::default);
         let ip = auth::client_ip(&app, &headers, peer.ip());
-        if attempts.locked(ip) {
+        if !attempts.allow_attempt(ip) {
             return answer(StatusCode::TOO_MANY_REQUESTS, "订阅次数过多，请稍后再试");
         }
-        attempts.record_failure(ip);
-    }
+        Some(ip)
+    } else {
+        None
+    };
     let endpoint = b.endpoint.trim();
     if endpoint.len() > 1024 || crate::egress::public_https_url(endpoint).is_none() {
         return answer(StatusCode::BAD_REQUEST, "Web Push Endpoint 必须为合法的公网 HTTPS 地址");
@@ -393,13 +395,23 @@ pub async fn subscribe(
     if ua_pub.len() != 65 || ua_pub[0] != 0x04 || auth_sec.len() != 16 {
         return answer(StatusCode::BAD_REQUEST, "Web Push 订阅密钥长度不符合 P-256 规范");
     }
-    match app.db.upsert_webpush_sub(
-        &scope,
-        endpoint,
-        &B64_URL.encode(&ua_pub),
-        &B64_URL.encode(&auth_sec),
-        session.as_deref(),
-    ) {
+    let result = match public_source {
+        Some(ip) => app.db.upsert_webpush_sub_from_client(
+            &scope,
+            endpoint,
+            &B64_URL.encode(&ua_pub),
+            &B64_URL.encode(&auth_sec),
+            ip,
+        ),
+        None => app.db.upsert_webpush_sub(
+            &scope,
+            endpoint,
+            &B64_URL.encode(&ua_pub),
+            &B64_URL.encode(&auth_sec),
+            session.as_deref(),
+        ),
+    };
+    match result {
         Ok(id) => Json(serde_json::json!({ "ok": true, "id": id })).into_response(),
         Err(e) => err(e),
     }
@@ -501,7 +513,7 @@ pub async fn scriptable_widget(
 // These must be at the very top of the file. Do not edit.
 // icon-color: deep-blue; icon-glyph: server;
 
-// Lee-Probe v5.0 iOS Scriptable Fleet Widget
+// Lee-probe v5.1.3 iOS Scriptable Fleet Widget
 const HUB_URL = {safe_base};
 const API_KEY = "PASTE_YOUR_LP_WIDGET_KEY";
 const TITLE = {safe_title};

@@ -7,10 +7,10 @@
 # Menu-driven with a terminal unless --yes is given. Without a terminal, the
 # installer uses the supplied arguments and defaults.
 set -eu
-# useradd resides in sbin, which a root shell entered through `su` without `-`
-# lacks on Debian: su keeps the caller's PATH unless ALWAYS_SET_PATH is set, and
-# Debian does not set it.
-PATH="$PATH:/usr/sbin:/sbin"
+# Use only the system and standard local-admin command directories when running
+# as root. `su` can preserve a caller-controlled PATH on some distributions.
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
 # A signal becomes an exit, so the EXIT traps that remove staged files run:
 # dash runs none for a signal that kills it.
 trap 'exit 1' HUP INT TERM

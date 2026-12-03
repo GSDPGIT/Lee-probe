@@ -143,7 +143,10 @@ export function OpsModal({ node, onClose }: { node: Node; onClose: () => void })
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1 [scrollbar-gutter:stable]">
           {identity && tab !== "upgrade" && (
             <div className="space-y-2 rounded-xl border p-3 text-xs">
-              <p>通过可信渠道从节点导出 <code>monitor-agent ops-identity</code> 生成的 JSON。核对节点值后，在管理员电脑签名。</p>
+              <p>
+                通过可信渠道从节点导出 <code>/opt/monitor/monitor-agent ops-identity --env-file /opt/monitor/agent.env</code>
+                （Windows 节点路径为 <code>C:\ProgramData\Monitor\monitor-agent.exe ops-identity --env-file C:\ProgramData\Monitor\agent.env</code>）生成的 JSON。核对节点值后，在管理员电脑签名。
+              </p>
               <p className="break-all">节点标识 <code>{identity.node}</code></p>
               <p className="break-all">部署标识 <code>{identity.deployment}</code></p>
               <code className="block break-all select-all">

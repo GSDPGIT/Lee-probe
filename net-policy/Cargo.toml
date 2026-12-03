@@ -1,0 +1,10 @@
+[package]
+name = "net-policy"
+version = "5.1.3"
+edition = "2021"
+license = "MIT"
+description = "Shared public IP address classification for Lee-probe"
+
+[lints]
+workspace = true
+

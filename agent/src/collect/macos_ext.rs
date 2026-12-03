@@ -2,7 +2,10 @@
 //! low-frequency NVMe S.M.A.R.T. collector (`#[cfg(target_os = "macos")]`).
 
 use std::ffi::{c_char, c_int, c_long, c_void, CStr};
+use std::io::Read;
+use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use super::hw_parsers::{parse_smartctl_json, MAX_GPUS};
@@ -10,6 +13,7 @@ use super::{round2_f64, GpuInfo, SmartInfo};
 
 const GPU_CADENCE: Duration = Duration::from_secs(3);
 const SMART_CADENCE: Duration = Duration::from_secs(600);
+const SMARTCTL_TIMEOUT: Duration = Duration::from_secs(2);
 
 type CFTypeRef = *const c_void;
 type CFDictionaryRef = *const c_void;
@@ -60,42 +64,78 @@ extern "C" {
     fn CFNumberGetValue(number: CFNumberRef, the_type: CFNumberType, value_ptr: *mut c_void) -> u8;
 }
 
+#[derive(Default, Clone)]
+struct MacExtSnapshot {
+    gpus: Vec<GpuInfo>,
+    smart: Vec<SmartInfo>,
+    temp: Option<f32>,
+}
+
 pub(super) struct MacExtCollector {
-    last_gpu_at: Option<Instant>,
-    cached_gpus: Vec<GpuInfo>,
-    last_smart_at: Option<Instant>,
-    cached_smart: Vec<SmartInfo>,
+    snapshot: Arc<Mutex<MacExtSnapshot>>,
 }
 
 impl MacExtCollector {
     pub(super) fn new() -> Self {
-        Self {
-            last_gpu_at: None,
-            cached_gpus: Vec::new(),
-            last_smart_at: None,
-            cached_smart: Vec::new(),
+        let snapshot = Arc::new(Mutex::new(MacExtSnapshot::default()));
+        let sink = Arc::downgrade(&snapshot);
+        if let Err(err) = std::thread::Builder::new()
+            .name("macos-hw".into())
+            .spawn(move || hw_worker(sink))
+        {
+            eprintln!("cannot start macOS hardware worker: {err}");
         }
+        Self { snapshot }
     }
 
-    pub(super) fn sample(&mut self, now: Instant) -> (Vec<GpuInfo>, Vec<SmartInfo>, Option<f32>) {
-        if self.last_gpu_at.is_none_or(|t| now.saturating_duration_since(t) >= GPU_CADENCE) {
-            self.last_gpu_at = Some(now);
-            self.cached_gpus = query_iokit_gpus();
+    pub(super) fn sample(&mut self, _now: Instant) -> (Vec<GpuInfo>, Vec<SmartInfo>, Option<f32>) {
+        let Ok(g) = self.snapshot.lock() else {
+            return (Vec::new(), Vec::new(), None);
+        };
+        (g.gpus.clone(), g.smart.clone(), g.temp)
+    }
+}
+
+fn hw_worker(sink: Weak<Mutex<MacExtSnapshot>>) {
+    let mut last_gpu_at: Option<Instant> = None;
+    let mut cached_gpus: Vec<GpuInfo> = Vec::new();
+    let mut last_smart_at: Option<Instant> = None;
+    let mut cached_smart: Vec<SmartInfo> = Vec::new();
+
+    while sink.strong_count() > 0 {
+        let now = Instant::now();
+        if last_gpu_at.is_none_or(|t| now.saturating_duration_since(t) >= GPU_CADENCE) {
+            last_gpu_at = Some(now);
+            cached_gpus = query_iokit_gpus();
         }
-        if self.last_smart_at.is_none_or(|t| now.saturating_duration_since(t) >= SMART_CADENCE) {
-            self.last_smart_at = Some(now);
-            self.cached_smart = query_macos_smart();
+        if last_smart_at.is_none_or(|t| now.saturating_duration_since(t) >= SMART_CADENCE) {
+            last_smart_at = Some(now);
+            cached_smart = query_macos_smart();
         }
 
-        let max_temp = self
-            .cached_gpus
+        let max_temp = cached_gpus
             .iter()
             .filter_map(|g| g.temp)
-            .chain(self.cached_smart.iter().filter_map(|s| s.temp))
+            .chain(cached_smart.iter().filter_map(|s| s.temp))
             .fold(None::<f64>, |acc, t| Some(acc.map_or(t, |prev| prev.max(t))))
             .map(|t| t as f32);
 
-        (self.cached_gpus.clone(), self.cached_smart.clone(), max_temp)
+        let Some(shared) = sink.upgrade() else {
+            return;
+        };
+        if let Ok(mut state) = shared.lock() {
+            state.gpus = cached_gpus.clone();
+            state.smart = cached_smart.clone();
+            state.temp = max_temp;
+        }
+        drop(shared);
+
+        for _ in 0..6 {
+            if sink.strong_count() == 0 {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
     }
 }
 
@@ -221,21 +261,57 @@ fn extract_iokit_gpu(props: CFDictionaryRef) -> Option<GpuInfo> {
 fn query_macos_smart() -> Vec<SmartInfo> {
     let candidates = ["/opt/homebrew/sbin/smartctl", "/usr/local/sbin/smartctl", "smartctl"];
     for bin in candidates {
-        let Ok(out) = Command::new(bin)
-            .args(["-j", "-a", "disk0"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .output()
-        else {
+        if bin.starts_with('/') && !Path::new(bin).exists() {
+            continue;
+        }
+        let Some(stdout) = run_cmd_bounded(bin, &["-j", "-a", "disk0"], SMARTCTL_TIMEOUT) else {
+            if bin.starts_with('/') {
+                break;
+            }
             continue;
         };
-        if !out.stdout.is_empty() {
-            if let Some(info) = parse_smartctl_json("disk0", &out.stdout) {
-                return vec![info];
-            }
+        if let Some(info) = parse_smartctl_json("disk0", &stdout) {
+            return vec![info];
         }
         break;
     }
     Vec::new()
+}
+
+/// Spawns `smartctl` with a bounded stdout reader thread and kills it if `deadline` elapses.
+fn run_cmd_bounded(program: &str, args: &[&str], deadline: Duration) -> Option<Vec<u8>> {
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut data = Vec::with_capacity(4096);
+        let _ = (&mut stdout).take(128 * 1024).read_to_end(&mut data);
+        data
+    });
+
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return reader.join().ok().filter(|b| !b.is_empty()),
+            Ok(None) => {
+                if started.elapsed() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
 }

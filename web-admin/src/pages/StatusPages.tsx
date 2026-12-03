@@ -25,7 +25,8 @@ import {
 } from "@/lib/api"
 
 const ALL_PAGES_SENTINEL = "__all__"
-const SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/
+const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,47}$/
+const RESERVED_SLUGS = new Set(["api", "admin"])
 
 const SEVERITY_META: Record<IncidentSeverity, { label: string; badgeClass: string }> = {
   info: {
@@ -35,6 +36,10 @@ const SEVERITY_META: Record<IncidentSeverity, { label: string; badgeClass: strin
   warning: {
     label: "部分降级",
     badgeClass: "border-near/40 bg-near/10 text-near",
+  },
+  maintenance: {
+    label: "计划维护",
+    badgeClass: "border-cyan-500/40 bg-cyan-500/10 text-cyan-700 dark:text-cyan-300",
   },
   critical: {
     label: "严重中断",
@@ -55,7 +60,7 @@ const STATUS_META: Record<IncidentStatus, { label: string; badgeClass: string }>
     label: "观察中",
     badgeClass: "border-sky-500/35 bg-sky-500/10 text-sky-700 dark:text-sky-300",
   },
-  maintenance: {
+  scheduled: {
     label: "计划维护",
     badgeClass: "border-cyan-500/40 bg-cyan-500/10 text-cyan-700 dark:text-cyan-300",
   },
@@ -109,7 +114,10 @@ function StatusPageDialog({
     e.preventDefault()
     const cleanSlug = slug.trim().toLowerCase()
     if (!SLUG_RE.test(cleanSlug)) {
-      return toast.error("路径标识 (slug) 需以小写字母或数字开头，仅含小写字母、数字、连字符或下划线")
+      return toast.error("路径标识 (slug) 需以小写字母或数字开头，仅含小写字母、数字和连字符")
+    }
+    if (RESERVED_SLUGS.has(cleanSlug)) {
+      return toast.error("路径标识 (slug) 不能使用保留字 api 或 admin")
     }
     if (!title.trim()) return toast.error("请填写状态页标题")
 
@@ -270,7 +278,9 @@ function IncidentDialog({
   const [pageSlug, setPageSlug] = useState(initial.page_slug || ALL_PAGES_SENTINEL)
   const [title, setTitle] = useState(initial.title ?? "")
   const [severity, setSeverity] = useState<IncidentSeverity>(initial.severity ?? "warning")
-  const [status, setStatus] = useState<IncidentStatus>(initial.status ?? "investigating")
+  const [status, setStatus] = useState<IncidentStatus>(
+    (initial.status as string | undefined) === "maintenance" ? "scheduled" : (initial.status ?? "investigating"),
+  )
   const [body, setBody] = useState(initial.body ?? "")
   const [saving, setSaving] = useState(false)
 
@@ -754,7 +764,9 @@ export function StatusPages({ site }: { site: string }) {
         <div className="space-y-3">
           {(incidents ?? []).map((inc) => {
             const sev = SEVERITY_META[inc.severity] ?? SEVERITY_META.info
-            const st = STATUS_META[inc.status] ?? STATUS_META.investigating
+            const st =
+              STATUS_META[inc.status] ??
+              ((inc.status as string) === "maintenance" ? STATUS_META.scheduled : STATUS_META.investigating)
             return (
               <Card key={inc.id} className="gap-3 p-5">
                 <div className="flex flex-wrap items-start justify-between gap-3">

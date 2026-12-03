@@ -42,6 +42,7 @@ tower = { version = "0.5", default-features = false, features = ["util"] }
 tar = { version = "0.4", default-features = false }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 tz-rs = { version = "0.7.3", default-features = false, features = ["std"] }
+net-policy = { path = "../net-policy" }
 
 [target.'cfg(unix)'.dependencies]
 # The open-file limit raised at startup, `TCP_USER_TIMEOUT` on accepted

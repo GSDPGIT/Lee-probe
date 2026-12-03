@@ -419,21 +419,19 @@ const NodeRow = memo(
           >
             <Activity />
           </Button>
-          {canOperate && (
-            <>
-              <Button
-                variant="ghost"
-                size="icon"
-                disabled={!p.online}
-                onClick={() => p.events.open("ops", p.id)}
-                title={p.online ? "安全轻运维 (Zero-Trust Ops)" : "节点离线，无法执行实时轻运维"}
-                aria-label="安全轻运维"
-              >
-                <Terminal />
-              </Button>
-              <RowMuteMenu id={p.id} muted={!!p.mutedFor} onSetMute={p.events.setMute} />
-            </>
+          {isAdmin && (
+            <Button
+              variant="ghost"
+              size="icon"
+              disabled={!p.online}
+              onClick={() => p.events.open("ops", p.id)}
+              title={p.online ? "安全轻运维 (Zero-Trust Ops)" : "节点离线，无法执行实时轻运维"}
+              aria-label="安全轻运维"
+            >
+              <Terminal />
+            </Button>
           )}
+          {canOperate && <RowMuteMenu id={p.id} muted={!!p.mutedFor} onSetMute={p.events.setMute} />}
           {isAdmin && (
             <>
               <Button
@@ -508,7 +506,7 @@ export function Nodes({
   const [opsTarget, setOpsTarget] = useState<Node | null>(null)
   const [installing, setInstalling] = useState<Node | null>(null)
   const [registering, setRegistering] = useState(false)
-  const reg = useRegisterWindow()
+  const reg = useRegisterWindow(isAdmin)
   const [deleting, setDeleting] = useState<Node | null>(null)
   const [removing, setRemoving] = useState(false)
   const [uninstallPlat, setUninstallPlat] = useState<CommandPlatform>("unix")
@@ -1200,7 +1198,7 @@ export function Nodes({
           nodes={nodes}
           site={site}
           onOpenOps={
-            canOperate
+            isAdmin
               ? (n) => {
                   setMonitoring(null)
                   setOpsTarget(n)
@@ -1211,7 +1209,7 @@ export function Nodes({
         />
       )}
 
-      {opsTarget && <OpsModal node={nodes.find((n) => n.id === opsTarget.id) ?? opsTarget} onClose={() => setOpsTarget(null)} />}
+      {isAdmin && opsTarget && <OpsModal node={nodes.find((n) => n.id === opsTarget.id) ?? opsTarget} onClose={() => setOpsTarget(null)} />}
 
       {batchModal === "ops-upgrade" && (
         <BatchOpsUpgradeModal
