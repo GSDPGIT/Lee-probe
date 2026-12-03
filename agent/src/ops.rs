@@ -425,6 +425,16 @@ pub fn busy_result(params: &OpsExecParams) -> OpsResult {
     unknown(&req_id, "Another operation is running. Retry the same signed request")
 }
 
+struct JournalLockGuard(fs::File);
+
+impl Drop for JournalLockGuard {
+    fn drop(&mut self) {
+        // Explicit unlock releases Unix flock(2) on the open file description
+        // immediately even if another thread concurrently forked a child before exec.
+        let _ = self.0.unlock();
+    }
+}
+
 pub async fn handle_ops_exec(verifier: &OpsVerifier, params: OpsExecParams) -> OpsResult {
     let now_unix = unix_now();
 
@@ -450,6 +460,7 @@ pub async fn handle_ops_exec(verifier: &OpsVerifier, params: OpsExecParams) -> O
     if lock.try_lock().is_err() {
         return unknown(&payload.req_id, "Another operation is updating the journal. Retry the same request");
     }
+    let _lock_guard = JournalLockGuard(lock);
     let journal_path = dir.join("ops-journal.json");
     let mut journal = match read_journal(&journal_path) {
         Ok(journal) => journal,

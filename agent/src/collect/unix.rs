@@ -391,6 +391,72 @@ impl Drop for Collector {
 #[cfg(target_os = "macos")]
 #[allow(deprecated)]
 fn read_cpu_ticks(host_port: libc::mach_port_t) -> Option<UnixCpuSample> {
+    // Prefer per-CPU `host_processor_info(PROCESSOR_CPU_LOAD_INFO)` over
+    // `host_statistics(HOST_CPU_LOAD_INFO)`: XNU caches the latter for 1s
+    // (`HOST_STATISTICS_TIME_WINDOW`) for unprivileged callers, causing
+    // back-to-back samples within 1s to read identical ticks and report 0%.
+    const PROCESSOR_CPU_LOAD_INFO: libc::c_int = 2;
+    const CPU_STATE_MAX: usize = 4;
+
+    extern "C" {
+        fn host_processor_info(
+            host: libc::mach_port_t,
+            flavor: libc::c_int,
+            out_processor_count: *mut u32,
+            out_processor_info: *mut *mut libc::integer_t,
+            out_processor_info_cnt: *mut libc::mach_msg_type_number_t,
+        ) -> libc::kern_return_t;
+        fn vm_deallocate(
+            target_task: libc::mach_port_t,
+            address: usize,
+            size: usize,
+        ) -> libc::kern_return_t;
+    }
+
+    let mut cpu_count: u32 = 0;
+    let mut info_ptr: *mut libc::integer_t = std::ptr::null_mut();
+    let mut info_cnt: libc::mach_msg_type_number_t = 0;
+    let kr = unsafe {
+        host_processor_info(
+            host_port,
+            PROCESSOR_CPU_LOAD_INFO,
+            &mut cpu_count,
+            &mut info_ptr,
+            &mut info_cnt,
+        )
+    };
+    if kr == libc::KERN_SUCCESS && !info_ptr.is_null() && info_cnt > 0 {
+        let len = info_cnt as usize;
+        let expected = (cpu_count as usize).saturating_mul(CPU_STATE_MAX);
+        let sample = if expected > 0 && len >= expected {
+            let slice = unsafe { std::slice::from_raw_parts(info_ptr, expected) };
+            let mut total = 0u64;
+            let mut idle = 0u64;
+            for cpu in slice.chunks_exact(CPU_STATE_MAX) {
+                let user = u64::from(cpu[libc::CPU_STATE_USER as usize].cast_unsigned());
+                let sys = u64::from(cpu[libc::CPU_STATE_SYSTEM as usize].cast_unsigned());
+                let cpu_idle = u64::from(cpu[libc::CPU_STATE_IDLE as usize].cast_unsigned());
+                let nice = u64::from(cpu[libc::CPU_STATE_NICE as usize].cast_unsigned());
+                total = total
+                    .saturating_add(user)
+                    .saturating_add(sys)
+                    .saturating_add(cpu_idle)
+                    .saturating_add(nice);
+                idle = idle.saturating_add(cpu_idle);
+            }
+            Some(UnixCpuSample { total, idle })
+        } else {
+            None
+        };
+        let bytes = len.saturating_mul(std::mem::size_of::<libc::integer_t>());
+        unsafe {
+            let _ = vm_deallocate(libc::mach_task_self(), info_ptr as usize, bytes);
+        }
+        if sample.is_some() {
+            return sample;
+        }
+    }
+
     let mut cpu_load: libc::host_cpu_load_info = unsafe { std::mem::zeroed() };
     let mut count = (std::mem::size_of::<libc::host_cpu_load_info>()
         / std::mem::size_of::<libc::integer_t>()) as libc::mach_msg_type_number_t;
