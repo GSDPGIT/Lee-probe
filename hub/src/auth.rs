@@ -702,7 +702,7 @@ fn trusted_proxy_ips() -> &'static [IpAddr] {
         std::env::var("MONITOR_TRUSTED_PROXY_IPS")
             .unwrap_or_default()
             .split(',')
-            .filter_map(|part| part.trim().parse::<IpAddr>().ok().map(IpAddr::to_canonical))
+            .filter_map(|part| part.trim().parse::<IpAddr>().ok().map(|ip| ip.to_canonical()))
             .collect()
     })
 }
@@ -712,7 +712,7 @@ fn forwarded_client_ip(headers: &HeaderMap, trusted: &[IpAddr]) -> Option<IpAddr
         .get("cf-connecting-ip")
         .and_then(|v| v.to_str().ok())
         .and_then(entry)
-        .map(IpAddr::to_canonical)
+        .map(|ip| ip.to_canonical())
         .filter(|ip| !trusted.contains(ip))
     {
         return Some(ip);
@@ -723,7 +723,7 @@ fn forwarded_client_ip(headers: &HeaderMap, trusted: &[IpAddr]) -> Option<IpAddr
         .filter_map(|v| v.to_str().ok())
         .flat_map(|line| line.split(','))
         .filter_map(entry)
-        .map(IpAddr::to_canonical)
+        .map(|ip| ip.to_canonical())
         .collect();
     chain.into_iter().rev().find(|ip| !trusted.contains(ip))
 }
