@@ -432,7 +432,7 @@ fn read_cpu_ticks(host_port: libc::mach_port_t) -> Option<UnixCpuSample> {
             let slice = unsafe { std::slice::from_raw_parts(info_ptr, expected) };
             let mut total = 0u64;
             let mut idle = 0u64;
-            for cpu in slice.chunks_exact(CPU_STATE_MAX) {
+            for cpu in slice.as_chunks::<CPU_STATE_MAX>().0 {
                 let user = u64::from(cpu[libc::CPU_STATE_USER as usize].cast_unsigned());
                 let sys = u64::from(cpu[libc::CPU_STATE_SYSTEM as usize].cast_unsigned());
                 let cpu_idle = u64::from(cpu[libc::CPU_STATE_IDLE as usize].cast_unsigned());
