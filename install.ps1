@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Installs, upgrades, or uninstalls Lee-probe monitor-agent v5.1.4 on Windows.
+    Installs, upgrades, or uninstalls Lee-probe monitor-agent v5.1.5 on Windows.
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\install.ps1 -Server https://hub.example.com -Token <TOKEN>

@@ -1,11 +1,26 @@
 {
   "name": "Aurora Flagship",
   "short": "default",
-  "description": "新一代极致轻量、高颜值、五视图合一旗舰默认状态监控主题 (v5.1.4)",
-  "version": "5.1.4",
+  "description": "新一代极致轻量、高颜值、五视图合一旗舰默认状态监控主题 (v5.1.5)",
+  "version": "5.1.5",
   "author": "Lee-probe",
   "url": "https://github.com/GSDPGIT/Lee-probe",
   "config": [
+    {
+      "key": "skin",
+      "type": "select",
+      "label": "默认视觉皮肤",
+      "default": "aurora",
+      "help": "选择全站默认视觉皮肤（融合全网高人气探针流派，均原生支持明暗双色；访客也可在顶栏调色板一键预览切换）",
+      "options": [
+        { "value": "aurora", "label": "极光旗舰 · Aurora Flagship（Apple / Linear 经典）" },
+        { "value": "crystal", "label": "琉璃幻境 · Crystal Glass（哪吒 / Komari 流体极光玻璃）" },
+        { "value": "cyber", "label": "赛博遥测 · Cyber Telemetry（霓虹 NOC 指挥屏 + LED 格栅）" },
+        { "value": "terminal", "label": "极客终端 · Ops Terminal（Beszel / Grafana 等宽工程风）" },
+        { "value": "bento", "label": "奶油便当 · Bento Paper（Apple 暖纸 / Notion 护眼风）" },
+        { "value": "obsidian", "label": "曜石黑金 · Obsidian Gold（Vercel Pro / Raycast 奢华流金）" }
+      ]
+    },
     {
       "key": "show_summary",
       "type": "boolean",

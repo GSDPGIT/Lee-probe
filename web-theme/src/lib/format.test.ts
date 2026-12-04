@@ -223,6 +223,7 @@ describe("api safety, fleet status & theme config validation", () => {
       notice: "  系统升级维护中  ",
     })
     expect(cfg).toEqual({
+      skin: "aurora",
       show_summary: false,
       default_view: "matrix",
       show_billing: true,
@@ -660,5 +661,13 @@ describe("v5.0 i18n dynamic dictionaries, wallpaper safety, progressive disclosu
     expect(readStatusSlug("/", fakeDoc)).toBe("prod-cloud")
     expect(readStatusSlug("/s/custom-page", fakeDoc)).toBe("custom-page")
     expect(readStatusSlug("/node/1", fakeDoc)).toBeNull()
+  })
+
+  it("normalizes all 6 visual skins and falls back to aurora for unknown values", () => {
+    for (const skin of ["aurora", "crystal", "cyber", "terminal", "bento", "obsidian"] as const) {
+      expect(normalizeConfig({ skin }).skin).toBe(skin)
+    }
+    expect(normalizeConfig({ skin: "nonexistent" }).skin).toBe("aurora")
+    expect(normalizeConfig({}).skin).toBe("aurora")
   })
 })

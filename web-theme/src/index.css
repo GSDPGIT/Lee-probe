@@ -167,3 +167,429 @@
   backdrop-filter: blur(var(--wp-blur, 14px)) saturate(1.25);
   -webkit-backdrop-filter: blur(var(--wp-blur, 14px)) saturate(1.25);
 }
+
+/* ============================================================================
+ * 5 Curated Multi-Style Skins (Light + Dark) · Lee-probe Skin Engine
+ * ============================================================================ */
+
+:root {
+  --font-mono: "JetBrains Mono", "SFMono-Regular", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+/* ----------------------------------------------------------------------------
+ * 1. Crystal Glass (琉璃幻境) — Fluid Aurora Mesh + Specular Frosted Glass
+ * ---------------------------------------------------------------------------- */
+[data-skin="crystal"] {
+  --radius: 1rem;
+  --background: oklch(0.965 0.015 268);
+  --foreground: oklch(0.175 0.025 270);
+  --card: oklch(1 0 0 / 0.72);
+  --card-foreground: oklch(0.175 0.025 270);
+  --popover: oklch(0.99 0.008 270 / 0.92);
+  --primary: oklch(0.52 0.21 282);
+  --primary-foreground: oklch(0.99 0 0);
+  --secondary: oklch(0.945 0.02 270 / 0.75);
+  --muted: oklch(0.94 0.018 268 / 0.72);
+  --muted-foreground: oklch(0.46 0.028 268);
+  --accent: oklch(0.935 0.032 275 / 0.8);
+  --border: oklch(0.84 0.035 275 / 0.45);
+  --ring: oklch(0.58 0.21 282);
+  --brand: oklch(0.56 0.21 282);
+  --online: oklch(0.62 0.17 162);
+  --bar-track: oklch(0.86 0.025 272 / 0.45);
+}
+
+.dark[data-skin="crystal"] {
+  --background: oklch(0.125 0.026 276);
+  --foreground: oklch(0.965 0.01 270);
+  --card: oklch(0.195 0.026 276 / 0.56);
+  --card-foreground: oklch(0.965 0.01 270);
+  --popover: oklch(0.18 0.028 276 / 0.88);
+  --primary: oklch(0.75 0.17 288);
+  --primary-foreground: oklch(0.13 0.02 276);
+  --secondary: oklch(0.24 0.028 276 / 0.65);
+  --muted: oklch(0.23 0.025 276 / 0.58);
+  --muted-foreground: oklch(0.71 0.026 272);
+  --accent: oklch(0.27 0.038 282 / 0.7);
+  --border: oklch(0.85 0.06 275 / 0.16);
+  --ring: oklch(0.72 0.19 288);
+  --brand: oklch(0.72 0.19 288);
+  --online: oklch(0.76 0.17 166);
+  --bar-track: oklch(1 0 0 / 0.11);
+}
+
+[data-skin="crystal"] body {
+  background-attachment: fixed;
+  background-image:
+    radial-gradient(62rem 36rem at 8% -6%, oklch(0.82 0.12 288 / 0.42), transparent 62%),
+    radial-gradient(52rem 34rem at 92% 4%, oklch(0.84 0.11 205 / 0.38), transparent 60%),
+    radial-gradient(48rem 32rem at 52% 105%, oklch(0.86 0.10 335 / 0.28), transparent 64%);
+}
+
+.dark[data-skin="crystal"] body {
+  background-image:
+    radial-gradient(58rem 36rem at 10% -8%, oklch(0.42 0.19 288 / 0.36), transparent 60%),
+    radial-gradient(52rem 32rem at 92% 6%, oklch(0.40 0.15 206 / 0.32), transparent 58%),
+    radial-gradient(44rem 30rem at 50% 108%, oklch(0.36 0.16 332 / 0.24), transparent 62%);
+}
+
+[data-skin="crystal"] .surface {
+  backdrop-filter: blur(18px) saturate(1.45);
+  -webkit-backdrop-filter: blur(18px) saturate(1.45);
+  box-shadow: inset 0 1px 0 0 oklch(1 0 0 / 0.8), 0 8px 28px oklch(0.42 0.08 275 / 0.08);
+}
+
+.dark[data-skin="crystal"] .surface {
+  background-color: var(--card);
+  box-shadow: inset 0 1px 0 0 oklch(1 0 0 / 0.15), 0 10px 30px oklch(0.05 0.02 276 / 0.45);
+}
+
+[data-skin="crystal"] .surface-hover:hover {
+  transform: translateY(-2.5px);
+  border-color: color-mix(in oklab, var(--brand) 52%, oklch(1 0 0 / 0.4));
+  box-shadow: inset 0 1px 0 0 oklch(1 0 0 / 0.9), 0 12px 32px oklch(0.52 0.16 282 / 0.16);
+}
+
+.dark[data-skin="crystal"] .surface-hover:hover {
+  box-shadow: inset 0 1px 0 0 oklch(1 0 0 / 0.22), 0 14px 36px oklch(0.04 0.02 276 / 0.6), 0 0 20px oklch(0.68 0.18 288 / 0.16);
+}
+
+[data-skin="crystal"] .skin-header {
+  background-color: oklch(0.985 0.008 272 / 0.65);
+  backdrop-filter: blur(20px) saturate(1.5);
+  -webkit-backdrop-filter: blur(20px) saturate(1.5);
+}
+
+.dark[data-skin="crystal"] .skin-header {
+  background-color: oklch(0.14 0.026 276 / 0.62);
+}
+
+[data-skin="crystal"] .meter-fill {
+  box-shadow: 0 0 10px color-mix(in oklab, var(--brand) 42%, transparent);
+}
+
+/* ----------------------------------------------------------------------------
+ * 2. Cyber Telemetry (赛博遥测) — NOC Dot-Grid + Sharp HUD + Segmented LED Bars
+ * ---------------------------------------------------------------------------- */
+[data-skin="cyber"] {
+  --radius: 0.25rem;
+  --background: oklch(0.962 0.009 225);
+  --foreground: oklch(0.16 0.022 232);
+  --card: oklch(0.992 0.005 225);
+  --card-foreground: oklch(0.16 0.022 232);
+  --popover: oklch(0.99 0.006 225 / 0.97);
+  --primary: oklch(0.48 0.17 215);
+  --primary-foreground: oklch(0.99 0 0);
+  --secondary: oklch(0.935 0.012 225);
+  --muted: oklch(0.93 0.012 225);
+  --muted-foreground: oklch(0.45 0.024 228);
+  --accent: oklch(0.915 0.022 218);
+  --border: oklch(0.82 0.032 220);
+  --ring: oklch(0.56 0.18 210);
+  --brand: oklch(0.54 0.18 212);
+  --online: oklch(0.60 0.18 164);
+  --warn: oklch(0.66 0.18 68);
+  --danger: oklch(0.58 0.23 18);
+  --bar-track: oklch(0.89 0.015 222);
+}
+
+.dark[data-skin="cyber"] {
+  --background: oklch(0.102 0.018 242);
+  --foreground: oklch(0.955 0.012 212);
+  --card: oklch(0.138 0.022 242);
+  --card-foreground: oklch(0.955 0.012 212);
+  --popover: oklch(0.145 0.024 242 / 0.96);
+  --primary: oklch(0.80 0.16 202);
+  --primary-foreground: oklch(0.11 0.02 242);
+  --secondary: oklch(0.185 0.024 242);
+  --muted: oklch(0.175 0.022 242);
+  --muted-foreground: oklch(0.66 0.028 220);
+  --accent: oklch(0.21 0.032 235);
+  --border: oklch(0.76 0.15 204 / 0.22);
+  --ring: oklch(0.78 0.17 202);
+  --brand: oklch(0.78 0.17 202);
+  --online: oklch(0.78 0.20 156);
+  --warn: oklch(0.78 0.18 74);
+  --danger: oklch(0.68 0.24 16);
+  --bar-track: oklch(0.78 0.15 202 / 0.12);
+}
+
+[data-skin="cyber"] body {
+  background-image: radial-gradient(oklch(0.56 0.14 215 / 0.14) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+.dark[data-skin="cyber"] body {
+  background-image:
+    radial-gradient(oklch(0.76 0.16 202 / 0.14) 1px, transparent 1px),
+    radial-gradient(48rem 22rem at 50% -6%, oklch(0.45 0.18 205 / 0.18), transparent 65%);
+  background-size: 20px 20px, 100% 100%;
+}
+
+[data-skin="cyber"] .surface {
+  position: relative;
+  background-image: linear-gradient(90deg, transparent, color-mix(in oklab, var(--brand) 42%, transparent), transparent);
+  background-size: 100% 1px;
+  background-repeat: no-repeat;
+  background-position: top;
+  box-shadow: 0 2px 10px oklch(0.45 0.12 220 / 0.05);
+}
+
+.dark[data-skin="cyber"] .surface {
+  background-color: oklch(0.138 0.022 242 / 0.92);
+  box-shadow: inset 0 1px 0 0 oklch(0.78 0.17 202 / 0.22), 0 0 0 1px oklch(0.78 0.17 202 / 0.08), 0 6px 20px oklch(0 0 0 / 0.42);
+}
+
+.dark[data-skin="cyber"] .surface-hover:hover {
+  border-color: oklch(0.78 0.17 202 / 0.65);
+  box-shadow: inset 0 1px 0 0 oklch(0.82 0.18 202 / 0.45), 0 0 18px oklch(0.76 0.17 202 / 0.18), 0 8px 24px oklch(0 0 0 / 0.5);
+}
+
+[data-skin="cyber"] .skin-header {
+  border-bottom-color: color-mix(in oklab, var(--brand) 32%, var(--border));
+}
+
+[data-skin="cyber"] .tnum {
+  font-family: var(--font-mono);
+  letter-spacing: -0.02em;
+}
+
+.dark[data-skin="cyber"] .dot-pulse {
+  box-shadow: 0 0 8px var(--online);
+}
+
+/* Segmented LED block bars (pure CSS, zero extra DOM) */
+[data-skin="cyber"] .meter-track,
+[data-skin="cyber"] .meter-fill,
+[data-skin="cyber"] .meter-sec {
+  border-radius: 1px;
+}
+
+[data-skin="cyber"] .meter-track {
+  height: 0.45rem;
+}
+
+[data-skin="cyber"] .meter-track::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image: repeating-linear-gradient(
+    90deg,
+    transparent 0 5px,
+    var(--card) 5px 7px
+  );
+  opacity: 0.85;
+}
+
+/* ----------------------------------------------------------------------------
+ * 3. Ops Terminal (极客终端) — Beszel / Grafana Monospace Industrial Precision
+ * ---------------------------------------------------------------------------- */
+[data-skin="terminal"] {
+  --radius: 0.35rem;
+  --background: oklch(0.968 0.004 165);
+  --foreground: oklch(0.17 0.012 180);
+  --card: oklch(0.996 0.002 165);
+  --card-foreground: oklch(0.17 0.012 180);
+  --popover: oklch(0.996 0.002 165 / 0.98);
+  --primary: oklch(0.46 0.145 155);
+  --primary-foreground: oklch(0.99 0 0);
+  --secondary: oklch(0.94 0.006 165);
+  --muted: oklch(0.935 0.006 165);
+  --muted-foreground: oklch(0.46 0.014 180);
+  --accent: oklch(0.925 0.014 160);
+  --border: oklch(0.84 0.008 175);
+  --ring: oklch(0.50 0.155 155);
+  --brand: oklch(0.50 0.155 155);
+  --online: oklch(0.56 0.17 152);
+  --warn: oklch(0.65 0.17 70);
+  --danger: oklch(0.56 0.21 26);
+  --bar-track: oklch(0.90 0.007 170);
+}
+
+.dark[data-skin="terminal"] {
+  --background: oklch(0.128 0.011 228);
+  --foreground: oklch(0.935 0.008 180);
+  --card: oklch(0.162 0.013 228);
+  --card-foreground: oklch(0.935 0.008 180);
+  --popover: oklch(0.175 0.014 228 / 0.98);
+  --primary: oklch(0.75 0.18 152);
+  --primary-foreground: oklch(0.13 0.01 228);
+  --secondary: oklch(0.205 0.014 228);
+  --muted: oklch(0.20 0.014 228);
+  --muted-foreground: oklch(0.66 0.016 218);
+  --accent: oklch(0.225 0.018 220);
+  --border: oklch(0.32 0.018 225);
+  --ring: oklch(0.74 0.18 152);
+  --brand: oklch(0.74 0.18 152);
+  --online: oklch(0.76 0.19 152);
+  --warn: oklch(0.78 0.16 76);
+  --danger: oklch(0.66 0.21 24);
+  --bar-track: oklch(1 0 0 / 0.10);
+}
+
+[data-skin="terminal"] body {
+  font-family: var(--font-mono);
+  letter-spacing: -0.015em;
+}
+
+[data-skin="terminal"] .surface,
+.dark[data-skin="terminal"] .surface {
+  background-color: var(--card);
+  box-shadow: none;
+}
+
+[data-skin="terminal"] .surface-hover:hover,
+.dark[data-skin="terminal"] .surface-hover:hover {
+  transform: none;
+  border-color: var(--brand);
+  box-shadow: inset 3px 0 0 0 var(--brand);
+}
+
+[data-skin="terminal"] .meter-track,
+[data-skin="terminal"] .meter-fill,
+[data-skin="terminal"] .meter-sec {
+  border-radius: 1px;
+}
+
+[data-skin="terminal"] .meter-track {
+  height: 0.35rem;
+}
+
+/* ----------------------------------------------------------------------------
+ * 4. Bento Paper (奶油便当) — Warm Eye-Care Cream Paper / Dark Espresso Bento
+ * ---------------------------------------------------------------------------- */
+[data-skin="bento"] {
+  --radius: 1.15rem;
+  --background: oklch(0.966 0.012 82);
+  --foreground: oklch(0.225 0.018 52);
+  --card: oklch(0.994 0.005 84);
+  --card-foreground: oklch(0.225 0.018 52);
+  --popover: oklch(0.994 0.006 84 / 0.97);
+  --primary: oklch(0.56 0.145 42);
+  --primary-foreground: oklch(0.99 0.005 84);
+  --secondary: oklch(0.942 0.015 80);
+  --muted: oklch(0.938 0.015 78);
+  --muted-foreground: oklch(0.50 0.020 62);
+  --accent: oklch(0.925 0.022 72);
+  --border: oklch(0.892 0.016 78);
+  --ring: oklch(0.60 0.15 44);
+  --brand: oklch(0.60 0.15 44);
+  --online: oklch(0.58 0.125 148);
+  --maint: oklch(0.56 0.115 212);
+  --warn: oklch(0.68 0.15 68);
+  --danger: oklch(0.56 0.18 26);
+  --bar-track: oklch(0.915 0.015 78);
+}
+
+.dark[data-skin="bento"] {
+  --background: oklch(0.148 0.011 56);
+  --foreground: oklch(0.942 0.012 78);
+  --card: oklch(0.192 0.012 58);
+  --card-foreground: oklch(0.942 0.012 78);
+  --popover: oklch(0.21 0.013 58 / 0.96);
+  --primary: oklch(0.74 0.145 48);
+  --primary-foreground: oklch(0.16 0.012 56);
+  --secondary: oklch(0.24 0.014 60);
+  --muted: oklch(0.235 0.014 60);
+  --muted-foreground: oklch(0.69 0.018 70);
+  --accent: oklch(0.26 0.02 62);
+  --border: oklch(0.88 0.02 76 / 0.11);
+  --ring: oklch(0.73 0.145 48);
+  --brand: oklch(0.73 0.145 48);
+  --online: oklch(0.70 0.125 148);
+  --warn: oklch(0.78 0.14 74);
+  --danger: oklch(0.66 0.18 28);
+  --bar-track: oklch(0.92 0.018 78 / 0.10);
+}
+
+[data-skin="bento"] .surface {
+  box-shadow: 0 2px 6px oklch(0.42 0.04 64 / 0.05), 0 10px 26px oklch(0.42 0.04 64 / 0.04);
+}
+
+.dark[data-skin="bento"] .surface {
+  background-color: var(--card);
+  box-shadow: inset 0 1px 0 0 oklch(0.96 0.02 78 / 0.07), 0 6px 20px oklch(0.05 0.01 50 / 0.35);
+}
+
+[data-skin="bento"] .meter-track {
+  height: 0.45rem;
+}
+
+/* ----------------------------------------------------------------------------
+ * 5. Obsidian Gold (曜石黑金) — Vercel Pro / Luxury Brushed Champagne Gold
+ * ---------------------------------------------------------------------------- */
+[data-skin="obsidian"] {
+  --radius: 0.625rem;
+  --background: oklch(0.982 0.006 88);
+  --foreground: oklch(0.165 0.01 80);
+  --card: oklch(1 0.002 88);
+  --card-foreground: oklch(0.165 0.01 80);
+  --popover: oklch(1 0.003 88 / 0.97);
+  --primary: oklch(0.20 0.012 80);
+  --primary-foreground: oklch(0.96 0.02 86);
+  --secondary: oklch(0.952 0.01 86);
+  --muted: oklch(0.948 0.01 86);
+  --muted-foreground: oklch(0.49 0.015 80);
+  --accent: oklch(0.94 0.022 86);
+  --border: oklch(0.885 0.022 86);
+  --ring: oklch(0.62 0.135 80);
+  --brand: oklch(0.60 0.135 80);
+  --online: oklch(0.60 0.155 154);
+  --bar-track: oklch(0.928 0.012 86);
+}
+
+.dark[data-skin="obsidian"] {
+  --background: oklch(0.095 0.005 275);
+  --foreground: oklch(0.965 0.008 86);
+  --card: oklch(0.138 0.006 275);
+  --card-foreground: oklch(0.965 0.008 86);
+  --popover: oklch(0.155 0.008 275 / 0.96);
+  --primary: oklch(0.80 0.125 84);
+  --primary-foreground: oklch(0.11 0.006 275);
+  --secondary: oklch(0.185 0.008 275);
+  --muted: oklch(0.182 0.008 275);
+  --muted-foreground: oklch(0.65 0.016 84);
+  --accent: oklch(0.215 0.018 84);
+  --border: oklch(0.78 0.11 84 / 0.16);
+  --ring: oklch(0.78 0.125 84);
+  --brand: oklch(0.78 0.125 84);
+  --online: oklch(0.72 0.16 154);
+  --warn: oklch(0.78 0.15 76);
+  --danger: oklch(0.65 0.20 24);
+  --bar-track: oklch(0.82 0.10 84 / 0.11);
+}
+
+.dark[data-skin="obsidian"] body {
+  background-image: radial-gradient(60rem 26rem at 50% -10%, oklch(0.65 0.12 84 / 0.12), transparent 62%);
+}
+
+[data-skin="obsidian"] .surface {
+  background-image: linear-gradient(90deg, transparent 10%, oklch(0.66 0.13 84 / 0.35) 50%, transparent 90%);
+  background-size: 100% 1px;
+  background-repeat: no-repeat;
+  background-position: top;
+  box-shadow: 0 2px 10px oklch(0.30 0.04 82 / 0.05);
+}
+
+.dark[data-skin="obsidian"] .surface {
+  background-color: oklch(0.138 0.006 275 / 0.94);
+  background-image: linear-gradient(90deg, transparent 8%, oklch(0.80 0.125 84 / 0.42) 50%, transparent 92%);
+  background-size: 100% 1px;
+  background-repeat: no-repeat;
+  background-position: top;
+  box-shadow: inset 0 1px 0 0 oklch(0.82 0.12 84 / 0.10), 0 8px 28px oklch(0 0 0 / 0.52);
+}
+
+.dark[data-skin="obsidian"] .surface-hover:hover {
+  border-color: oklch(0.80 0.125 84 / 0.48);
+  box-shadow: inset 0 1px 0 0 oklch(0.86 0.13 84 / 0.25), 0 10px 32px oklch(0 0 0 / 0.62), 0 0 18px oklch(0.78 0.125 84 / 0.12);
+}
+
+[data-skin="obsidian"] .meter-fill:not(.bg-danger):not(.bg-warn) {
+  background-image: linear-gradient(90deg, oklch(0.62 0.13 76), oklch(0.78 0.13 88));
+}
+
+.dark[data-skin="obsidian"] .meter-fill:not(.bg-danger):not(.bg-warn) {
+  background-image: linear-gradient(90deg, oklch(0.68 0.12 74), oklch(0.86 0.12 90));
+}

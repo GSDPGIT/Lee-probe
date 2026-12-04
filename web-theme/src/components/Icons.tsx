@@ -42,6 +42,16 @@ export const IconSystem = (p: IconProps) => (
   </Svg>
 )
 
+export const IconPalette = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M12 2.75a9.25 9.25 0 1 0 0 18.5h1.1a2.15 2.15 0 0 0 1.6-3.6l-.3-.32a2.15 2.15 0 0 1 1.56-3.63h2.14A3.15 3.15 0 0 0 21.25 10.6C21.25 6.18 17.07 2.75 12 2.75Z" />
+    <circle cx="7.5" cy="10.5" r="1" fill="currentColor" stroke="none" />
+    <circle cx="10.5" cy="7.2" r="1" fill="currentColor" stroke="none" />
+    <circle cx="14.5" cy="7.5" r="1" fill="currentColor" stroke="none" />
+    <circle cx="16.8" cy="10.8" r="1" fill="currentColor" stroke="none" />
+  </Svg>
+)
+
 export const IconGrid = (p: IconProps) => (
   <Svg {...p}>
     <rect x="3" y="3" width="7.5" height="7.5" rx="1.8" />

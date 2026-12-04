@@ -3,8 +3,26 @@ import { api } from "@/lib/api"
 
 export type ViewMode = "grid" | "compact" | "table" | "matrix" | "map"
 export type TargetCurrency = "CNY" | "USD" | "EUR" | "HKD" | "JPY" | "GBP"
+export type SkinId = "aurora" | "crystal" | "cyber" | "terminal" | "bento" | "obsidian"
+
+export type SkinMeta = {
+  id: SkinId
+  swatch: [string, string, string]
+}
+
+export const SKINS: readonly SkinMeta[] = [
+  { id: "aurora", swatch: ["#f4f6fb", "#3b82f6", "#10b981"] },
+  { id: "crystal", swatch: ["#eef2ff", "#8b5cf6", "#06b6d4"] },
+  { id: "cyber", swatch: ["#0b1120", "#00e5ff", "#f43f5e"] },
+  { id: "terminal", swatch: ["#111820", "#22c55e", "#f59e0b"] },
+  { id: "bento", swatch: ["#f7f3eb", "#d97745", "#5a8f69"] },
+  { id: "obsidian", swatch: ["#0d0d10", "#d4af37", "#f5d77f"] },
+] as const
+
+export const SKIN_IDS = new Set<string>(SKINS.map((s) => s.id))
 
 export type ThemeConfig = {
+  skin: SkinId
   show_summary: boolean
   default_view: ViewMode
   show_billing: boolean
@@ -19,6 +37,7 @@ const VIEWS = new Set<string>(["grid", "compact", "table", "matrix", "map"])
 const CURRENCIES = new Set<string>(["CNY", "USD", "EUR", "HKD", "JPY", "GBP"])
 
 export const DEFAULT_CONFIG: ThemeConfig = {
+  skin: "aurora",
   show_summary: true,
   default_view: "grid",
   show_billing: true,
@@ -45,6 +64,10 @@ function clampNum(val: unknown, fallback: number, min: number, max: number): num
 export function normalizeConfig(saved: Record<string, unknown>): ThemeConfig {
   const rawWp = typeof saved.wallpaper_url === "string" ? saved.wallpaper_url.trim() : ""
   return {
+    skin:
+      typeof saved.skin === "string" && SKIN_IDS.has(saved.skin)
+        ? (saved.skin as SkinId)
+        : DEFAULT_CONFIG.skin,
     show_summary: typeof saved.show_summary === "boolean" ? saved.show_summary : DEFAULT_CONFIG.show_summary,
     default_view:
       typeof saved.default_view === "string" && VIEWS.has(saved.default_view)

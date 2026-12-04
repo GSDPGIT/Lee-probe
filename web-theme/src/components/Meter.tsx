@@ -56,16 +56,16 @@ export function Meter({
         </span>
       </div>
 
-      <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-bar-track">
+      <div className="meter-track relative h-1.5 w-full overflow-hidden rounded-full bg-bar-track">
         {sec > 0 && (
           <div
-            className="absolute inset-0 origin-left rounded-full bg-brand/28 dark:bg-brand/35 transition-transform duration-300 ease-out will-change-transform"
+            className="meter-sec absolute inset-0 origin-left rounded-full bg-brand/28 dark:bg-brand/35 transition-transform duration-300 ease-out will-change-transform"
             style={{ transform: `scaleX(${combined / 100})` }}
           />
         )}
         <div
           className={cn(
-            "relative h-full w-full origin-left rounded-full transition-transform duration-300 ease-out will-change-transform",
+            "meter-fill relative h-full w-full origin-left rounded-full transition-transform duration-300 ease-out will-change-transform",
             toneClass(clamped),
           )}
           style={{ transform: `scaleX(${clamped / 100})` }}

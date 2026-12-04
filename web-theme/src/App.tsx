@@ -12,6 +12,9 @@ import {
 import {
   isValidWallpaperUrl,
   loadConfig,
+  SKIN_IDS,
+  SKINS,
+  type SkinId,
   type TargetCurrency,
   type ThemeConfig,
   type ViewMode,
@@ -26,6 +29,7 @@ import {
   IconMatrix,
   IconMegaphone,
   IconMoon,
+  IconPalette,
   IconRows,
   IconSearch,
   IconSettings,
@@ -200,6 +204,170 @@ function useTriTheme() {
   return [pref, changeTheme] as const
 }
 
+const SKIN_KEYS: Record<SkinId, { name: "skinAurora" | "skinCrystal" | "skinCyber" | "skinTerminal" | "skinBento" | "skinObsidian"; desc: "skinAuroraDesc" | "skinCrystalDesc" | "skinCyberDesc" | "skinTerminalDesc" | "skinBentoDesc" | "skinObsidianDesc" }> = {
+  aurora: { name: "skinAurora", desc: "skinAuroraDesc" },
+  crystal: { name: "skinCrystal", desc: "skinCrystalDesc" },
+  cyber: { name: "skinCyber", desc: "skinCyberDesc" },
+  terminal: { name: "skinTerminal", desc: "skinTerminalDesc" },
+  bento: { name: "skinBento", desc: "skinBentoDesc" },
+  obsidian: { name: "skinObsidian", desc: "skinObsidianDesc" },
+}
+
+function applySkinDom(skin: SkinId) {
+  if (skin === "aurora") delete document.documentElement.dataset.skin
+  else document.documentElement.dataset.skin = skin
+}
+
+function useSkin(siteDefault: SkinId) {
+  const [userSkin, setUserSkin] = useState<SkinId | null>(() => {
+    try {
+      const saved = localStorage.getItem("skin")
+      return saved && SKIN_IDS.has(saved) ? (saved as SkinId) : null
+    } catch {
+      return null
+    }
+  })
+
+  const activeSkin: SkinId = userSkin ?? siteDefault
+
+  useEffect(() => {
+    applySkinDom(activeSkin)
+  }, [activeSkin])
+
+  const changeSkin = useCallback(
+    (next: SkinId | null) => {
+      const target = next ?? siteDefault
+      const apply = () => {
+        try {
+          if (next === null) localStorage.removeItem("skin")
+          else localStorage.setItem("skin", next)
+        } catch {}
+        applySkinDom(target)
+        setUserSkin(next)
+      }
+      const doc = document as Document & { startViewTransition?: (cb: () => void) => void }
+      if (typeof doc.startViewTransition === "function") doc.startViewTransition(apply)
+      else apply()
+    },
+    [siteDefault],
+  )
+
+  return { activeSkin, isCustom: userSkin !== null, changeSkin }
+}
+
+function SkinSwitcher({
+  activeSkin,
+  isCustom,
+  onSelect,
+}: {
+  activeSkin: SkinId
+  isCustom: boolean
+  onSelect: (next: SkinId | null) => void
+}) {
+  const { t } = useI18n()
+  const [open, setOpen] = useState(false)
+  const boxRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const onDown = (e: MouseEvent) => {
+      if (boxRef.current && !boxRef.current.contains(e.target as globalThis.Node)) setOpen(false)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false)
+    }
+    document.addEventListener("mousedown", onDown)
+    document.addEventListener("keydown", onKey)
+    return () => {
+      document.removeEventListener("mousedown", onDown)
+      document.removeEventListener("keydown", onKey)
+    }
+  }, [open])
+
+  const activeMeta = SKINS.find((s) => s.id === activeSkin) ?? SKINS[0]
+
+  return (
+    <div ref={boxRef} className="relative">
+      <button
+        type="button"
+        title={t("skinTitle")}
+        aria-label={t("skinTitle")}
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className="inline-flex h-8 items-center gap-1.5 rounded-lg border bg-card px-2 text-xs font-medium text-foreground shadow-2xs transition-colors hover:bg-accent"
+      >
+        <IconPalette className="size-3.5 text-brand" />
+        <span
+          className="size-2 rounded-full ring-1 ring-black/15 dark:ring-white/25"
+          style={{ background: activeMeta.swatch[1] }}
+        />
+      </button>
+
+      {open && (
+        <div
+          role="menu"
+          className="surface absolute right-0 top-10 z-50 w-72 p-2.5 shadow-xl sm:w-[22rem]"
+          style={{ backgroundColor: "var(--popover)" }}
+        >
+          <div className="mb-2 flex items-center justify-between px-1">
+            <span className="text-xs font-semibold text-foreground">{t("skinTitle")}</span>
+            {isCustom && (
+              <button
+                type="button"
+                onClick={() => {
+                  onSelect(null)
+                  setOpen(false)
+                }}
+                className="text-[11px] font-medium text-brand hover:underline"
+              >
+                {t("skinReset")}
+              </button>
+            )}
+          </div>
+          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+            {SKINS.map((s) => {
+              const selected = activeSkin === s.id
+              const labels = SKIN_KEYS[s.id]
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={selected}
+                  onClick={() => {
+                    onSelect(s.id)
+                    setOpen(false)
+                  }}
+                  className={cn(
+                    "flex flex-col gap-1 rounded-lg border p-2 text-left transition-all",
+                    selected
+                      ? "border-brand bg-brand/10 ring-1 ring-brand/40"
+                      : "border-border/70 bg-card/60 hover:border-brand/40 hover:bg-accent/60",
+                  )}
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="truncate text-xs font-semibold text-foreground">{t(labels.name)}</span>
+                    <span className="inline-flex shrink-0 items-center -space-x-1">
+                      {s.swatch.map((hex, i) => (
+                        <span
+                          key={i}
+                          className="size-2.5 rounded-full ring-1 ring-black/15 dark:ring-white/20"
+                          style={{ background: hex }}
+                        />
+                      ))}
+                    </span>
+                  </div>
+                  <span className="line-clamp-1 text-[10px] text-muted-foreground">{t(labels.desc)}</span>
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function App() {
   const { t } = useI18n()
   const [themePref, setThemePref] = useTriTheme()
@@ -221,6 +389,7 @@ export function App() {
   const [me, setMe] = useState<MeResponse | null>(null)
   const [meErr, setMeErr] = useState("")
   const [config, setConfig] = useState<ThemeConfig | null>(null)
+  const { activeSkin, isCustom: isCustomSkin, changeSkin } = useSkin(config?.skin ?? "aurora")
   const { nodes, incidents, error, closed } = useNodes(!statusSlug)
   const [openId, navigate] = useNodeRoute()
 
@@ -495,7 +664,7 @@ export function App() {
       )}
 
       {/* Sticky Glass Header */}
-      <header className="sticky top-0 z-30 border-b border-border/80 bg-background/80 backdrop-blur-md">
+      <header className="skin-header sticky top-0 z-30 border-b border-border/80 bg-background/80 backdrop-blur-md">
         <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
           {/* Brand Title & Breadcrumb */}
           <div className="flex min-w-0 items-center gap-2">
@@ -572,6 +741,7 @@ export function App() {
             )}
 
             <LangSwitcher />
+            <SkinSwitcher activeSkin={activeSkin} isCustom={isCustomSkin} onSelect={changeSkin} />
 
             {/* Tri-state Theme Switcher (Light / Dark / System) */}
             <div

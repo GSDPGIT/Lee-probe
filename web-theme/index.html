@@ -13,6 +13,10 @@
           const t = localStorage.getItem("theme");
           const d = t === "dark" || ((t === "system" || !t) && matchMedia("(prefers-color-scheme: dark)").matches);
           document.documentElement.classList.toggle("dark", d);
+          const s = localStorage.getItem("skin");
+          if (s && /^(crystal|cyber|terminal|bento|obsidian)$/.test(s)) {
+            document.documentElement.dataset.skin = s;
+          }
         } catch {}
       })();
     </script>
