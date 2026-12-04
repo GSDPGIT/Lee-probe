@@ -513,7 +513,7 @@ pub async fn scriptable_widget(
 // These must be at the very top of the file. Do not edit.
 // icon-color: deep-blue; icon-glyph: server;
 
-// Lee-probe v5.1.5 iOS Scriptable Fleet Widget
+// Lee-probe v5.1.6 iOS Scriptable Fleet Widget
 const HUB_URL = {safe_base};
 const API_KEY = "PASTE_YOUR_LP_WIDGET_KEY";
 const TITLE = {safe_title};

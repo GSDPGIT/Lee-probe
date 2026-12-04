@@ -1,6 +1,7 @@
 import { memo } from "@/lib/memo"
-import { useMemo, useState } from "preact/hooks"
-import type { Node } from "@/lib/api"
+import { useEffect, useMemo, useState } from "preact/hooks"
+import type { ComponentChildren, ComponentType } from "preact"
+import { fetchNodeHistory, type HistoryResponse, type Node, type PingPoint } from "@/lib/api"
 import type { TargetCurrency } from "@/lib/config"
 import {
   BillingBadges,
@@ -453,6 +454,107 @@ function InlineNodeSummary({
           ))}
         </div>
       )}
+
+      {/* Nezha-style Inline 1-Day Smooth Latency & Packet-Loss Chart */}
+      <InlineTableLatency nodeId={node.id} />
+    </div>
+  )
+}
+
+type LatencyChartComp = ComponentType<{
+  ping: PingPoint[]
+  probes: Record<string, string>
+  loss?: Record<string, number>
+  hours: number
+  compact?: boolean
+  embedded?: boolean
+  headerExtra?: ComponentChildren
+}>
+
+let latencyCompPromise: Promise<LatencyChartComp> | null = null
+function loadLatencyComp() {
+  if (!latencyCompPromise) {
+    latencyCompPromise = import("@/components/Charts").then((m) => m.LatencyChart)
+  }
+  return latencyCompPromise
+}
+
+const INLINE_RANGES = [
+  { hours: 1, label: "1小时" },
+  { hours: 6, label: "6小时" },
+  { hours: 24, label: "1天" },
+  { hours: 168, label: "7天" },
+] as const
+
+function InlineTableLatency({ nodeId }: { nodeId: number }) {
+  const [hours, setHours] = useState(24)
+  const [ChartComp, setChartComp] = useState<LatencyChartComp | null>(null)
+  const [state, setState] = useState<{ key: string; data: HistoryResponse | null; err: string }>({
+    key: "",
+    data: null,
+    err: "",
+  })
+
+  const key = `${nodeId}:${hours}`
+
+  useEffect(() => {
+    let active = true
+    void loadLatencyComp().then((C) => {
+      if (active) setChartComp(() => C)
+    })
+    fetchNodeHistory(nodeId, hours, "ping", 480)
+      .then((res) => {
+        if (active) setState({ key, data: res, err: "" })
+      })
+      .catch((e: Error) => {
+        if (active) setState({ key, data: null, err: e.message })
+      })
+    return () => {
+      active = false
+    }
+  }, [nodeId, hours, key])
+
+  const loading = state.key !== key || !ChartComp
+  const rangeSwitcher = (
+    <div className="inline-flex rounded-md bg-muted/70 p-0.5 text-[11px]" onClick={(e) => e.stopPropagation()}>
+      {INLINE_RANGES.map((r) => (
+        <button
+          key={r.hours}
+          type="button"
+          onClick={() => setHours(r.hours)}
+          className={cn(
+            "rounded px-2 py-0.5 font-medium transition-colors",
+            hours === r.hours ? "bg-card text-foreground shadow-2xs" : "text-muted-foreground hover:text-foreground",
+          )}
+        >
+          {r.label}
+        </button>
+      ))}
+    </div>
+  )
+
+  return (
+    <div className="pt-1" onClick={(e) => e.stopPropagation()}>
+      {loading ? (
+        <div className="flex h-[220px] items-center justify-center rounded-lg border border-border/60 bg-card/60 text-xs text-muted-foreground">
+          <span className="mr-2 size-2 rounded-full bg-brand dot-pulse" />
+          正在加载近 {hours === 24 ? "1 天" : hours === 168 ? "7 天" : `${hours} 小时`}三网延迟与丢包图…
+        </div>
+      ) : state.err ? (
+        <div className="rounded-lg border border-danger/30 bg-danger/[0.04] py-6 text-center text-xs text-danger">
+          延迟图表加载失败：{state.err}
+        </div>
+      ) : state.data && ChartComp ? (
+        <ChartComp
+          ping={state.data.ping}
+          probes={state.data.probes}
+          loss={state.data.loss}
+          hours={hours}
+          compact
+          embedded
+          headerExtra={rangeSwitcher}
+        />
+      ) : null}
     </div>
   )
 }

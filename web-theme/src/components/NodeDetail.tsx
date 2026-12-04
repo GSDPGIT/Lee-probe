@@ -1,6 +1,6 @@
 import { memo } from "@/lib/memo"
 import { useEffect, useMemo, useState } from "preact/hooks"
-import { api, type HistoryResponse, type Node } from "@/lib/api"
+import { fetchNodeHistory, type HistoryResponse, type Node } from "@/lib/api"
 import type { TargetCurrency } from "@/lib/config"
 import {
   carrierName,
@@ -978,8 +978,8 @@ const NodeHistorySection = memo(function NodeHistorySection({
   useEffect(() => {
     let active = true
     const points = Math.min(1440, Math.max(360, Math.round(globalThis.innerWidth * (globalThis.devicePixelRatio || 1))))
-    const seriesParam = section === "resources" ? "&series=metrics" : section === "latency" ? "&series=ping" : ""
-    api<HistoryResponse>(`/nodes/${nodeId}/metrics?hours=${hours}&points=${points}${seriesParam}`)
+    const series = section === "resources" ? "metrics" : section === "latency" ? "ping" : "all"
+    fetchNodeHistory(nodeId, hours, series, points, attempt > 0)
       .then((res) => {
         if (active) setState({ key: queryKey, data: res, err: "" })
       })

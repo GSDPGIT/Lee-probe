@@ -18,23 +18,47 @@ import {
 
 const PAD = { l: 62, r: 14, t: 12, b: 24 }
 
-/** High-distinction OKLCH semantic palette for multi-carrier & service probes. */
+/** High-distinction 12-color OKLCH palette so 10+ multi-province carrier probes never collide. */
 export const PROBE_PALETTE = [
-  "oklch(0.62 0.19 255)", // Telecom Blue
-  "oklch(0.70 0.17 55)",  // Unicom Amber
-  "oklch(0.68 0.16 165)", // Mobile Emerald
-  "oklch(0.64 0.20 300)", // Global Electric Purple
-  "oklch(0.66 0.19 350)", // Rose Pink
-  "oklch(0.70 0.14 205)", // Cyan
-  "oklch(0.75 0.16 85)",  // Gold
-  "oklch(0.58 0.18 275)", // Indigo
+  "oklch(0.60 0.20 255)", // Royal Blue
+  "oklch(0.70 0.18 52)",  // Warm Amber
+  "oklch(0.65 0.17 156)", // Emerald
+  "oklch(0.62 0.21 300)", // Vivid Violet
+  "oklch(0.65 0.20 352)", // Coral Rose
+  "oklch(0.68 0.15 202)", // Sky Cyan
+  "oklch(0.74 0.17 86)",  // Honey Gold
+  "oklch(0.58 0.19 278)", // Indigo
+  "oklch(0.64 0.16 132)", // Leaf Lime
+  "oklch(0.66 0.18 28)",  // Terracotta
+  "oklch(0.64 0.15 180)", // Teal Mint
+  "oklch(0.66 0.20 326)", // Magenta Orchid
 ]
 
-export function probeColor(name: string, index: number): string {
-  if (/电信|telecom|\bct\b|cn2/i.test(name)) return PROBE_PALETTE[0]
-  if (/联通|unicom|\bcu\b|9929/i.test(name)) return PROBE_PALETTE[1]
-  if (/移动|mobile|\bcm\b|cmi/i.test(name)) return PROBE_PALETTE[2]
-  return PROBE_PALETTE[(index + 3) % PROBE_PALETTE.length]
+const CARRIER_PALETTES = {
+  ct: ["oklch(0.60 0.20 255)", "oklch(0.66 0.16 218)", "oklch(0.56 0.19 276)", "oklch(0.68 0.14 198)"],
+  cu: ["oklch(0.70 0.18 52)", "oklch(0.65 0.19 28)", "oklch(0.75 0.16 84)", "oklch(0.64 0.20 352)"],
+  cm: [
+    "oklch(0.64 0.17 156)",
+    "oklch(0.66 0.15 184)",
+    "oklch(0.62 0.20 302)",
+    "oklch(0.65 0.19 348)",
+    "oklch(0.66 0.16 126)",
+    "oklch(0.68 0.16 205)",
+    "oklch(0.64 0.19 326)",
+  ],
+} as const
+
+export function probeColor(name: string, index: number, carrierOrdinal = index): string {
+  if (/电信|telecom|\bct\b|cn2/i.test(name)) {
+    return CARRIER_PALETTES.ct[carrierOrdinal % CARRIER_PALETTES.ct.length]
+  }
+  if (/联通|unicom|\bcu\b|9929/i.test(name)) {
+    return CARRIER_PALETTES.cu[carrierOrdinal % CARRIER_PALETTES.cu.length]
+  }
+  if (/移动|mobile|\bcm\b|cmi/i.test(name)) {
+    return CARRIER_PALETTES.cm[carrierOrdinal % CARRIER_PALETTES.cm.length]
+  }
+  return PROBE_PALETTE[index % PROBE_PALETTE.length]
 }
 
 function useElementWidth(initial = 520) {
@@ -73,12 +97,78 @@ function nearestTimestamp<T extends { ts: number }>(rows: T[], targetTs: number)
   return Math.abs(best.ts - targetTs) <= span * 0.08 ? best : null
 }
 
-/** Build SVG line & closed area paths while breaking cleanly across `gap` markers or nulls. */
+/**
+ * Fritsch-Carlson Monotone Cubic Hermite Spline -> SVG path (same math as Recharts `type="monotone"` / Nezha 1.0).
+ * Produces fluid, organic curves while mathematically preventing overshoot beyond local extrema.
+ */
+function monotoneSegmentPath(seg: { x: number; y: number }[], smoothCurve: boolean): string {
+  const n = seg.length
+  if (n === 0) return ""
+  if (n === 1) return `M${seg[0].x.toFixed(1)},${seg[0].y.toFixed(1)}`
+  if (!smoothCurve || n === 2) {
+    return seg.map((p, i) => `${i === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join("")
+  }
+
+  const dx = new Float64Array(n - 1)
+  const dy = new Float64Array(n - 1)
+  const slope = new Float64Array(n - 1)
+  for (let i = 0; i < n - 1; i++) {
+    dx[i] = seg[i + 1].x - seg[i].x
+    dy[i] = seg[i + 1].y - seg[i].y
+    slope[i] = dx[i] > 1e-6 ? dy[i] / dx[i] : 0
+  }
+
+  const m = new Float64Array(n)
+  m[0] = slope[0]
+  m[n - 1] = slope[n - 2]
+  for (let i = 1; i < n - 1; i++) {
+    const s0 = slope[i - 1]
+    const s1 = slope[i]
+    if (s0 * s1 <= 0) {
+      m[i] = 0
+    } else {
+      const w0 = 2 * dx[i] + dx[i - 1]
+      const w1 = dx[i] + 2 * dx[i - 1]
+      m[i] = (w0 + w1) / (w0 / s0 + w1 / s1)
+    }
+  }
+
+  // Clamp tangents to prevent any overshoot (Fritsch-Carlson condition)
+  for (let i = 0; i < n - 1; i++) {
+    if (Math.abs(slope[i]) < 1e-9) {
+      m[i] = 0
+      m[i + 1] = 0
+    } else {
+      const a = m[i] / slope[i]
+      const b = m[i + 1] / slope[i]
+      const mag = a * a + b * b
+      if (mag > 9) {
+        const tau = 3 / Math.sqrt(mag)
+        m[i] = tau * a * slope[i]
+        m[i + 1] = tau * b * slope[i]
+      }
+    }
+  }
+
+  let d = `M${seg[0].x.toFixed(1)},${seg[0].y.toFixed(1)}`
+  for (let i = 0; i < n - 1; i++) {
+    const step = dx[i] / 3
+    const cx1 = seg[i].x + step
+    const cy1 = seg[i].y + m[i] * step
+    const cx2 = seg[i + 1].x - step
+    const cy2 = seg[i + 1].y - m[i + 1] * step
+    d += `C${cx1.toFixed(1)},${cy1.toFixed(1)} ${cx2.toFixed(1)},${cy2.toFixed(1)} ${seg[i + 1].x.toFixed(1)},${seg[i + 1].y.toFixed(1)}`
+  }
+  return d
+}
+
+/** Build SVG smooth curve & closed area paths while breaking cleanly across `gap` markers or nulls. */
 function buildSeriesGeometry<T extends { ts: number; gap?: boolean }>(
   rows: T[],
   xOf: (ts: number) => number,
   yOf: (row: T) => number | null,
   baselineY: number,
+  smoothCurve = true,
 ) {
   let line = ""
   let area = ""
@@ -90,7 +180,7 @@ function buildSeriesGeometry<T extends { ts: number; gap?: boolean }>(
     if (seg.length === 1) {
       dots.push(seg[0])
     } else {
-      const pts = seg.map((p, i) => `${i === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join("")
+      const pts = monotoneSegmentPath(seg, smoothCurve)
       line += pts
       const first = seg[0]
       const last = seg[seg.length - 1]
@@ -182,13 +272,15 @@ export function ResourceCharts({
   hours,
   memTotal,
   diskTotal,
+  compact = false,
 }: {
   points: MetricPoint[]
   hours: number
   memTotal: number
   diskTotal: number
+  compact?: boolean
 }) {
-  const [measureRef, panelW] = useElementWidth(520)
+  const [measureRef, panelW] = useElementWidth(compact ? 380 : 520)
   const [syncTs, setSyncTs] = useState<number | null>(null)
   const [activeChart, setActiveChart] = useState<string | null>(null)
 
@@ -225,7 +317,7 @@ export function ResourceCharts({
   const spanTs = Math.max(maxTs - minTs, 1)
 
   const plotW = Math.max(100, panelW - PAD.l - PAD.r)
-  const height = 172
+  const height = compact ? 128 : 172
   const plotH = height - PAD.t - PAD.b
   const baseY = PAD.t + plotH
 
@@ -682,7 +774,8 @@ function SyncPanel({
 
         <svg
           viewBox={`0 0 ${panelW} ${height}`}
-          className="block h-[172px] w-full touch-pan-y overflow-hidden"
+          style={{ height: `${height}px` }}
+          className="block w-full touch-pan-y overflow-hidden"
           onPointerMove={onPointerMove}
           onPointerLeave={onPointerLeave}
         >
@@ -758,23 +851,35 @@ export function LatencyChart({
   probes,
   loss,
   hours,
+  compact = false,
+  embedded = false,
+  headerExtra,
 }: {
   ping: PingPoint[]
   probes: Record<string, string>
   loss?: Record<string, number>
   hours: number
+  compact?: boolean
+  embedded?: boolean
+  headerExtra?: ComponentChildren
 }) {
-  const [boxRef, width] = useElementWidth(760)
-  const [smooth, setSmooth] = useState(false)
+  const [boxRef, width] = useElementWidth(compact ? 640 : 760)
+  const [smooth, setSmooth] = useState(true)
   const [hidden, setHidden] = useState<number[]>([])
   const [hoveredId, setHoveredId] = useState<number | null>(null)
   const [hoverTs, setHoverTs] = useState<number | null>(null)
 
   const seriesList = useMemo(() => {
     const ids = [...new Set(ping.map((p) => p.task_id))]
+    const carrierCount = { ct: 0, cu: 0, cm: 0 }
     return ids
       .map((id, index) => {
         const name = probes[id] ?? `探测 ${id}`
+        let ordinal = index
+        if (/电信|telecom|\bct\b|cn2/i.test(name)) ordinal = carrierCount.ct++
+        else if (/联通|unicom|\bcu\b|9929/i.test(name)) ordinal = carrierCount.cu++
+        else if (/移动|mobile|\bcm\b|cmi/i.test(name)) ordinal = carrierCount.cm++
+
         const rawPoints = ping.filter((p) => p.task_id === id).sort((a, b) => a.ts - b.ts)
         const win = despikeWindow(rawPoints)
         const smoothedLat = despike(rawPoints.map((p) => p.latency), win)
@@ -798,7 +903,7 @@ export function LatencyChart({
         return {
           id,
           name,
-          color: probeColor(name, index),
+          color: probeColor(name, index, ordinal),
           windowLoss: loss?.[id] ?? 0,
           avgJitter,
           points: rawPoints.map((p, i) => ({
@@ -845,7 +950,7 @@ export function LatencyChart({
     return [...map.values()].sort((a, b) => a.ts - b.ts)
   }, [visibleSeries, smooth])
 
-  const height = 278
+  const height = compact ? 206 : 278
   const plotW = Math.max(120, width - PAD.l - PAD.r)
   const plotH = height - PAD.t - PAD.b
   const baseY = PAD.t + plotH
@@ -916,6 +1021,7 @@ export function LatencyChart({
         xOf,
         (r) => ("raw" in r ? ((smooth ? r.smooth : r.raw) !== null ? yOf((smooth ? r.smooth : r.raw)!) : null) : null),
         baseY,
+        smooth,
       )
       const band =
         s.id === spotlight
@@ -930,32 +1036,41 @@ export function LatencyChart({
   }, [visibleSeries, smooth, hoveredId, plotW, yScale, minTs, spanTs])
 
   if (seriesList.length === 0) {
-    return <div className="surface py-12 text-center text-sm text-muted-foreground">当前时间窗口内暂无延迟探测数据</div>
+    return (
+      <div className={cn(embedded ? "rounded-lg border border-border/60 bg-card/60 py-8" : "surface py-12", "text-center text-sm text-muted-foreground")}>
+        当前时间窗口内暂无延迟探测数据
+      </div>
+    )
   }
 
   return (
-    <div className="surface p-4">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+    <div className={cn(embedded ? "rounded-lg border border-border/70 bg-card/85 p-3" : "surface p-4")}>
+      <div className={cn("flex flex-wrap items-center justify-between gap-2", compact ? "mb-2" : "mb-3")}>
         <div>
           <h4 className="text-xs font-semibold text-foreground">多线路 TCP / HTTP 延迟与丢包监测</h4>
-          <p className="text-[11px] text-muted-foreground">
-            悬停底部图例可聚光灯高亮单条线路 · 底部珊瑚红柱表示时段丢包率
-          </p>
+          {!compact && (
+            <p className="text-[11px] text-muted-foreground">
+              悬停底部图例可聚光灯高亮单条线路 · 底部珊瑚红柱表示时段丢包率
+            </p>
+          )}
         </div>
-        <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border bg-muted/50 px-2.5 py-1 text-xs font-medium text-foreground select-none hover:bg-muted">
-          <input
-            type="checkbox"
-            checked={smooth}
-            onChange={(e) => setSmooth((e.target as HTMLInputElement).checked)}
-            className="accent-brand"
-          />
-          Hampel 削峰平滑
-        </label>
+        <div className="flex flex-wrap items-center gap-2">
+          {headerExtra}
+          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border bg-muted/50 px-2.5 py-1 text-xs font-medium text-foreground select-none hover:bg-muted">
+            <input
+              type="checkbox"
+              checked={smooth}
+              onChange={(e) => setSmooth((e.target as HTMLInputElement).checked)}
+              className="accent-brand"
+            />
+            丝滑曲线平滑
+          </label>
+        </div>
       </div>
 
       <div ref={boxRef} className="relative w-full select-none">
         {visibleSeries.length === 0 ? (
-          <div className="grid h-[278px] place-items-center text-sm text-muted-foreground">
+          <div className={cn("grid place-items-center text-sm text-muted-foreground", compact ? "h-[206px]" : "h-[278px]")}>
             请在下方点击开启至少一条探测线路
           </div>
         ) : (
@@ -990,7 +1105,7 @@ export function LatencyChart({
 
             <svg
               viewBox={`0 0 ${width} ${height}`}
-              className="block h-[278px] w-full touch-pan-y overflow-hidden"
+              className={cn("block w-full touch-pan-y overflow-hidden", compact ? "h-[206px]" : "h-[278px]")}
               onPointerMove={(e) => {
                 const rect = (e.currentTarget as SVGSVGElement).getBoundingClientRect()
                 const scaleX = width / Math.max(rect.width, 1)
@@ -1097,7 +1212,9 @@ export function LatencyChart({
                         d={s.geo.line}
                         fill="none"
                         stroke={s.color}
-                        stroke-width={hoveredId === s.id ? 2.4 : 1.65}
+                        stroke-width={hoveredId === s.id ? 2.4 : 1.75}
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
                       />
                     )}
                     {s.geo.dots.map((d, idx) => (

@@ -89,6 +89,23 @@ type StatusPageProps = {
   onThemeChange: (next: ThemePref) => void
 }
 
+type HoverPanoramaProps = {
+  node: Node
+  anchorTop: boolean
+  onEnter: () => void
+  onLeave: () => void
+  onClose: () => void
+  onOpenDetail: (id: number) => void
+}
+
+let hoverPanoramaPromise: Promise<ComponentType<HoverPanoramaProps>> | null = null
+function fetchHoverPanoramaChunk() {
+  if (!hoverPanoramaPromise) {
+    hoverPanoramaPromise = import("@/components/HoverPanorama").then((m) => m.HoverPanorama)
+  }
+  return hoverPanoramaPromise
+}
+
 let detailPromise: Promise<ComponentType<DetailProps>> | null = null
 function fetchDetailChunk() {
   if (!detailPromise) detailPromise = import("@/components/NodeDetail").then((m) => m.NodeDetail)
@@ -398,6 +415,64 @@ export function App() {
   const [ViewsComp, setViewsComp] = useState<ComponentType<SecondaryViewsProps> | null>(null)
   const [MapComp, setMapComp] = useState<ComponentType<WorldMapProps> | null>(null)
   const [ShareComp, setShareComp] = useState<ComponentType<ShareModalProps> | null>(null)
+  const [HoverComp, setHoverComp] = useState<ComponentType<HoverPanoramaProps> | null>(null)
+  const [hoverPreview, setHoverPreview] = useState<{ nodeId: number; anchorTop: boolean } | null>(null)
+  const hoverOpenTimer = useRef<number | null>(null)
+  const hoverCloseTimer = useRef<number | null>(null)
+
+  const clearHoverTimers = useCallback(() => {
+    if (hoverOpenTimer.current !== null) {
+      window.clearTimeout(hoverOpenTimer.current)
+      hoverOpenTimer.current = null
+    }
+    if (hoverCloseTimer.current !== null) {
+      window.clearTimeout(hoverCloseTimer.current)
+      hoverCloseTimer.current = null
+    }
+  }, [])
+
+  const closeHoverPreview = useCallback(() => {
+    clearHoverTimers()
+    setHoverPreview(null)
+  }, [clearHoverTimers])
+
+  const handleCardHoverEnter = useCallback(
+    (node: Node, rect: DOMRect) => {
+      if (hoverCloseTimer.current !== null) {
+        window.clearTimeout(hoverCloseTimer.current)
+        hoverCloseTimer.current = null
+      }
+      if (hoverOpenTimer.current !== null) window.clearTimeout(hoverOpenTimer.current)
+      const anchorTop = rect.top + rect.height / 2 >= window.innerHeight * 0.48
+      void fetchHoverPanoramaChunk().then((Comp) => setHoverComp(() => Comp))
+      hoverOpenTimer.current = window.setTimeout(() => {
+        setHoverPreview({ nodeId: node.id, anchorTop })
+      }, 360)
+    },
+    [],
+  )
+
+  const handleCardHoverLeave = useCallback(() => {
+    if (hoverOpenTimer.current !== null) {
+      window.clearTimeout(hoverOpenTimer.current)
+      hoverOpenTimer.current = null
+    }
+    if (hoverCloseTimer.current !== null) window.clearTimeout(hoverCloseTimer.current)
+    hoverCloseTimer.current = window.setTimeout(() => {
+      setHoverPreview(null)
+    }, 260)
+  }, [])
+
+  const handlePopoverEnter = useCallback(() => {
+    if (hoverCloseTimer.current !== null) {
+      window.clearTimeout(hoverCloseTimer.current)
+      hoverCloseTimer.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    return () => clearHoverTimers()
+  }, [clearHoverTimers])
 
   // `shareTarget === undefined`: closed; `null`: summary badge modal; `Node`: node poster/badge modal
   const [shareTarget, setShareTarget] = useState<Node | null | undefined>(undefined)
@@ -432,6 +507,12 @@ export function App() {
     }
   })
   const activeView: ViewMode = userView ?? config?.default_view ?? "grid"
+
+  useEffect(() => {
+    if (openId !== null || shareTarget !== undefined || activeView !== "grid") {
+      closeHoverPreview()
+    }
+  }, [openId, shareTarget, activeView, closeHoverPreview])
 
   useEffect(() => {
     if (activeView === "map") {
@@ -1105,6 +1186,8 @@ export function App() {
                     onOpen={navigate}
                     onShare={(target) => openShare(target)}
                     onWarmDetail={warmDetail}
+                    onHoverEnter={handleCardHoverEnter}
+                    onHoverLeave={handleCardHoverLeave}
                   />
                 ))}
               </div>
@@ -1135,6 +1218,22 @@ export function App() {
           </>
         )}
       </main>
+
+      {/* Card Hover Quick-Look 1-Day Panorama Popover */}
+      {hoverPreview && HoverComp && openId === null && activeView === "grid" && (() => {
+        const targetNode = baseSorted.find((n) => n.id === hoverPreview.nodeId)
+        if (!targetNode) return null
+        return (
+          <HoverComp
+            node={targetNode}
+            anchorTop={hoverPreview.anchorTop}
+            onEnter={handlePopoverEnter}
+            onLeave={handleCardHoverLeave}
+            onClose={closeHoverPreview}
+            onOpenDetail={navigate}
+          />
+        )
+      })()}
 
       {/* On-demand Lazy Share Poster & SVG Status Badge Modal */}
       {shareTarget !== undefined && ShareComp && config && (

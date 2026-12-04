@@ -200,6 +200,34 @@ export async function apiPost<T>(path: string, body: unknown): Promise<T> {
   }
 }
 
+type HistoryCacheEntry = { at: number; data: HistoryResponse }
+const historyCache = new Map<string, HistoryCacheEntry>()
+const HISTORY_TTL_MS = 60_000
+
+/** Cached per-node history fetcher (60s TTL, max 40 entries) for instant hover & table expansions. */
+export async function fetchNodeHistory(
+  nodeId: number,
+  hours: number,
+  series: "all" | "metrics" | "ping" = "all",
+  points = 480,
+  force = false,
+): Promise<HistoryResponse> {
+  const key = `${nodeId}:${hours}:${series}:${points}`
+  const now = Date.now()
+  if (!force) {
+    const hit = historyCache.get(key)
+    if (hit && now - hit.at < HISTORY_TTL_MS) return hit.data
+  }
+  const seriesParam = series === "metrics" ? "&series=metrics" : series === "ping" ? "&series=ping" : ""
+  const data = await api<HistoryResponse>(`/nodes/${nodeId}/metrics?hours=${hours}&points=${points}${seriesParam}`)
+  historyCache.set(key, { at: now, data })
+  if (historyCache.size > 40) {
+    const oldest = historyCache.keys().next().value
+    if (oldest !== undefined) historyCache.delete(oldest)
+  }
+  return data
+}
+
 const KEEP = 60
 export const speedHistory = new Map<string | null, { rx: number; tx: number }[]>()
 

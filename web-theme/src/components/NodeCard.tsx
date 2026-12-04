@@ -36,6 +36,8 @@ export function NodeCard({
   onOpen,
   onShare,
   onWarmDetail,
+  onHoverEnter,
+  onHoverLeave,
 }: {
   node: Node
   showBilling: boolean
@@ -43,6 +45,8 @@ export function NodeCard({
   onOpen: (id: number) => void
   onShare: (node: Node) => void
   onWarmDetail: () => void
+  onHoverEnter?: (node: Node, rect: DOMRect) => void
+  onHoverLeave?: () => void
 }) {
   const ref = useRef<HTMLDivElement>(null)
   const [near, setNear] = useState(true)
@@ -70,6 +74,8 @@ export function NodeCard({
         onOpen={onOpen}
         onShare={onShare}
         onWarmDetail={onWarmDetail}
+        onHoverEnter={onHoverEnter}
+        onHoverLeave={onHoverLeave}
       />
     </div>
   )
@@ -82,6 +88,8 @@ const LiveBentoCard = memo(function LiveBentoCard({
   onOpen,
   onShare,
   onWarmDetail,
+  onHoverEnter,
+  onHoverLeave,
 }: {
   node: Node
   showBilling: boolean
@@ -89,6 +97,8 @@ const LiveBentoCard = memo(function LiveBentoCard({
   onOpen: (id: number) => void
   onShare: (node: Node) => void
   onWarmDetail: () => void
+  onHoverEnter?: (node: Node, rect: DOMRect) => void
+  onHoverLeave?: () => void
 }) {
   const { t } = useI18n()
   const m = node.online ? node.metrics : null
@@ -108,8 +118,19 @@ const LiveBentoCard = memo(function LiveBentoCard({
     <article
       role="button"
       tabIndex={0}
-      onPointerEnter={onWarmDetail}
-      onClick={() => onOpen(node.id)}
+      onPointerEnter={(e) => {
+        onWarmDetail()
+        if (e.pointerType === "mouse" && onHoverEnter) {
+          onHoverEnter(node, (e.currentTarget as HTMLElement).getBoundingClientRect())
+        }
+      }}
+      onPointerLeave={(e) => {
+        if (e.pointerType === "mouse" && onHoverLeave) onHoverLeave()
+      }}
+      onClick={() => {
+        onHoverLeave?.()
+        onOpen(node.id)
+      }}
       onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), onOpen(node.id))}
       className={cn(
         "group surface surface-hover flex min-w-0 cursor-pointer flex-col justify-between p-4 select-none",
