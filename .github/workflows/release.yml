@@ -92,10 +92,7 @@ jobs:
           path: monitor-agent-${{ matrix.target }}.exe
 
   build-agent-macos:
-    runs-on: macos-latest
-    strategy:
-      matrix:
-        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -103,13 +100,18 @@ jobs:
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: 1.100.1
-          targets: ${{ matrix.target }}
-      - run: cargo build --locked --release -p monitor-agent --target ${{ matrix.target }}
-      - run: cp "target/${{ matrix.target }}/release/monitor-agent" "monitor-agent-${{ matrix.target }}"
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - run: |
+          cargo build --locked --release -p monitor-agent --target aarch64-apple-darwin
+          cargo build --locked --release -p monitor-agent --target x86_64-apple-darwin
+          cp "target/aarch64-apple-darwin/release/monitor-agent" "monitor-agent-aarch64-apple-darwin"
+          cp "target/x86_64-apple-darwin/release/monitor-agent" "monitor-agent-x86_64-apple-darwin"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: agent-${{ matrix.target }}
-          path: monitor-agent-${{ matrix.target }}
+          name: agent-macos
+          path: |
+            monitor-agent-aarch64-apple-darwin
+            monitor-agent-x86_64-apple-darwin
 
   release:
     if: startsWith(github.ref, 'refs/tags/')
