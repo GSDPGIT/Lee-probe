@@ -10208,7 +10208,6 @@ mod tests {
         let now_ts = now.timestamp();
         let h09 = utc("2026-12-01 09:00:00").timestamp();
         let h10 = utc("2026-12-01 10:00:00").timestamp();
-        let h12 = utc("2026-12-01 12:00:00").timestamp();
         let sample = serde_json::json!({ "cpu": 5.0, "mem_used": 100 });
 
         // 1. Pre-created at 10:06, agent connects at 10:14 (46 mins in birth hour), online through 12:29.
@@ -10255,6 +10254,7 @@ mod tests {
 
         // 4. Long-lived node created before the 30-day window with a real 30-min outage in window_start hour 0.
         let window_start = utc("2026-11-02 00:00:00").timestamp();
+        let rolled_at = rolled(&db.conn()).unwrap().unwrap();
         db.conn()
             .execute(
                 "UPDATE node SET created_at = ?1, last_seen = ?2 WHERE id = ?3",
@@ -10264,7 +10264,7 @@ mod tests {
         {
             let conn = db.conn();
             let mut ts = window_start;
-            while ts < h12 {
+            while ts < rolled_at {
                 let mins = if ts == window_start { 30 } else { 60 };
                 conn.execute(
                     "INSERT INTO metric_hour (
@@ -10277,8 +10277,10 @@ mod tests {
                 ts += 3_600;
             }
         }
-        for m in 0..30 {
-            db.insert_metric(long_lived, h12 + m * 60, &sample).unwrap();
+        let mut min_ts = rolled_at;
+        while min_ts < now_ts {
+            db.insert_metric(long_lived, min_ts, &sample).unwrap();
+            min_ts += 60;
         }
 
         let zone = Zone::parse("UTC").unwrap();
