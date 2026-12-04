@@ -1,6 +1,6 @@
 services:
   hub:
-    image: "${LEE_PROBE_IMAGE:-lee-probe:5.1.6}"
+    image: "${LEE_PROBE_IMAGE:-lee-probe:5.1.7}"
     restart: unless-stopped
     command: ["--listen", "0.0.0.0:28080", "--site", "${LEE_PROBE_SITE:-}"]
     environment:

@@ -4982,14 +4982,19 @@ impl Db {
 
         for (node_id, created_at, last_seen) in nodes {
             let mut reported = [0i64; 30];
-            let mut first_ts: Option<i64> = None;
+            let mut first_hour: Option<(i64, i64)> = None;
+            let mut first_min: Option<i64> = None;
 
             if rolled_at > window_start {
                 let mut rows = hour_stmt.query(params![node_id, window_start, rolled_at])?;
                 while let Some(r) = rows.next()? {
                     let ts: i64 = r.get(0)?;
                     let mins: i64 = r.get(1)?;
-                    first_ts = Some(first_ts.map_or(ts, |f| f.min(ts)));
+                    match first_hour {
+                        None => first_hour = Some((ts, mins)),
+                        Some((f, _)) if ts < f => first_hour = Some((ts, mins)),
+                        _ => {}
+                    }
                     if let Some(b) = bucket_of(ts) {
                         reported[b] += mins.max(0);
                     }
@@ -5001,23 +5006,34 @@ impl Db {
                 let mut rows = min_stmt.query(params![node_id, min_from, now_ts])?;
                 while let Some(r) = rows.next()? {
                     let ts: i64 = r.get(0)?;
-                    first_ts = Some(first_ts.map_or(ts, |f| f.min(ts)));
+                    first_min = Some(first_min.map_or(ts, |f| f.min(ts)));
                     if let Some(b) = bucket_of(ts) {
                         reported[b] += 1;
                     }
                 }
             }
 
-            if first_ts.is_none() && last_seen <= 0 {
+            if first_hour.is_none() && first_min.is_none() && last_seen <= 0 {
                 out.insert(node_id, (None, None));
                 continue;
             }
 
-            let effective_start = match (created_at > 0, first_ts) {
-                (true, Some(f)) => created_at.min(f),
-                (true, None) => created_at.min(last_seen),
-                (false, Some(f)) => f,
-                (false, None) => last_seen,
+            let effective_start = if created_at > 0 && created_at < window_start {
+                window_start
+            } else {
+                let first_active = if let Some((h_ts, h_mins)) = first_hour {
+                    let hour_end = if last_seen > h_ts && last_seen < h_ts + 3_600 {
+                        last_seen
+                    } else {
+                        h_ts + 3_600
+                    };
+                    (hour_end - h_mins.clamp(1, 60) * 60).max(h_ts)
+                } else if let Some(m_ts) = first_min {
+                    m_ts
+                } else {
+                    last_seen
+                };
+                if created_at > 0 { first_active.max(created_at) } else { first_active }
             };
 
             let mut bars = [255u8; 30];
@@ -10170,5 +10186,115 @@ mod tests {
         assert!(db
             .create_status_subscriber_from_client("public", "webhook", secret_hook, attacker)
             .is_err());
+    }
+
+    #[test]
+    fn sla_summary_ignores_pre_onboarding_and_floored_hour_padding() {
+        let db = db();
+        let precreated = db
+            .create_node(&Node { name: "precreated".into(), public: true, ..Default::default() }, "t-pre")
+            .unwrap();
+        let outage_node = db
+            .create_node(&Node { name: "outage".into(), public: true, ..Default::default() }, "t-out")
+            .unwrap();
+        let died_early = db
+            .create_node(&Node { name: "died-early".into(), public: true, ..Default::default() }, "t-die")
+            .unwrap();
+        let long_lived = db
+            .create_node(&Node { name: "long-lived".into(), public: true, ..Default::default() }, "t-old")
+            .unwrap();
+
+        let now = utc("2026-12-01 12:30:00");
+        let now_ts = now.timestamp();
+        let h09 = utc("2026-12-01 09:00:00").timestamp();
+        let h10 = utc("2026-12-01 10:00:00").timestamp();
+        let h12 = utc("2026-12-01 12:00:00").timestamp();
+        let sample = serde_json::json!({ "cpu": 5.0, "mem_used": 100 });
+
+        // 1. Pre-created at 10:06, agent connects at 10:14 (46 mins in birth hour), online through 12:29.
+        db.conn()
+            .execute(
+                "UPDATE node SET created_at = ?1, last_seen = ?2 WHERE id = ?3",
+                params![h10 + 6 * 60, now_ts - 60, precreated],
+            )
+            .unwrap();
+        for m in 14..150 {
+            db.insert_metric(precreated, h10 + m * 60, &sample).unwrap();
+        }
+
+        // 2. Created at 09:38, joins at 09:40 (20 mins), full 10:00 hour (60 mins),
+        //    real 30-min outage 11:00..11:29, back 11:30..12:29 (60 mins).
+        //    Active span = 170 mins, reported = 140 mins -> 82.35%.
+        db.conn()
+            .execute(
+                "UPDATE node SET created_at = ?1, last_seen = ?2 WHERE id = ?3",
+                params![h09 + 38 * 60, now_ts - 60, outage_node],
+            )
+            .unwrap();
+        for m in 40..120 {
+            db.insert_metric(outage_node, h09 + m * 60, &sample).unwrap();
+        }
+        for m in 150..210 {
+            db.insert_metric(outage_node, h09 + m * 60, &sample).unwrap();
+        }
+
+        // 3. Created at 10:00, reports 10:05..10:14 (10 mins), last_seen 10:15, then offline through 12:30.
+        //    Active span = 145 mins, reported = 10 mins -> 6.90%.
+        db.conn()
+            .execute(
+                "UPDATE node SET created_at = ?1, last_seen = ?2 WHERE id = ?3",
+                params![h10, h10 + 15 * 60, died_early],
+            )
+            .unwrap();
+        for m in 5..15 {
+            db.insert_metric(died_early, h10 + m * 60, &sample).unwrap();
+        }
+
+        // Roll up complete hours (< 12:00) into metric_hour while keeping 12:00..12:29 in metric.
+        db.roll_up(now_ts, 30).unwrap();
+
+        // 4. Long-lived node created before the 30-day window with a real 30-min outage in window_start hour 0.
+        let window_start = utc("2026-11-02 00:00:00").timestamp();
+        db.conn()
+            .execute(
+                "UPDATE node SET created_at = ?1, last_seen = ?2 WHERE id = ?3",
+                params![window_start - 86_400, now_ts - 60, long_lived],
+            )
+            .unwrap();
+        {
+            let conn = db.conn();
+            let mut ts = window_start;
+            while ts < h12 {
+                let mins = if ts == window_start { 30 } else { 60 };
+                conn.execute(
+                    "INSERT INTO metric_hour (
+                         node_id, ts, minutes, cpu, cpu_max, mem_used, swap_used, disk_used,
+                         net_rx, net_tx, net_rx_max, net_tx_max, tcp, udp, procs
+                     ) VALUES (?1, ?2, ?3, 5.0, 5.0, 100, 0, 0, 0, 0, 0, 0, 0, 0, 0)",
+                    params![long_lived, ts, mins],
+                )
+                .unwrap();
+                ts += 3_600;
+            }
+        }
+        for m in 0..30 {
+            db.insert_metric(long_lived, h12 + m * 60, &sample).unwrap();
+        }
+
+        let zone = Zone::parse("UTC").unwrap();
+        let sla = db.sla_summary(now, &zone).unwrap();
+
+        let (pre_pct, pre_bars) = sla[&precreated];
+        assert_eq!(pre_pct, Some(100.0), "pre-created node should be 100% once active");
+        assert_eq!(pre_bars.unwrap()[29], 100);
+
+        let (out_pct, _) = sla[&outage_node];
+        assert_eq!(out_pct, Some(82.35), "only real mid-run outage should reduce SLA");
+
+        let (die_pct, _) = sla[&died_early];
+        assert_eq!(die_pct, Some(6.9), "node offline after birth hour must count downtime");
+
+        let (old_pct, _) = sla[&long_lived];
+        assert_eq!(old_pct, Some(99.93), "long-lived node outage at window_start must count");
     }
 }
