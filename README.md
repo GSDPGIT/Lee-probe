@@ -41,7 +41,7 @@
 准备 systemd、curl、OpenSSL 3、coreutils 和 util-linux。从可信项目源取得下列发行公钥，保存为 `leep-release.pem`。将 `VERSION` 换成 GitHub Releases 上实际存在的签名版本。
 
 ```bash
-VERSION=v5.1.3
+VERSION=v5.1.4
 BASE="https://github.com/GSDPGIT/Lee-probe/releases/download/$VERSION"
 cat >leep-release.pem <<'PEM'
 -----BEGIN PUBLIC KEY-----
@@ -80,7 +80,7 @@ docker compose ps
 docker compose logs hub
 ```
 
-若已拥有 GHCR 拉取权限，可设置 `LEE_PROBE_IMAGE=ghcr.io/gsdpgit/lee-probe:5.1.3`，再执行 `docker compose up -d --wait`。
+若已拥有 GHCR 拉取权限，可设置 `LEE_PROBE_IMAGE=ghcr.io/gsdpgit/lee-probe:5.1.4`，再执行 `docker compose up -d --wait`。
 
 首次启动时从日志读取初始密码。升级前先备份数据和密钥，再将 `LEE_PROBE_IMAGE` 固定到目标版本并重新执行 `docker compose up -d --wait`。容器回滚时恢复与旧版相配的卷数据，然后切回旧镜像。更改宿主机监听端口可设置 `LEE_PROBE_PORT`。
 
@@ -145,7 +145,7 @@ cargo build --release --locked --workspace
 
 ### 发行签名
 
-GitHub 环境 `release-signing` 需要配置 `RELEASE_ED25519_PRIVATE_KEY_PEM`，内容为与内置发行公钥匹配的 Ed25519 PKCS#8 PEM 私钥。为每个已复审的版本添加精确标签规则（例如 `v5.1.3`）。工作流在密钥缺失或与固定公钥不符时会停止，发行密钥由维护者在仓库外保管。
+GitHub 环境 `release-signing` 需要配置 `RELEASE_ED25519_PRIVATE_KEY_PEM`，内容为与内置发行公钥匹配的 Ed25519 PKCS#8 PEM 私钥。为每个已复审的版本添加精确标签规则（例如 `v5.1.4`）。工作流在密钥缺失或与固定公钥不符时会停止，发行密钥由维护者在仓库外保管。
 
 ---
 

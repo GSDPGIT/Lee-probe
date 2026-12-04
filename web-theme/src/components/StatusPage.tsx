@@ -320,7 +320,7 @@ function exportSlaPng(
   ctx.fillStyle = "#64748b"
   ctx.font = `500 10.5px ${fontSans}`
   ctx.fillText(`${location.origin}/s/${data.page.slug}`, padX, H - 16)
-  const foot = `Powered by Lee-probe v5.1.3 · ${new Date().toLocaleString("zh-CN", { hour12: false })}`
+  const foot = `Powered by Lee-probe v5.1.4 · ${new Date().toLocaleString("zh-CN", { hour12: false })}`
   ctx.fillText(foot, W - padX - ctx.measureText(foot).width, H - 16)
 
   const a = document.createElement("a")
