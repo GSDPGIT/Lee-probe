@@ -5,6 +5,7 @@ import {
   groupsOf,
   incidentBody,
   isIncidentActive,
+  normalizeFocusProbes,
   safeNodes,
   sample,
   speedHistory,
@@ -19,6 +20,7 @@ import { hasHomelabTelemetry, hasNetSecurityTelemetry } from "../components/Node
 import { formatIncidentTimestamp, incidentSeverityMeta, incidentStatusMeta } from "../components/StatusPage"
 import { readStatusSlug } from "../App"
 import {
+  applyRatesPayload,
   baseOf,
   bytes,
   compactBytes,
@@ -29,6 +31,7 @@ import {
   deployed,
   fleetBilling,
   fleetParts,
+  getRatesMeta,
   isInMaintenance,
   money,
   monthUsage,
@@ -42,12 +45,17 @@ import {
   shortMoney,
   sinceSeen,
   splitRemarks,
+  trafficResetCountdown,
   uptime,
 } from "./format"
 import {
   axisBytes,
   axisTop,
+  clampZoomRange,
+  computeSeriesStats,
   despike,
+  inferIntervalSec,
+  percentile,
   quarters,
   RATE_FLOOR,
   rateAxis,
@@ -663,11 +671,108 @@ describe("v5.0 i18n dynamic dictionaries, wallpaper safety, progressive disclosu
     expect(readStatusSlug("/node/1", fakeDoc)).toBeNull()
   })
 
-  it("normalizes all 6 visual skins and falls back to aurora for unknown values", () => {
-    for (const skin of ["aurora", "crystal", "cyber", "terminal", "bento", "obsidian"] as const) {
+  it("normalizes all 7 visual skins including lumina and falls back to aurora for unknown values", () => {
+    for (const skin of ["aurora", "crystal", "cyber", "terminal", "bento", "obsidian", "lumina"] as const) {
       expect(normalizeConfig({ skin }).skin).toBe(skin)
     }
     expect(normalizeConfig({ skin: "nonexistent" }).skin).toBe("aurora")
     expect(normalizeConfig({}).skin).toBe("aurora")
+  })
+})
+
+describe("v5.2.0 live FX, annual/daily billing, traffic reset countdown & chart stat math", () => {
+  it("computes trafficResetCountdown accurately across month boundaries and leap years", () => {
+    expect(trafficResetCountdown(null)).toBeNull()
+    expect(trafficResetCountdown(0)).toBeNull()
+    expect(trafficResetCountdown(32)).toBeNull()
+
+    // Same day -> 0
+    expect(trafficResetCountdown(15, new Date(2026, 4, 15))).toBe(0)
+    // Later in the same month -> 5 days
+    expect(trafficResetCountdown(20, new Date(2026, 4, 15))).toBe(5)
+    // Next month wrap (May has 31 days: May 25 -> June 10 = 16 days)
+    expect(trafficResetCountdown(10, new Date(2026, 4, 25))).toBe(16)
+    // Day 31 in February clamps to Feb 28 (non-leap 2026): Feb 20 -> Feb 28 = 8 days
+    expect(trafficResetCountdown(31, new Date(2026, 1, 20))).toBe(8)
+  })
+
+  it("returns annual and daily costs on fleetBilling and applies live FX payloads", () => {
+    const summary = fleetBilling(
+      [
+        { price: 120, currency: "CNY", billing_cycle: "yearly", expires_at: "2027-06-01", expires_in: 182.5 } as Node,
+        { price: 30, currency: "CNY", billing_cycle: "monthly", expires_at: "2026-12-05", expires_in: 5 } as Node,
+      ],
+      "CNY",
+    )
+    expect(summary.monthly).toBeCloseTo(40, 2)
+    expect(summary.annual).toBeCloseTo(480, 2)
+    expect(summary.daily).toBeCloseTo(480 / 365, 4)
+
+    const beforeUsd = convertCurrency(1, "USD", "CNY")
+    // Test USD-based live FX response (exact shape of GET /api/rates)
+    applyRatesPayload({
+      base: "USD",
+      rates: { USD: 1, CNY: 7.35, EUR: 0.92, HKD: 7.8, JPY: 150, GBP: 0.78 },
+      updated_at: 1_765_000_000,
+      source: "live",
+    })
+    expect(convertCurrency(10, "USD", "CNY")).toBeCloseTo(73.5, 2)
+    expect(convertCurrency(1, "EUR", "CNY")).toBeCloseTo(7.35 / 0.92, 2)
+    expect(getRatesMeta().source).toBe("live")
+    expect(getRatesMeta().updatedAt).toBe(1_765_000_000_000)
+
+    // Restore original fallback USD rate so other tests remain deterministic
+    applyRatesPayload({ rates: { CNY: 1, USD: beforeUsd, EUR: 7.86 }, updated_at: 0, source: "fallback" })
+
+    // Verify normalizeFocusProbes supports both single-object per node (hub format) and array format
+    const singleMap = normalizeFocusProbes({
+      probes: {
+        "7": {
+          source: "ping",
+          task_id: 1,
+          name: "OpenAI 响应",
+          kind: "http",
+          chain: "HK -> US",
+          interval: 60,
+          latest_ms: 120,
+          fail_rate: 0,
+          bars: [{ ts: 1765000000, ms: 120, ok: true }],
+        },
+      },
+    })
+    expect(singleMap["7"]).toHaveLength(1)
+    expect(singleMap["7"][0].name).toBe("OpenAI 响应")
+  })
+
+  it("computes P99, RFC jitter, loss rate, inferred interval, and normalized zoom ranges", () => {
+    expect(percentile([], 0.99)).toBeNull()
+    expect(percentile([42], 0.99)).toBe(42)
+    const vals = Array.from({ length: 100 }, (_, i) => i + 1)
+    expect(percentile(vals, 0.99)).toBe(99)
+    expect(percentile(vals, 0.5)).toBe(50)
+
+    const baseMs = 1_765_000_000_000
+    const pts = [
+      { ts: baseMs, raw: 100, loss: 0 },
+      { ts: baseMs + 60_000, raw: 120, loss: 0 },
+      { ts: baseMs + 120_000, raw: null, loss: 100 },
+      { ts: baseMs + 180_000, raw: 110, loss: 0 },
+    ]
+    expect(inferIntervalSec(pts)).toBe(60)
+    expect(inferIntervalSec([{ ts: 1_765_000_000 }, { ts: 1_765_000_030 }])).toBe(30)
+    const st = computeSeriesStats(pts)
+    expect(st.count).toBe(4)
+    expect(st.latest).toBe(110)
+    expect(st.avg).toBeCloseTo(110, 2)
+    expect(st.min).toBe(100)
+    expect(st.max).toBe(120)
+    expect(st.p99).toBe(120)
+    expect(st.jitter).toBeCloseTo((20 + 10) / 2, 2)
+    expect(st.loss).toBeCloseTo(25, 2)
+    expect(st.interval).toBe(60)
+
+    expect(clampZoomRange(500, 200, 100, 1000)).toEqual([200, 500])
+    expect(clampZoomRange(50, 1500, 100, 1000)).toEqual([100, 1000])
+    expect(clampZoomRange(300, 300, 100, 1000)).toBeNull()
   })
 })

@@ -292,7 +292,9 @@ CREATE TABLE IF NOT EXISTS ping_task (
   expect_keyword TEXT NOT NULL DEFAULT '',
   last_cert_days INTEGER,
   last_status INTEGER,
-  last_jitter INTEGER
+  last_jitter INTEGER,
+  card_pin INTEGER NOT NULL DEFAULT 0,
+  chain    TEXT    NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS ping_node (
@@ -475,8 +477,22 @@ CREATE TABLE IF NOT EXISTS push_monitor (
   last_msg      TEXT    NOT NULL DEFAULT '',
   down_since    INTEGER NOT NULL DEFAULT 0,
   notify        INTEGER NOT NULL DEFAULT 1,
-  created_at    INTEGER NOT NULL
+  created_at    INTEGER NOT NULL,
+  public        INTEGER NOT NULL DEFAULT 0,
+  node_id       INTEGER,
+  chain         TEXT    NOT NULL DEFAULT '',
+  fail_streak   INTEGER NOT NULL DEFAULT 0,
+  alert_after   INTEGER NOT NULL DEFAULT 3
 );
+
+CREATE TABLE IF NOT EXISTS push_sample (
+  monitor_id INTEGER NOT NULL REFERENCES push_monitor(id) ON DELETE CASCADE,
+  ts         INTEGER NOT NULL,
+  ok         INTEGER NOT NULL,
+  ping_ms    INTEGER,
+  msg        TEXT    NOT NULL DEFAULT '',
+  PRIMARY KEY (monitor_id, ts)
+) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS panel_user (
   id             INTEGER PRIMARY KEY,
@@ -558,7 +574,7 @@ CREATE TABLE IF NOT EXISTS agent_event (
 /// cannot: `open` runs `SCHEMA` before migrating, and on an older file the
 /// column is not there yet. `an_upgraded_release_matches_a_fresh_database`
 /// holds every migration to these rules, starting from v1.0.0's schema.
-const SCHEMA_VERSION: i64 = 23;
+const SCHEMA_VERSION: i64 = 24;
 
 /// Adds a column older databases lack. A duplicate column indicates the
 /// migration has already run; every other error must propagate.
@@ -1038,6 +1054,37 @@ fn migrate(conn: &Connection, from: i64, keyring: &Keyring) -> Result<()> {
             add_column(&tx, "webpush_subscription", "source_hash TEXT NOT NULL DEFAULT ''")?;
         }
     }
+    if from < 24 {
+        if !columns_of(&tx, "ping_task")?.is_empty() {
+            for column in [
+                "card_pin INTEGER NOT NULL DEFAULT 0",
+                "chain TEXT NOT NULL DEFAULT ''",
+            ] {
+                add_column(&tx, "ping_task", column)?;
+            }
+        }
+        if !columns_of(&tx, "push_monitor")?.is_empty() {
+            for column in [
+                "public INTEGER NOT NULL DEFAULT 0",
+                "node_id INTEGER",
+                "chain TEXT NOT NULL DEFAULT ''",
+                "fail_streak INTEGER NOT NULL DEFAULT 0",
+                "alert_after INTEGER NOT NULL DEFAULT 3",
+            ] {
+                add_column(&tx, "push_monitor", column)?;
+            }
+        }
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS push_sample (
+  monitor_id INTEGER NOT NULL REFERENCES push_monitor(id) ON DELETE CASCADE,
+  ts         INTEGER NOT NULL,
+  ok         INTEGER NOT NULL,
+  ping_ms    INTEGER,
+  msg        TEXT    NOT NULL DEFAULT '',
+  PRIMARY KEY (monitor_id, ts)
+) WITHOUT ROWID;",
+        )?;
+    }
     if columns_of(&tx, "node")?.contains("token_hash") {
         tx.execute_batch(
             "CREATE INDEX IF NOT EXISTS idx_node_token_hash ON node(token_hash);",
@@ -1177,7 +1224,7 @@ fn migrate_to_19(conn: &Connection, keyring: &Keyring) -> Result<()> {
 }
 
 /// Every table this build keeps.
-const TABLES: [&str; 25] = [
+const TABLES: [&str; 26] = [
     "setting",
     "node",
     "traffic",
@@ -1197,6 +1244,7 @@ const TABLES: [&str; 25] = [
     "metric_chunk",
     "domain_watch",
     "push_monitor",
+    "push_sample",
     "panel_user",
     "status_subscriber",
     "ddns_rule",
@@ -1207,7 +1255,7 @@ const TABLES: [&str; 25] = [
 
 /// Tables added by migrations after v1.0.0. A backup taken before they existed
 /// lacks them and is still restored by this build.
-const ADDED_TABLES: [&str; 17] = [
+const ADDED_TABLES: [&str; 18] = [
     "metric_hour",
     "ping_hour",
     "notify_channel",
@@ -1219,6 +1267,7 @@ const ADDED_TABLES: [&str; 17] = [
     "metric_chunk",
     "domain_watch",
     "push_monitor",
+    "push_sample",
     "panel_user",
     "status_subscriber",
     "ddns_rule",
@@ -1476,6 +1525,10 @@ pub struct PingTask {
     pub last_status: Option<i64>,
     #[serde(default, skip_deserializing)]
     pub last_jitter: Option<i64>,
+    #[serde(default)]
+    pub card_pin: bool,
+    #[serde(default)]
+    pub chain: String,
     /// The assignments the editor started from. When given on an update, only
     /// the difference between it and `nodes` is applied, so an assignment made
     /// while the editor was open -- a node joining through `auto_join` -- is
@@ -1499,6 +1552,8 @@ impl Default for PingTask {
             last_cert_days: None,
             last_status: None,
             last_jitter: None,
+            card_pin: false,
+            chain: String::new(),
             base: None,
         }
     }
@@ -1759,15 +1814,40 @@ pub struct PushMonitorRow {
     pub down_since: i64,
     pub notify: bool,
     pub created_at: i64,
+    pub public: bool,
+    pub node_id: Option<i64>,
+    pub chain: String,
+    pub fail_streak: i64,
+    pub alert_after: i64,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct PushMonitorInput {
     pub name: String,
     pub group_name: String,
     pub interval_secs: i64,
     pub grace_secs: i64,
     pub notify: bool,
+    pub public: bool,
+    pub node_id: Option<i64>,
+    pub chain: String,
+    pub alert_after: i64,
+}
+
+impl Default for PushMonitorInput {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            group_name: String::new(),
+            interval_secs: 300,
+            grace_secs: 60,
+            notify: true,
+            public: false,
+            node_id: None,
+            chain: String::new(),
+            alert_after: 3,
+        }
+    }
 }
 
 /// Stored row in `status_subscriber` (C10 visitor incident webhook subscriptions).
@@ -2878,6 +2958,7 @@ impl Db {
         // for the chart query -- so it is cleared explicitly; the other history
         // tables cascade.
         conn.execute("DELETE FROM ping_record WHERE node_id = ?1", [id])?;
+        conn.execute("UPDATE push_monitor SET node_id = NULL WHERE node_id = ?1", [id])?;
         Ok(conn.execute("DELETE FROM node WHERE id = ?1", [id])? > 0)
     }
 
@@ -3978,7 +4059,7 @@ impl Db {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT id, name, target, interval, auto_join, kind, expect_code, expect_keyword,
-                    last_cert_days, last_status, last_jitter
+                    last_cert_days, last_status, last_jitter, card_pin, chain
              FROM ping_task ORDER BY sort, id",
         )?;
         let tasks: Vec<PingTask> = stmt
@@ -3996,6 +4077,8 @@ impl Db {
                     last_cert_days: r.get(8)?,
                     last_status: r.get(9)?,
                     last_jitter: r.get(10)?,
+                    card_pin: r.get::<_, i64>(11)? != 0,
+                    chain: r.get(12)?,
                     base: None,
                 })
             })?
@@ -4061,7 +4144,7 @@ impl Db {
                      last_status = CASE WHEN target=?3 AND kind=?6 THEN last_status ELSE NULL END,
                      last_jitter = CASE WHEN target=?3 AND kind=?6 THEN last_jitter ELSE NULL END,
                      name=?2, target=?3, interval=?4, auto_join=?5, kind=?6,
-                     expect_code=?7, expect_keyword=?8
+                     expect_code=?7, expect_keyword=?8, card_pin=?9, chain=?10
                  WHERE id=?1",
                 params![
                     t.id,
@@ -4071,7 +4154,9 @@ impl Db {
                     t.auto_join,
                     kind,
                     t.expect_code,
-                    t.expect_keyword
+                    t.expect_keyword,
+                    i64::from(t.card_pin),
+                    t.chain
                 ],
             )?;
             // Deleted from another session. Without this the first assignment
@@ -4086,8 +4171,8 @@ impl Db {
             let id = next_id(tx, "ping_task")?;
             tx.execute(
                 "INSERT INTO ping_task
-                   (id, name, target, interval, auto_join, sort, kind, expect_code, expect_keyword)
-                 VALUES (?5,?1,?2,?3,?4,(SELECT COALESCE(MAX(sort),-1)+1 FROM ping_task),?6,?7,?8)",
+                   (id, name, target, interval, auto_join, sort, kind, expect_code, expect_keyword, card_pin, chain)
+                 VALUES (?5,?1,?2,?3,?4,(SELECT COALESCE(MAX(sort),-1)+1 FROM ping_task),?6,?7,?8,?9,?10)",
                 params![
                     t.name,
                     t.target,
@@ -4096,7 +4181,9 @@ impl Db {
                     id,
                     kind,
                     t.expect_code,
-                    t.expect_keyword
+                    t.expect_keyword,
+                    i64::from(t.card_pin),
+                    t.chain
                 ],
             )?;
             id
@@ -4332,6 +4419,133 @@ impl Db {
             names.insert(id.to_string(), serde_json::json!(name));
         }
         Ok(serde_json::Value::Object(names))
+    }
+
+    /// Public-safe probe metadata keyed by task id for one node (`kind`,
+    /// `chain`, `interval`, `card_pin`). Never exposes `target`.
+    pub fn ping_task_meta(&self, node_id: i64) -> Result<serde_json::Value> {
+        let conn = self.reader();
+        let mut stmt = conn.prepare(
+            "SELECT id, kind, chain, interval, card_pin
+             FROM ping_task
+             WHERE id IN (SELECT task_id FROM ping_node WHERE node_id=?1)",
+        )?;
+        let rows = stmt.query_map([node_id], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, i64>(4)? != 0,
+            ))
+        })?;
+        let mut meta = serde_json::Map::new();
+        for row in rows {
+            let (id, kind, chain, interval, card_pin) = row?;
+            meta.insert(
+                id.to_string(),
+                serde_json::json!({
+                    "kind": kind,
+                    "chain": chain,
+                    "interval": interval,
+                    "card_pin": card_pin,
+                }),
+            );
+        }
+        Ok(serde_json::Value::Object(meta))
+    }
+
+    /// Recent sparkline samples for each visible node's first card-pinned probe
+    /// (`card_pin != 0`). Never exposes `ping_task.target`.
+    pub fn focus_probes(
+        &self,
+        full: bool,
+        limit: usize,
+        only_nodes: Option<&HashSet<i64>>,
+    ) -> Result<serde_json::Value> {
+        let limit = limit.clamp(12, 60) as i64;
+        let mut reader = self.reader();
+        let conn = reader.transaction()?;
+
+        let node_sql = if full || only_nodes.is_some() {
+            "SELECT id FROM node ORDER BY sort, id"
+        } else {
+            "SELECT id FROM node WHERE public != 0 ORDER BY sort, id"
+        };
+        let mut node_ids: Vec<i64> = conn
+            .prepare_cached(node_sql)?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        if let Some(allowed) = only_nodes {
+            node_ids.retain(|id| allowed.contains(id));
+        }
+
+        let mut pinned_stmt = conn.prepare_cached(
+            "SELECT t.id, t.name, t.kind, t.chain, t.interval
+             FROM ping_task t
+             JOIN ping_node pn ON pn.task_id = t.id
+             WHERE pn.node_id = ?1 AND t.card_pin != 0
+             ORDER BY t.sort, t.id
+             LIMIT 1",
+        )?;
+        let mut sample_stmt = conn.prepare_cached(
+            "SELECT ts, latency FROM ping_record
+             WHERE node_id = ?1 AND task_id = ?2
+             ORDER BY ts DESC
+             LIMIT ?3",
+        )?;
+
+        let mut probes = serde_json::Map::new();
+        for node_id in node_ids {
+            let task: Option<(i64, String, String, String, i64)> = pinned_stmt
+                .query_row([node_id], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                })
+                .optional()?;
+            let Some((task_id, name, kind, chain, interval)) = task else {
+                continue;
+            };
+            let mut samples: Vec<(i64, i64)> = sample_stmt
+                .query_map(params![node_id, task_id, limit], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_, _>>()?;
+            samples.reverse();
+
+            let total = samples.len();
+            let failed = samples.iter().filter(|(_, lat)| *lat < 0).count();
+            let fail_rate = if total == 0 {
+                0.0
+            } else {
+                (failed as f64 * 1000.0 / total as f64).round() / 10.0
+            };
+            let latest_ms = samples.iter().rev().find(|(_, lat)| *lat >= 0).map(|(_, lat)| *lat);
+            let bars: Vec<serde_json::Value> = samples
+                .iter()
+                .map(|&(ts, lat)| {
+                    serde_json::json!({
+                        "ts": ts,
+                        "ms": if lat >= 0 { Some(lat) } else { None },
+                        "ok": lat >= 0,
+                    })
+                })
+                .collect();
+
+            probes.insert(
+                node_id.to_string(),
+                serde_json::json!({
+                    "source": "ping",
+                    "task_id": task_id,
+                    "name": name,
+                    "kind": kind,
+                    "chain": chain,
+                    "interval": interval,
+                    "latest_ms": latest_ms,
+                    "fail_rate": fail_rate,
+                    "bars": bars,
+                }),
+            );
+        }
+
+        Ok(serde_json::json!({ "probes": probes }))
     }
 
     /// Files a node's probe results as `(task_id, ts, latency)`, each only under a
@@ -6356,7 +6570,8 @@ impl Db {
         let conn = self.reader();
         let mut stmt = conn.prepare_cached(
             "SELECT id, name, token_enc, group_name, interval_secs, grace_secs, last_push_at,
-                    last_status, last_ping_ms, last_msg, down_since, notify, created_at
+                    last_status, last_ping_ms, last_msg, down_since, notify, created_at,
+                    public, node_id, chain, fail_streak, alert_after
              FROM push_monitor ORDER BY id",
         )?;
         let rows = stmt.query_map([], |r| row_to_push_monitor(r, &self.keyring, reveal_token))?;
@@ -6368,7 +6583,8 @@ impl Db {
             .reader()
             .prepare_cached(
                 "SELECT id, name, token_enc, group_name, interval_secs, grace_secs, last_push_at,
-                        last_status, last_ping_ms, last_msg, down_since, notify, created_at
+                        last_status, last_ping_ms, last_msg, down_since, notify, created_at,
+                        public, node_id, chain, fail_streak, alert_after
                  FROM push_monitor WHERE id = ?1",
             )?
             .query_row([id], |r| row_to_push_monitor(r, &self.keyring, reveal_token))
@@ -6387,7 +6603,11 @@ impl Db {
         Ok((id, token))
     }
 
-    pub(crate) fn create_push_monitor_in(&self, tx: &rusqlite::Transaction<'_>, input: &PushMonitorInput) -> Result<(i64, String)> {
+    pub(crate) fn create_push_monitor_in(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        input: &PushMonitorInput,
+    ) -> Result<(i64, String)> {
         let raw_bytes = rand::random::<[u8; 20]>();
         let token = format!("pm_{}", hex::encode(raw_bytes));
         let token_hash = sha256_hex(&token);
@@ -6399,8 +6619,9 @@ impl Db {
         let id = next_id(tx, "push_monitor")?;
         tx.execute(
             "INSERT INTO push_monitor
-               (id, name, token_hash, token_enc, group_name, interval_secs, grace_secs, notify, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+               (id, name, token_hash, token_enc, group_name, interval_secs, grace_secs, notify, created_at,
+                public, node_id, chain, alert_after)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 id,
                 input.name,
@@ -6411,6 +6632,10 @@ impl Db {
                 input.grace_secs,
                 i64::from(input.notify),
                 Utc::now().timestamp(),
+                i64::from(input.public),
+                input.node_id,
+                input.chain,
+                input.alert_after.clamp(1, 20),
             ],
         )?;
         Ok((id, token))
@@ -6423,7 +6648,8 @@ impl Db {
     pub(crate) fn update_push_monitor_in(tx: &Connection, id: i64, input: &PushMonitorInput) -> Result<bool> {
         let changed = tx.execute(
             "UPDATE push_monitor
-             SET name = ?2, group_name = ?3, interval_secs = ?4, grace_secs = ?5, notify = ?6
+             SET name = ?2, group_name = ?3, interval_secs = ?4, grace_secs = ?5, notify = ?6,
+                 public = ?7, node_id = ?8, chain = ?9, alert_after = ?10
              WHERE id = ?1",
             params![
                 id,
@@ -6432,13 +6658,19 @@ impl Db {
                 input.interval_secs,
                 input.grace_secs,
                 i64::from(input.notify),
+                i64::from(input.public),
+                input.node_id,
+                input.chain,
+                input.alert_after.clamp(1, 20),
             ],
         )?;
         Ok(changed > 0)
     }
 
     /// Records an external push heartbeat for `token`. Returns
-    /// `Some((updated_row, previous_down_since))` when matched.
+    /// `Some((updated_row, previous_down_since, should_alert_fail))` when
+    /// matched. `should_alert_fail` is true only on the exact failure that
+    /// reaches `alert_after`, preventing flap spam.
     pub fn record_push_ping(
         &self,
         token: &str,
@@ -6446,21 +6678,23 @@ impl Db {
         latency: Option<i64>,
         msg: &str,
         now: i64,
-    ) -> Result<Option<(PushMonitorRow, i64)>> {
+    ) -> Result<Option<(PushMonitorRow, i64, bool)>> {
         if token.is_empty() || token.len() > 128 {
             return Ok(None);
         }
         let want = sha256_hex(token);
-        let conn = self.conn();
-        let found: Option<(PushMonitorRow, String)> = conn
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let found: Option<(PushMonitorRow, String)> = tx
             .prepare_cached(
                 "SELECT id, name, token_enc, group_name, interval_secs, grace_secs, last_push_at,
-                        last_status, last_ping_ms, last_msg, down_since, notify, created_at, token_hash
+                        last_status, last_ping_ms, last_msg, down_since, notify, created_at,
+                        public, node_id, chain, fail_streak, alert_after, token_hash
                  FROM push_monitor WHERE token_hash = ?1",
             )?
             .query_row([&want], |r| {
                 let row = row_to_push_monitor(r, &self.keyring, false)?;
-                let stored_hash: String = r.get(13)?;
+                let stored_hash: String = r.get(18)?;
                 Ok((row, stored_hash))
             })
             .optional()?;
@@ -6472,23 +6706,241 @@ impl Db {
         }
         let prev_down = row.down_since;
         let clean_msg = reported_text(msg, 240);
-        let next_down = if status == "fail" {
-            if prev_down > 0 { prev_down } else { now }
+        let threshold = row.alert_after.max(1);
+        let (next_fail_streak, next_down, should_alert_fail) = if status == "fail" {
+            let streak = row.fail_streak.saturating_add(1);
+            let down = if prev_down > 0 {
+                prev_down
+            } else if streak >= threshold {
+                now
+            } else {
+                0
+            };
+            (streak, down, prev_down == 0 && down > 0)
         } else {
-            0
+            (0, 0, false)
         };
-        conn.execute(
+        tx.execute(
             "UPDATE push_monitor
-             SET last_push_at = ?2, last_status = ?3, last_ping_ms = ?4, last_msg = ?5, down_since = ?6
+             SET last_push_at = ?2, last_status = ?3, last_ping_ms = ?4, last_msg = ?5,
+                 down_since = ?6, fail_streak = ?7
              WHERE id = ?1",
-            params![row.id, now, status, latency, &clean_msg, next_down],
+            params![row.id, now, status, latency, &clean_msg, next_down, next_fail_streak],
         )?;
+        tx.execute(
+            "INSERT OR REPLACE INTO push_sample (monitor_id, ts, ok, ping_ms, msg)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![row.id, now, i64::from(status == "ok"), latency, &clean_msg],
+        )?;
+        tx.execute(
+            "DELETE FROM push_sample WHERE monitor_id = ?1 AND ts < ?2",
+            params![row.id, now.saturating_sub(7 * 86_400)],
+        )?;
+        tx.commit()?;
         row.last_push_at = now;
         row.last_status = status.to_owned();
         row.last_ping_ms = latency;
         row.last_msg = clean_msg;
         row.down_since = next_down;
-        Ok(Some((row, prev_down)))
+        row.fail_streak = next_fail_streak;
+        Ok(Some((row, prev_down, should_alert_fail)))
+    }
+
+    /// Public link-health monitors (`public != 0`) with recent 60-sample bars
+    /// and 1h statistics. Never exposes `token` or `push_url`.
+    pub fn public_push_monitors(
+        &self,
+        now: i64,
+        allowed_groups: Option<&SessionMeta>,
+    ) -> Result<Vec<serde_json::Value>> {
+        let mut reader = self.reader();
+        let conn = reader.transaction()?;
+        let monitors: Vec<PushMonitorRow> = {
+            let mut stmt = conn.prepare_cached(
+                "SELECT id, name, token_enc, group_name, interval_secs, grace_secs, last_push_at,
+                        last_status, last_ping_ms, last_msg, down_since, notify, created_at,
+                        public, node_id, chain, fail_streak, alert_after
+                 FROM push_monitor
+                 WHERE public != 0
+                 ORDER BY id",
+            )?;
+            let rows = stmt.query_map([], |r| row_to_push_monitor(r, &self.keyring, false))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+
+        let mut recent_stmt = conn.prepare_cached(
+            "SELECT ts, ok, ping_ms, msg FROM push_sample
+             WHERE monitor_id = ?1
+             ORDER BY ts DESC
+             LIMIT 60",
+        )?;
+        let mut hour_stmt = conn.prepare_cached(
+            "SELECT ok, ping_ms FROM push_sample
+             WHERE monitor_id = ?1 AND ts >= ?2",
+        )?;
+        let since_1h = now.saturating_sub(3_600);
+
+        let mut out = Vec::new();
+        for m in monitors {
+            if allowed_groups.is_some_and(|meta| !meta.allows_group(&m.group_name)) {
+                continue;
+            }
+            let mut recent: Vec<(i64, bool, Option<i64>, String)> = recent_stmt
+                .query_map([m.id], |r| {
+                    Ok((r.get(0)?, r.get::<_, i64>(1)? != 0, r.get(2)?, r.get(3)?))
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            recent.reverse();
+
+            let hour_samples: Vec<(bool, Option<i64>)> = hour_stmt
+                .query_map(params![m.id, since_1h], |r| Ok((r.get::<_, i64>(0)? != 0, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            let (fail_rate_1h, avg_ms_1h, p99_ms_1h, _, _) = push_sample_stats(&hour_samples);
+
+            let stale = m.last_push_at > 0
+                && now.saturating_sub(m.last_push_at) > m.interval_secs.saturating_add(m.grace_secs);
+            let samples: Vec<serde_json::Value> = recent
+                .iter()
+                .map(|(ts, ok, ping_ms, msg)| {
+                    serde_json::json!({
+                        "ts": ts,
+                        "ok": ok,
+                        "ping_ms": ping_ms,
+                        "msg": msg,
+                    })
+                })
+                .collect();
+            let bars: Vec<serde_json::Value> = recent
+                .into_iter()
+                .map(|(ts, ok, ping_ms, msg)| {
+                    serde_json::json!({
+                        "ts": ts,
+                        "ok": ok,
+                        "ms": ping_ms,
+                        "ping_ms": ping_ms,
+                        "msg": msg,
+                    })
+                })
+                .collect();
+
+            out.push(serde_json::json!({
+                "id": m.id,
+                "name": m.name,
+                "group_name": m.group_name,
+                "node_id": m.node_id,
+                "chain": m.chain,
+                "interval_secs": m.interval_secs,
+                "grace_secs": m.grace_secs,
+                "last_push_at": m.last_push_at,
+                "last_status": m.last_status,
+                "last_ping_ms": m.last_ping_ms,
+                "last_msg": m.last_msg,
+                "down_since": m.down_since,
+                "fail_streak": m.fail_streak,
+                "alert_after": m.alert_after,
+                "stale": stale,
+                "fail_rate_1h": fail_rate_1h,
+                "avg_ms_1h": avg_ms_1h,
+                "p99_ms_1h": p99_ms_1h,
+                "samples": samples,
+                "bars": bars,
+            }));
+        }
+        Ok(out)
+    }
+
+    /// Time-windowed history and latency/loss statistics for one push monitor.
+    /// Returns `None` if missing or private when `allow_private` is `false`.
+    /// Never exposes `token` or `push_url`.
+    pub fn push_monitor_history(
+        &self,
+        id: i64,
+        hours: i64,
+        now: i64,
+        allow_private: bool,
+    ) -> Result<Option<serde_json::Value>> {
+        let hours = hours.clamp(1, 168);
+        let since = now.saturating_sub(hours * 3_600);
+        let mut reader = self.reader();
+        let conn = reader.transaction()?;
+        let monitor: Option<PushMonitorRow> = conn
+            .prepare_cached(
+                "SELECT id, name, token_enc, group_name, interval_secs, grace_secs, last_push_at,
+                        last_status, last_ping_ms, last_msg, down_since, notify, created_at,
+                        public, node_id, chain, fail_streak, alert_after
+                 FROM push_monitor WHERE id = ?1",
+            )?
+            .query_row([id], |r| row_to_push_monitor(r, &self.keyring, false))
+            .optional()?;
+        let Some(m) = monitor else {
+            return Ok(None);
+        };
+        if !allow_private && !m.public {
+            return Ok(None);
+        }
+        let rows: Vec<(i64, bool, Option<i64>, String)> = conn
+            .prepare_cached(
+                "SELECT ts, ok, ping_ms, msg FROM push_sample
+                 WHERE monitor_id = ?1 AND ts >= ?2
+                 ORDER BY ts ASC",
+            )?
+            .query_map(params![id, since], |r| {
+                Ok((r.get(0)?, r.get::<_, i64>(1)? != 0, r.get(2)?, r.get(3)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+
+        let stat_pairs: Vec<(bool, Option<i64>)> = rows.iter().map(|&(_, ok, ms, _)| (ok, ms)).collect();
+        let (fail_rate, avg_ms, p99_ms, min_ms, max_ms) = push_sample_stats(&stat_pairs);
+        let latest_ms = rows
+            .iter()
+            .rev()
+            .find_map(|&(_, ok, ms, _)| if ok { ms.filter(|&v| v >= 0) } else { None });
+        let count = rows.len();
+        let samples_json: Vec<serde_json::Value> = rows
+            .into_iter()
+            .map(|(ts, ok, ping_ms, msg)| {
+                serde_json::json!({
+                    "ts": ts,
+                    "ok": ok,
+                    "ping_ms": ping_ms,
+                    "msg": msg,
+                })
+            })
+            .collect();
+        let stale = m.last_push_at > 0
+            && now.saturating_sub(m.last_push_at) > m.interval_secs.saturating_add(m.grace_secs);
+
+        Ok(Some(serde_json::json!({
+            "monitor": {
+                "id": m.id,
+                "name": m.name,
+                "group_name": m.group_name,
+                "node_id": m.node_id,
+                "chain": m.chain,
+                "public": m.public,
+                "interval_secs": m.interval_secs,
+                "grace_secs": m.grace_secs,
+                "last_push_at": m.last_push_at,
+                "last_status": m.last_status,
+                "last_ping_ms": m.last_ping_ms,
+                "last_msg": m.last_msg,
+                "down_since": m.down_since,
+                "fail_streak": m.fail_streak,
+                "alert_after": m.alert_after,
+                "stale": stale,
+            },
+            "hours": hours,
+            "stats": {
+                "count": count,
+                "latest_ms": latest_ms,
+                "avg_ms": avg_ms,
+                "p99_ms": p99_ms,
+                "min_ms": min_ms,
+                "max_ms": max_ms,
+                "fail_rate": fail_rate,
+            },
+            "samples": samples_json,
+        })))
     }
 
     pub fn set_push_monitor_down(&self, id: i64, down_since: i64, status: &str) -> Result<()> {
@@ -7057,6 +7509,42 @@ fn row_to_domain_watch(r: &rusqlite::Row<'_>) -> rusqlite::Result<DomainWatchRow
     })
 }
 
+fn nearest_rank_percentile(sorted: &[i64], pct: usize) -> i64 {
+    let n = sorted.len();
+    if n == 0 {
+        return 0;
+    }
+    let rank = n.saturating_mul(pct).div_ceil(100);
+    let idx = rank.saturating_sub(1).min(n - 1);
+    sorted[idx]
+}
+
+fn push_sample_stats(
+    samples: &[(bool, Option<i64>)],
+) -> (f64, Option<f64>, Option<i64>, Option<i64>, Option<i64>) {
+    let total = samples.len();
+    let failed = samples.iter().filter(|(ok, _)| !*ok).count();
+    let fail_rate = if total == 0 {
+        0.0
+    } else {
+        (failed as f64 * 1000.0 / total as f64).round() / 10.0
+    };
+    let mut valid_ms: Vec<i64> = samples
+        .iter()
+        .filter_map(|&(ok, ms)| if ok { ms.filter(|&v| v >= 0) } else { None })
+        .collect();
+    if valid_ms.is_empty() {
+        return (fail_rate, None, None, None, None);
+    }
+    valid_ms.sort_unstable();
+    let sum: i64 = valid_ms.iter().copied().fold(0i64, i64::saturating_add);
+    let avg = (sum as f64 * 10.0 / valid_ms.len() as f64).round() / 10.0;
+    let p99 = nearest_rank_percentile(&valid_ms, 99);
+    let min = valid_ms.first().copied();
+    let max = valid_ms.last().copied();
+    (fail_rate, Some(avg), Some(p99), min, max)
+}
+
 fn row_to_push_monitor(
     r: &rusqlite::Row<'_>,
     keyring: &Keyring,
@@ -7084,6 +7572,11 @@ fn row_to_push_monitor(
         down_since: r.get(10)?,
         notify: r.get::<_, i64>(11)? != 0,
         created_at: r.get(12)?,
+        public: r.get::<_, i64>(13)? != 0,
+        node_id: r.get(14)?,
+        chain: r.get(15)?,
+        fail_streak: r.get(16)?,
+        alert_after: r.get::<_, i64>(17)?.max(1),
     })
 }
 
@@ -9912,10 +10405,12 @@ mod tests {
                 interval_secs: 300,
                 grace_secs: 60,
                 notify: true,
+                ..Default::default()
             })
             .unwrap();
-        let (pm_row, prev_down) = db.record_push_ping(&pm_tok, "ok", Some(85), "done", now_ts).unwrap().unwrap();
-        assert_eq!((pm_row.id, pm_row.last_ping_ms, prev_down), (pm_id, Some(85), 0));
+        let (pm_row, prev_down, should_alert_fail) =
+            db.record_push_ping(&pm_tok, "ok", Some(85), "done", now_ts).unwrap().unwrap();
+        assert_eq!((pm_row.id, pm_row.last_ping_ms, prev_down, should_alert_fail), (pm_id, Some(85), 0, false));
 
         let sp_id = db
             .create_status_page(&StatusPageInput {
@@ -10080,7 +10575,7 @@ mod tests {
             .unwrap();
         assert_eq!(legacy, ("enc:v1:legacy".into(), String::new()));
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(version, 23);
+        assert_eq!(version, SCHEMA_VERSION);
     }
 
     #[test]
@@ -10114,7 +10609,7 @@ mod tests {
 
         assert!(columns_of(&conn, "webpush_subscription").unwrap().contains("source_hash"));
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(version, 23);
+        assert_eq!(version, SCHEMA_VERSION);
     }
 
     #[test]
@@ -10298,5 +10793,181 @@ mod tests {
 
         let (old_pct, _) = sla[&long_lived];
         assert_eq!(old_pct, Some(99.93), "long-lived node outage at window_start must count");
+    }
+
+    #[test]
+    fn v52_ping_task_card_pin_chain_meta_and_focus_probes_never_leak_target() {
+        let db = db();
+        let pub_node = db
+            .create_node(&Node { name: "hk-pub".into(), public: true, ..Default::default() }, "tok-pub")
+            .unwrap();
+        let priv_node = db
+            .create_node(&Node { name: "hk-priv".into(), public: false, ..Default::default() }, "tok-priv")
+            .unwrap();
+
+        let unpinned = db
+            .save_ping_task(&PingTask {
+                name: "Unpinned".into(),
+                target: "1.1.1.1:443".into(),
+                interval: 60,
+                nodes: vec![pub_node],
+                card_pin: false,
+                chain: "Direct".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let pinned = db
+            .save_ping_task(&PingTask {
+                name: "Pinned-E2E".into(),
+                target: "secret-upstream.internal:8443".into(),
+                interval: 30,
+                kind: "tcp".into(),
+                nodes: vec![pub_node, priv_node],
+                card_pin: true,
+                chain: "HK -> JP -> US".into(),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let tasks = db.ping_tasks().unwrap();
+        let stored = tasks.iter().find(|t| t.id == pinned).unwrap();
+        assert!(stored.card_pin);
+        assert_eq!(stored.chain, "HK -> JP -> US");
+
+        // Update card_pin & chain round-trip.
+        db.save_ping_task(&PingTask {
+            id: unpinned,
+            name: "Unpinned".into(),
+            target: "1.1.1.1:443".into(),
+            interval: 60,
+            nodes: vec![pub_node],
+            card_pin: false,
+            chain: "Direct v2".into(),
+            ..Default::default()
+        })
+        .unwrap();
+
+        let meta = db.ping_task_meta(pub_node).unwrap();
+        let pinned_meta = &meta[&pinned.to_string()];
+        assert_eq!(pinned_meta["kind"], "tcp");
+        assert_eq!(pinned_meta["chain"], "HK -> JP -> US");
+        assert_eq!(pinned_meta["interval"], 30);
+        assert_eq!(pinned_meta["card_pin"], true);
+        assert!(pinned_meta.get("target").is_none(), "probe_meta must never expose target");
+
+        let now_ts = 1_770_000_000i64;
+        db.insert_pings(
+            pub_node,
+            &[
+                (pinned, now_ts - 90, 20),
+                (pinned, now_ts - 60, -1),
+                (pinned, now_ts - 30, 35),
+                (pinned, now_ts, 40),
+            ],
+        )
+        .unwrap();
+        db.insert_pings(priv_node, &[(pinned, now_ts, 12)]).unwrap();
+
+        let pub_focus = db.focus_probes(false, 24, None).unwrap();
+        assert!(pub_focus["probes"].get(&priv_node.to_string()).is_none(), "private node hidden");
+        let entry = &pub_focus["probes"][&pub_node.to_string()];
+        assert_eq!(entry["source"], "ping");
+        assert_eq!(entry["task_id"], pinned);
+        assert_eq!(entry["chain"], "HK -> JP -> US");
+        assert_eq!(entry["latest_ms"], 40);
+        assert_eq!(entry["fail_rate"], 25.0);
+        assert_eq!(entry["bars"].as_array().unwrap().len(), 4);
+        assert_eq!(entry["bars"][0]["ts"], now_ts - 90);
+        assert_eq!(entry["bars"][1]["ok"], false);
+        assert!(entry["bars"][1]["ms"].is_null());
+        assert!(entry.get("target").is_none(), "focus_probes must never expose target");
+        assert!(!pub_focus.to_string().contains("secret-upstream.internal"));
+
+        let full_focus = db.focus_probes(true, 24, None).unwrap();
+        assert!(full_focus["probes"].get(&priv_node.to_string()).is_some());
+    }
+
+    #[test]
+    fn v52_push_monitor_anti_flap_samples_public_list_and_history_stats() {
+        let db = db();
+        let node_id = db
+            .create_node(&Node { name: "hk-relay".into(), public: true, ..Default::default() }, "tok-r")
+            .unwrap();
+        let (pub_id, pub_tok) = db
+            .create_push_monitor(&PushMonitorInput {
+                name: "HK->JP Tunnel".into(),
+                group_name: "Relay".into(),
+                interval_secs: 60,
+                grace_secs: 30,
+                notify: true,
+                public: true,
+                node_id: Some(node_id),
+                chain: "GZ -> HK -> JP".into(),
+                alert_after: 3,
+            })
+            .unwrap();
+        let (priv_id, _priv_tok) = db
+            .create_push_monitor(&PushMonitorInput {
+                name: "Private Cron".into(),
+                group_name: "Ops".into(),
+                interval_secs: 300,
+                grace_secs: 60,
+                notify: true,
+                public: false,
+                node_id: None,
+                chain: String::new(),
+                alert_after: 3,
+            })
+            .unwrap();
+
+        let base = 1_770_000_000i64;
+        // 1st and 2nd failure: should NOT alert, down_since stays 0.
+        let (r1, pd1, alert1) = db.record_push_ping(&pub_tok, "fail", None, "timeout 1", base).unwrap().unwrap();
+        assert_eq!((r1.fail_streak, r1.down_since, pd1, alert1), (1, 0, 0, false));
+        let (r2, pd2, alert2) = db.record_push_ping(&pub_tok, "fail", None, "timeout 2", base + 60).unwrap().unwrap();
+        assert_eq!((r2.fail_streak, r2.down_since, pd2, alert2), (2, 0, 0, false));
+        // 3rd failure hits alert_after=3: triggers alert and sets down_since.
+        let (r3, pd3, alert3) = db.record_push_ping(&pub_tok, "fail", None, "timeout 3", base + 120).unwrap().unwrap();
+        assert_eq!((r3.fail_streak, r3.down_since, pd3, alert3), (3, base + 120, 0, true));
+        // 4th failure: already down, must NOT re-alert.
+        let (r4, pd4, alert4) = db.record_push_ping(&pub_tok, "fail", None, "timeout 4", base + 180).unwrap().unwrap();
+        assert_eq!((r4.fail_streak, r4.down_since, pd4, alert4), (4, base + 120, base + 120, false));
+        // Recovery: prev_down > 0, fail_streak resets to 0.
+        let (r5, pd5, alert5) = db.record_push_ping(&pub_tok, "ok", Some(50), "ok", base + 240).unwrap().unwrap();
+        assert_eq!((r5.fail_streak, r5.down_since, pd5, alert5), (0, 0, base + 120, false));
+        // Additional ok samples for percentile stats: 50, 100, 150, 200, 500 (5 ok + 4 fail = 9 total).
+        for (idx, ms) in [100i64, 150, 200, 500].into_iter().enumerate() {
+            let ts = base + 300 + (idx as i64) * 60;
+            db.record_push_ping(&pub_tok, "ok", Some(ms), "ok", ts).unwrap().unwrap();
+        }
+
+        let now = base + 500;
+        let pub_list = db.public_push_monitors(now, None).unwrap();
+        assert_eq!(pub_list.len(), 1, "only public=1 monitors appear in public list");
+        let item = &pub_list[0];
+        assert_eq!(item["id"], pub_id);
+        assert_eq!(item["chain"], "GZ -> HK -> JP");
+        assert_eq!(item["node_id"], node_id);
+        assert_eq!(item["stale"], false);
+        assert_eq!(item["bars"].as_array().unwrap().len(), 9);
+        assert!(item.get("token").is_none(), "public list must never leak token");
+        assert!(item.get("push_url").is_none(), "public list must never leak push_url");
+        assert!(!item.to_string().contains(&pub_tok));
+
+        // Private monitor hidden when allow_private=false, visible when true.
+        assert!(db.push_monitor_history(priv_id, 24, now, false).unwrap().is_none());
+        assert!(db.push_monitor_history(priv_id, 24, now, true).unwrap().is_some());
+
+        // History stats verification: 9 total, 4 fail (44.4%), valid ok ms = [50, 100, 150, 200, 500].
+        // avg = 1000 / 5 = 200.0, p99 = 500, min = 50, max = 500, latest = 500.
+        let hist = db.push_monitor_history(pub_id, 24, now, false).unwrap().unwrap();
+        assert_eq!(hist["stats"]["count"], 9);
+        assert_eq!(hist["stats"]["latest_ms"], 500);
+        assert_eq!(hist["stats"]["avg_ms"], 200.0);
+        assert_eq!(hist["stats"]["p99_ms"], 500);
+        assert_eq!(hist["stats"]["min_ms"], 50);
+        assert_eq!(hist["stats"]["max_ms"], 500);
+        assert_eq!(hist["stats"]["fail_rate"], 44.4);
+        assert!(!hist.to_string().contains(&pub_tok));
     }
 }

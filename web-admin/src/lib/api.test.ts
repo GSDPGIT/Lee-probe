@@ -51,6 +51,7 @@ import {
   provisioningSite,
   provisionRefusal,
   pushMonitorCurl,
+  pushMonitorE2EScript,
   scriptableEndpoint,
   shortAddress,
   staticNodeKey,
@@ -61,6 +62,7 @@ import {
   triggerRemoteBackup,
   updateDdnsRule,
   updateDomainWatch,
+  updatePushMonitor,
   updateUser,
   upload,
 } from "./api.ts"
@@ -666,8 +668,47 @@ for (const sample of [
 
   const monitors = await listPushMonitors()
   assert.equal(monitors[0].name, "Cron")
-  await createPushMonitor({ name: "Backup", interval_secs: 3600, grace_secs: 120 })
+  await createPushMonitor({
+    name: "Backup",
+    interval_secs: 3600,
+    grace_secs: 120,
+    public: true,
+    node_id: 5,
+    chain: "家中 Debian → 品川 HTTPS → WireGuard → 落地服务",
+    alert_after: 3,
+  })
+  await updatePushMonitor(7, {
+    name: "Backup-v2",
+    interval_secs: 60,
+    grace_secs: 30,
+    public: true,
+    node_id: null,
+    chain: "OVH → PROWEE → ATT5 → OpenAI API",
+    alert_after: 5,
+  })
   await deletePushMonitor(7)
+
+  const e2eDefault = pushMonitorE2EScript("https://probe.example.com/", "tok_e2e_1")
+  assert.ok(e2eDefault.includes('PUSH_URL="https://probe.example.com/api/push/tok_e2e_1"'))
+  assert.ok(e2eDefault.includes('TARGET="https://www.google.com/generate_204"'))
+  assert.ok(e2eDefault.includes("time_total"))
+  assert.ok(e2eDefault.includes("?status=ok&ping=${MS}"))
+  assert.ok(e2eDefault.includes("?status=fail&ping=${MS:-0}&msg=${MSG}"))
+
+  const e2eCustom = pushMonitorE2EScript("https://probe.example.com", "/api/push/tok_e2e_2?status=ok", "https://api.openai.com/v1/models")
+  assert.ok(e2eCustom.includes('PUSH_URL="https://probe.example.com/api/push/tok_e2e_2"'))
+  assert.ok(e2eCustom.includes('TARGET="https://api.openai.com/v1/models"'))
+
+  const updateCall = logCalls.find((c) => c.url === "/api/push-monitors/7" && c.method === "PUT")
+  assert.deepEqual(updateCall?.body, {
+    name: "Backup-v2",
+    interval_secs: 60,
+    grace_secs: 30,
+    public: true,
+    node_id: null,
+    chain: "OVH → PROWEE → ATT5 → OpenAI API",
+    alert_after: 5,
+  })
 
   const node5Rules = await listDdnsRules(5)
   assert.equal(node5Rules.length, 1)

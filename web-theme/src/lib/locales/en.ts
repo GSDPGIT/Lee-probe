@@ -26,6 +26,8 @@ export const EN_DICT: I18nDict = {
   skinBentoDesc: "Warm paper & soft rounded",
   skinObsidian: "Obsidian Gold",
   skinObsidianDesc: "Luxury black & brushed gold",
+  skinLumina: "Lumina Pills",
+  skinLuminaDesc: "20-segment pills & clean cards",
 
   healthTitle: "Fleet Health",
   bandwidthTitle: "Live Bandwidth",

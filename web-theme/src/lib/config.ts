@@ -3,7 +3,7 @@ import { api } from "@/lib/api"
 
 export type ViewMode = "grid" | "compact" | "table" | "matrix" | "map"
 export type TargetCurrency = "CNY" | "USD" | "EUR" | "HKD" | "JPY" | "GBP"
-export type SkinId = "aurora" | "crystal" | "cyber" | "terminal" | "bento" | "obsidian"
+export type SkinId = "aurora" | "crystal" | "cyber" | "terminal" | "bento" | "obsidian" | "lumina"
 
 export type SkinMeta = {
   id: SkinId
@@ -17,6 +17,7 @@ export const SKINS: readonly SkinMeta[] = [
   { id: "terminal", swatch: ["#111820", "#22c55e", "#f59e0b"] },
   { id: "bento", swatch: ["#f7f3eb", "#d97745", "#5a8f69"] },
   { id: "obsidian", swatch: ["#0d0d10", "#d4af37", "#f5d77f"] },
+  { id: "lumina", swatch: ["#f5f7fb", "#3b82f6", "#a855f7"] },
 ] as const
 
 export const SKIN_IDS = new Set<string>(SKINS.map((s) => s.id))

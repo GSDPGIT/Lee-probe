@@ -26,6 +26,8 @@ export const JA_DICT: I18nDict = {
   skinBentoDesc: "目に優しい温かみのある紙調",
   skinObsidian: "黒曜ゴールド",
   skinObsidianDesc: "黒曜石とシャンパンゴールド",
+  skinLumina: "ルミナ分段",
+  skinLuminaDesc: "20段ピルバー・明快カード",
 
   healthTitle: "稼働ヘルス",
   bandwidthTitle: "リアルタイム帯域",

@@ -1,3 +1,4 @@
+import { useEffect, useState } from "preact/hooks"
 import type { Node } from "@/lib/api"
 import type { TargetCurrency } from "@/lib/config"
 
@@ -85,6 +86,29 @@ export function expiresIn(node: { expires_in?: number | null; expires_at: string
   return node.expires_in !== undefined ? node.expires_in : daysUntil(node.expires_at)
 }
 
+/** Days until next monthly traffic reset day (`1..31`). Returns `0` when today is the reset day. */
+export function trafficResetCountdown(resetDay?: number | null, now = new Date()): number | null {
+  if (resetDay == null || !Number.isFinite(resetDay)) return null
+  const day = Math.floor(resetDay)
+  if (day < 1 || day > 31) return null
+
+  const year = now.getFullYear()
+  const month = now.getMonth()
+  const today = new Date(year, month, now.getDate())
+  const daysInThisMonth = new Date(year, month + 1, 0).getDate()
+  const targetThisMonth = new Date(year, month, Math.min(day, daysInThisMonth))
+
+  if (targetThisMonth.getTime() >= today.getTime()) {
+    return Math.round((targetThisMonth.getTime() - today.getTime()) / 86_400_000)
+  }
+
+  const nextYear = month === 11 ? year + 1 : year
+  const nextMonth = (month + 1) % 12
+  const daysInNextMonth = new Date(nextYear, nextMonth + 1, 0).getDate()
+  const targetNextMonth = new Date(nextYear, nextMonth, Math.min(day, daysInNextMonth))
+  return Math.round((targetNextMonth.getTime() - today.getTime()) / 86_400_000)
+}
+
 export const FOREVER = "∞"
 
 export function splitRemarks(remark?: string | null): string[] {
@@ -152,6 +176,119 @@ export const FX_TO_CNY: Record<string, number> = {
   CHF: 8.15,
   RUB: 0.078,
   MYR: 1.62,
+}
+
+export type RatesMeta = {
+  updatedAt: number
+  source: "live" | "fallback"
+  rates: Record<string, number>
+}
+
+let ratesMeta: RatesMeta = {
+  updatedAt: 0,
+  source: "fallback",
+  rates: { ...FX_TO_CNY },
+}
+
+const rateListeners = new Set<() => void>()
+
+function notifyRates() {
+  for (const fn of rateListeners) fn()
+}
+
+export function getRatesMeta(): RatesMeta {
+  return ratesMeta
+}
+
+export function subscribeRates(listener: () => void): () => void {
+  rateListeners.add(listener)
+  return () => {
+    rateListeners.delete(listener)
+  }
+}
+
+export function useLiveRates(): RatesMeta {
+  const [meta, setMeta] = useState<RatesMeta>(() => ratesMeta)
+  useEffect(() => {
+    setMeta(ratesMeta)
+    return subscribeRates(() => setMeta(ratesMeta))
+  }, [])
+  return meta
+}
+
+export function applyRatesPayload(raw: unknown): RatesMeta {
+  if (!raw || typeof raw !== "object") return ratesMeta
+  const obj = raw as Record<string, unknown>
+  const rawRates = (obj.rates && typeof obj.rates === "object" ? obj.rates : obj) as Record<string, unknown>
+  const base = typeof obj.base === "string" ? obj.base.toUpperCase() : ""
+
+  const numeric: Record<string, number> = {}
+  for (const [k, v] of Object.entries(rawRates)) {
+    const code = k.toUpperCase()
+    const num = typeof v === "number" ? v : typeof v === "string" ? Number(v) : NaN
+    if (/^[A-Z]{3}$/.test(code) && Number.isFinite(num) && num > 0) {
+      numeric[code] = num
+    }
+  }
+  if (Object.keys(numeric).length === 0) return ratesMeta
+
+  const normalized: Record<string, number> = { ...FX_TO_CNY }
+  if (base === "USD" && numeric.CNY && numeric.CNY > 1) {
+    const cnyPerUsd = numeric.CNY
+    normalized.USD = cnyPerUsd
+    normalized.CNY = 1
+    normalized.RMB = 1
+    for (const [code, perUsd] of Object.entries(numeric)) {
+      if (code === "CNY" || code === "RMB") continue
+      normalized[code] = cnyPerUsd / perUsd
+    }
+  } else if (base === "CNY" && numeric.USD && numeric.USD < 1) {
+    normalized.CNY = 1
+    normalized.RMB = 1
+    for (const [code, perCny] of Object.entries(numeric)) {
+      if (code === "CNY" || code === "RMB") continue
+      normalized[code] = 1 / perCny
+    }
+  } else {
+    // Direct `X -> CNY` rates (e.g., USD: 7.24, CNY: 1)
+    for (const [code, toCny] of Object.entries(numeric)) {
+      normalized[code] = toCny
+    }
+    normalized.CNY = 1
+    normalized.RMB = 1
+  }
+
+  for (const [code, val] of Object.entries(normalized)) {
+    FX_TO_CNY[code] = val
+  }
+
+  const rawUpdated =
+    typeof obj.updated_at === "number"
+      ? obj.updated_at
+      : typeof obj.updatedAt === "number"
+        ? obj.updatedAt
+        : Date.now()
+  const updatedAt = rawUpdated > 0 && rawUpdated < 1e12 ? rawUpdated * 1000 : rawUpdated
+  const src: "live" | "fallback" = obj.source === "fallback" ? "fallback" : "live"
+
+  ratesMeta = {
+    updatedAt,
+    source: src,
+    rates: { ...FX_TO_CNY },
+  }
+  notifyRates()
+  return ratesMeta
+}
+
+export async function fetchLiveRates(): Promise<RatesMeta> {
+  try {
+    const res = await fetch("/api/rates", { signal: AbortSignal.timeout(10_000) })
+    if (!res.ok) return ratesMeta
+    const data = await res.json().catch(() => null)
+    return applyRatesPayload(data)
+  } catch {
+    return ratesMeta
+  }
 }
 
 export function convertCurrency(amount: number, from: string, to: string): number {
@@ -246,7 +383,10 @@ export function fleetBilling(nodes: Node[], targetCurrency: TargetCurrency = "CN
     if (d !== null && d <= 7) expiringSoon++
   }
 
-  return { monthly, remaining, paidCount, expiringSoon }
+  const annual = monthly * 12
+  const daily = annual / 365
+
+  return { monthly, annual, daily, remaining, paidCount, expiringSoon }
 }
 
 export function osName(name: string): string {

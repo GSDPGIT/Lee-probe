@@ -1,6 +1,13 @@
 import { memo } from "@/lib/memo"
 import { useEffect, useMemo, useState } from "preact/hooks"
-import { fetchNodeHistory, type HistoryResponse, type Node } from "@/lib/api"
+import {
+  fetchNodeHistory,
+  fetchPushMonitorHistory,
+  type HistoryResponse,
+  type Node,
+  type PublicPushMonitor,
+  type PushMonitorSample,
+} from "@/lib/api"
 import type { TargetCurrency } from "@/lib/config"
 import {
   carrierName,
@@ -12,11 +19,13 @@ import {
   TempBadge,
   WorkloadBadges,
 } from "@/components/Badges"
-import { LatencyChart, ResourceCharts } from "@/components/Charts"
+import { E2EChart, ExtendedResourceCharts, LatencyChart, ResourceCharts } from "@/components/Charts"
 import {
   IconActivity,
   IconAlert,
   IconArrowLeft,
+  IconChevronDown,
+  IconChevronRight,
   IconContainer,
   IconCpu,
   IconGpu,
@@ -50,8 +59,10 @@ import {
   shortMoney,
   uptime,
 } from "@/lib/format"
-import { windows } from "@/lib/chartMath"
+import { percentile, windows } from "@/lib/chartMath"
 import { useI18n } from "@/lib/i18n"
+
+export type DetailTab = "all" | "system" | "ping" | "e2e"
 
 export function hasHomelabTelemetry(node: Node): boolean {
   const m = node.online ? node.metrics : null
@@ -140,6 +151,8 @@ export function NodeDetail({
   historyDays,
   showBilling,
   targetCurrency,
+  publicPushMonitors,
+  initialTab,
   onBack,
   onShare,
 }: {
@@ -147,6 +160,8 @@ export function NodeDetail({
   historyDays: number
   showBilling: boolean
   targetCurrency: TargetCurrency
+  publicPushMonitors?: PublicPushMonitor[]
+  initialTab?: DetailTab
   onBack: () => void
   onShare: (node: Node) => void
 }) {
@@ -172,6 +187,10 @@ export function NodeDetail({
   const hasServiceOrOom = services.length > 0 || (m?.oom_kills !== undefined && m.oom_kills >= 0)
   const showHomelab = hasHomelabTelemetry(node)
   const showNetSec = hasNetSecurityTelemetry(node)
+  const nodePushMonitors = useMemo(
+    () => (publicPushMonitors ?? []).filter((pm) => pm.node_id === node.id),
+    [publicPushMonitors, node.id],
+  )
 
   return (
     <div className="space-y-4">
@@ -240,6 +259,17 @@ export function NodeDetail({
               <OsIcon os={node.os} />
               <span className="truncate">{[osName(node.os), node.kernel].filter(Boolean).join(" · ") || "—"}</span>
             </div>
+            {gpus.length > 0 && (
+              <div
+                className="flex items-center gap-1.5 text-[11px] text-muted-foreground"
+                title={gpus.map((g) => g.name).join(" / ")}
+              >
+                <IconGpu className="size-3.5 shrink-0 text-[oklch(0.64_0.20_300)]" />
+                <span className="truncate font-medium text-foreground/85">
+                  GPU: {gpus.map((g) => g.name).join(" · ")}
+                </span>
+              </div>
+            )}
           </div>
 
           <div className="space-y-2 border-t border-border/60 pt-2.5">
@@ -946,8 +976,194 @@ export function NodeDetail({
         nodeId={node.id}
         historyDays={historyDays}
         memTotal={node.mem_total}
+        swapTotal={node.swap_total}
         diskTotal={node.disk_total}
+        nodePushMonitors={nodePushMonitors}
+        initialTab={initialTab}
       />
+    </div>
+  )
+}
+
+const E2E_TIME = new Intl.DateTimeFormat("zh-CN", {
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+})
+
+function E2EResponsePanel({
+  monitors,
+  hours,
+  refreshTick,
+}: {
+  monitors: PublicPushMonitor[]
+  hours: number
+  refreshTick: number
+}) {
+  const [selectedId, setSelectedId] = useState<number>(() => monitors[0]?.id ?? 0)
+  const activeMonitor = useMemo(
+    () => monitors.find((m) => m.id === selectedId) ?? monitors[0] ?? null,
+    [monitors, selectedId],
+  )
+
+  const queryKey = activeMonitor ? `${activeMonitor.id}:${hours}:${refreshTick}` : ""
+  const [histState, setHistState] = useState<{ key: string; samples: PushMonitorSample[] | null; err: string }>({
+    key: "",
+    samples: null,
+    err: "",
+  })
+
+  useEffect(() => {
+    if (!activeMonitor) return
+    let alive = true
+    fetchPushMonitorHistory(activeMonitor.id, hours)
+      .then((samples) => {
+        if (alive) setHistState({ key: queryKey, samples, err: "" })
+      })
+      .catch((e: Error) => {
+        if (alive) setHistState({ key: queryKey, samples: null, err: e.message })
+      })
+    return () => {
+      alive = false
+    }
+  }, [queryKey, activeMonitor?.id, hours])
+
+  const loading = histState.key !== queryKey
+  const fetched = histState.key === queryKey && histState.samples !== null ? histState.samples : null
+  const samples = activeMonitor
+    ? (fetched ?? (Array.isArray(activeMonitor.samples) ? activeMonitor.samples : []))
+    : []
+
+  const stats = useMemo(() => {
+    const validMs = samples
+      .filter((s) => s.ok && s.ping_ms !== null && Number.isFinite(s.ping_ms))
+      .map((s) => s.ping_ms!)
+    const failCount = samples.filter((s) => !s.ok).length
+    const failRate =
+      samples.length > 0
+        ? (failCount / samples.length) * 100
+        : activeMonitor?.fail_rate_1h ?? 0
+    const avg =
+      validMs.length > 0
+        ? validMs.reduce((a, b) => a + b, 0) / validMs.length
+        : activeMonitor?.avg_ms_1h ?? null
+    const p99 = validMs.length > 0 ? percentile(validMs, 0.99) : activeMonitor?.p99_ms_1h ?? null
+    const min = validMs.length > 0 ? Math.min(...validMs) : null
+    const max = validMs.length > 0 ? Math.max(...validMs) : null
+    const latest =
+      samples.length > 0
+        ? samples[samples.length - 1].ok
+          ? samples[samples.length - 1].ping_ms
+          : null
+        : activeMonitor?.last_ping_ms ?? null
+    const tsList = samples.map((s) => (s.ts < 1e12 ? s.ts * 1000 : s.ts)).sort((a, b) => a - b)
+    const coverage =
+      tsList.length >= 2 ? `${E2E_TIME.format(tsList[0])} - ${E2E_TIME.format(tsList[tsList.length - 1])}` : ""
+    return { failRate, avg, p99, min, max, latest, count: samples.length, coverage }
+  }, [samples, activeMonitor])
+
+  if (!activeMonitor) return null
+
+  const isPending = !activeMonitor.stale && activeMonitor.last_status === "pending" && !activeMonitor.last_push_at
+  const isFailed = activeMonitor.last_status === "fail" || activeMonitor.last_status === "down"
+
+  const fmtVal = (v: number | null) => (v !== null && Number.isFinite(v) ? `${Math.round(v)} ms` : "—")
+
+  return (
+    <div className="surface space-y-3.5 p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
+            <IconActivity className="size-4 text-brand" />
+            端到端服务响应监控 (E2E)
+          </span>
+          {activeMonitor.chain && (
+            <span className="inline-flex items-center rounded-md border border-brand/25 bg-brand/[0.06] px-2 py-0.5 text-[11px] font-medium text-brand">
+              {activeMonitor.chain}
+            </span>
+          )}
+        </div>
+
+        {monitors.length > 1 && (
+          <div className="inline-flex flex-wrap rounded-lg bg-muted p-0.5 text-xs">
+            {monitors.map((pm) => (
+              <button
+                key={pm.id}
+                type="button"
+                onClick={() => setSelectedId(pm.id)}
+                className={cn(
+                  "rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors",
+                  pm.id === activeMonitor.id
+                    ? "bg-card text-foreground shadow-2xs"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {pm.name}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* 4 KPI Stat Cards */}
+      <div className="tnum grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+        <div className="rounded-xl border border-border/70 bg-muted/25 px-3 py-2.5">
+          <div className="text-[11px] text-muted-foreground">最新响应</div>
+          <div
+            className={cn(
+              "mt-1 text-base font-bold",
+              isPending
+                ? "text-warn"
+                : activeMonitor.stale || isFailed || stats.latest === null
+                  ? "text-danger"
+                  : stats.latest < 150
+                    ? "text-online"
+                    : stats.latest <= 350
+                      ? "text-warn"
+                      : "text-danger",
+            )}
+          >
+            {activeMonitor.stale
+              ? "已过期"
+              : isPending
+                ? "等待上报"
+                : stats.latest !== null && !isFailed
+                  ? `${Math.round(stats.latest)} ms`
+                  : "失败/超时"}
+          </div>
+        </div>
+        <div className="rounded-xl border border-border/70 bg-muted/25 px-3 py-2.5">
+          <div className="text-[11px] text-muted-foreground">请求失败率</div>
+          <div
+            className={cn(
+              "mt-1 text-base font-bold",
+              stats.failRate <= 0 ? "text-online" : stats.failRate < 5 ? "text-warn" : "text-danger",
+            )}
+          >
+            {stats.failRate.toFixed(2)}%
+          </div>
+        </div>
+        <div className="rounded-xl border border-border/70 bg-muted/25 px-3 py-2.5">
+          <div className="text-[11px] text-muted-foreground">平均响应</div>
+          <div className="mt-1 text-base font-bold text-foreground">{fmtVal(stats.avg)}</div>
+        </div>
+        <div className="rounded-xl border border-border/70 bg-muted/25 px-3 py-2.5">
+          <div className="text-[11px] text-muted-foreground">P99 响应</div>
+          <div className="mt-1 text-base font-bold text-foreground">{fmtVal(stats.p99)}</div>
+        </div>
+      </div>
+
+      {/* Sampling Metadata Bar */}
+      <div className="tnum flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded-lg bg-muted/35 px-3 py-1.5 text-[11px] text-muted-foreground">
+        <span>实际采样 {stats.count} 个</span>
+        <span>· 每 {activeMonitor.interval_secs}s</span>
+        <span>· 最小 {fmtVal(stats.min)} / 最大 {fmtVal(stats.max)}</span>
+        {loading && <span className="text-brand">· 正在同步历史…</span>}
+      </div>
+
+      <E2EChart samples={samples} hours={hours} name={activeMonitor.name} />
     </div>
   )
 }
@@ -956,19 +1172,49 @@ const NodeHistorySection = memo(function NodeHistorySection({
   nodeId,
   historyDays,
   memTotal,
+  swapTotal,
   diskTotal,
+  nodePushMonitors,
+  initialTab,
 }: {
   nodeId: number
   historyDays: number
   memTotal: number
+  swapTotal: number
   diskTotal: number
+  nodePushMonitors: PublicPushMonitor[]
+  initialTab?: DetailTab
 }) {
   const rangeOptions = useMemo(() => windows(Math.max(historyDays, 1)), [historyDays])
   const [hours, setHours] = useState(() => (rangeOptions.some((r) => r.hours === 24) ? 24 : rangeOptions[0].hours))
-  const [section, setSection] = useState<"all" | "resources" | "latency">("all")
+  const [section, setSection] = useState<DetailTab>(() => {
+    if (initialTab === "e2e" && nodePushMonitors.length > 0) return "e2e"
+    return initialTab && initialTab !== "e2e" ? initialTab : "all"
+  })
   const [attempt, setAttempt] = useState(0)
+  const [showExtended, setShowExtended] = useState(true)
 
-  const queryKey = `${nodeId}/${hours}/${section}/${attempt}`
+  // Shared synchronization state across ResourceCharts and ExtendedResourceCharts
+  const [syncTs, setSyncTs] = useState<number | null>(null)
+  const [zoomRange, setZoomRange] = useState<[number, number] | null>(null)
+  const [connectGaps, setConnectGaps] = useState(false)
+
+  useEffect(() => {
+    if (initialTab === "e2e" && nodePushMonitors.length > 0) {
+      setSection("e2e")
+    } else if (initialTab && initialTab !== "e2e") {
+      setSection(initialTab)
+    }
+  }, [initialTab, nodeId, nodePushMonitors.length])
+
+  useEffect(() => {
+    if (section === "e2e" && nodePushMonitors.length === 0) {
+      setSection("all")
+    }
+  }, [section, nodePushMonitors.length])
+
+  const seriesMode = section === "system" ? "metrics" : section === "ping" ? "ping" : "all"
+  const queryKey = `${nodeId}/${hours}/${seriesMode}/${attempt}`
   const [state, setState] = useState<{ key: string; data: HistoryResponse | null; err: string }>({
     key: "",
     data: null,
@@ -976,10 +1222,10 @@ const NodeHistorySection = memo(function NodeHistorySection({
   })
 
   useEffect(() => {
+    if (section === "e2e") return
     let active = true
     const points = Math.min(1440, Math.max(360, Math.round(globalThis.innerWidth * (globalThis.devicePixelRatio || 1))))
-    const series = section === "resources" ? "metrics" : section === "latency" ? "ping" : "all"
-    fetchNodeHistory(nodeId, hours, series, points, attempt > 0)
+    fetchNodeHistory(nodeId, hours, seriesMode, points, attempt > 0)
       .then((res) => {
         if (active) setState({ key: queryKey, data: res, err: "" })
       })
@@ -989,34 +1235,46 @@ const NodeHistorySection = memo(function NodeHistorySection({
     return () => {
       active = false
     }
-  }, [queryKey, nodeId, hours, section])
+  }, [queryKey, nodeId, hours, seriesMode, section])
 
-  const loading = state.key !== queryKey
+  const loading = section !== "e2e" && state.key !== queryKey
   const data = state.key === queryKey ? state.data : null
   const err = state.key === queryKey ? state.err : ""
+  const hasExtendedData = !!(
+    data &&
+    data.metrics.some(
+      (p) =>
+        p.tcp !== undefined ||
+        p.udp !== undefined ||
+        p.procs !== undefined ||
+        (p.swap_used ?? 0) > 0 ||
+        (p.temp ?? 0) > 0,
+    )
+  )
+
+  const tabs: { key: DetailTab; label: string }[] = [
+    { key: "all", label: "全景视图" },
+    { key: "system", label: "系统遥测 (4图联动)" },
+    { key: "ping", label: "三网延迟与丢包" },
+    ...(nodePushMonitors.length > 0 ? [{ key: "e2e" as const, label: "端到端响应 (E2E)" }] : []),
+  ]
 
   return (
     <section className="space-y-3.5 pt-1">
       {/* Range & Chart Mode Switcher */}
       <div className="surface flex flex-wrap items-center justify-between gap-2.5 px-4 py-2.5">
-        <div className="inline-flex rounded-lg bg-muted p-0.5 text-xs">
-          {(
-            [
-              ["all", "全景视图"],
-              ["resources", "系统遥测 (4图联动)"],
-              ["latency", "三网延迟与丢包"],
-            ] as const
-          ).map(([key, label]) => (
+        <div className="inline-flex flex-wrap rounded-lg bg-muted p-0.5 text-xs">
+          {tabs.map((tab) => (
             <button
-              key={key}
+              key={tab.key}
               type="button"
-              onClick={() => setSection(key)}
+              onClick={() => setSection(tab.key)}
               className={cn(
                 "rounded-md px-2.5 py-1 font-medium transition-colors",
-                section === key ? "bg-card text-foreground shadow-2xs" : "text-muted-foreground hover:text-foreground",
+                section === tab.key ? "bg-card text-foreground shadow-2xs" : "text-muted-foreground hover:text-foreground",
               )}
             >
-              {label}
+              {tab.label}
             </button>
           ))}
         </div>
@@ -1048,7 +1306,9 @@ const NodeHistorySection = memo(function NodeHistorySection({
         </div>
       </div>
 
-      {loading ? (
+      {section === "e2e" ? (
+        <E2EResponsePanel monitors={nodePushMonitors} hours={hours} refreshTick={attempt} />
+      ) : loading ? (
         <div className="grid gap-4 lg:grid-cols-2">
           {[0, 1, 2, 3].map((i) => (
             <div key={i} className="surface h-52 animate-pulse bg-muted/40" />
@@ -1063,17 +1323,66 @@ const NodeHistorySection = memo(function NodeHistorySection({
         </div>
       ) : data ? (
         <div className="space-y-4">
-          {section !== "latency" &&
+          {section === "all" && nodePushMonitors.length > 0 && (
+            <E2EResponsePanel monitors={nodePushMonitors} hours={hours} refreshTick={attempt} />
+          )}
+
+          {section !== "ping" &&
             (data.metrics.length > 0 ? (
-              <ResourceCharts points={data.metrics} hours={hours} memTotal={memTotal} diskTotal={diskTotal} />
+              <div className="space-y-3.5">
+                <ResourceCharts
+                  points={data.metrics}
+                  hours={hours}
+                  memTotal={memTotal}
+                  diskTotal={diskTotal}
+                  syncTs={syncTs}
+                  onSyncTsChange={setSyncTs}
+                  zoomRange={zoomRange}
+                  onZoomRangeChange={setZoomRange}
+                  connectGaps={connectGaps}
+                  onConnectGapsChange={setConnectGaps}
+                />
+
+                {hasExtendedData && (
+                  <div className="space-y-3">
+                    <button
+                      type="button"
+                      onClick={() => setShowExtended((v) => !v)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border bg-card px-3 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                    >
+                      {showExtended ? <IconChevronDown className="size-3.5" /> : <IconChevronRight className="size-3.5" />}
+                      <span>扩展遥测历史 (TCP/UDP 连接 · 进程数 · Swap / 温度)</span>
+                    </button>
+                    {showExtended && (
+                      <ExtendedResourceCharts
+                        points={data.metrics}
+                        hours={hours}
+                        swapTotal={swapTotal}
+                        syncTs={syncTs}
+                        onSyncTsChange={setSyncTs}
+                        zoomRange={zoomRange}
+                        onZoomRangeChange={setZoomRange}
+                        connectGaps={connectGaps}
+                      />
+                    )}
+                  </div>
+                )}
+              </div>
             ) : (
               <div className="surface py-12 text-center text-sm text-muted-foreground">
                 该时间窗口暂无系统资源采样记录
               </div>
             ))}
 
-          {section !== "resources" && (
-            <LatencyChart ping={data.ping} probes={data.probes} loss={data.loss} hours={hours} />
+          {section !== "system" && (
+            <LatencyChart
+              ping={data.ping}
+              probes={data.probes}
+              loss={data.loss}
+              probeMeta={data.probe_meta}
+              hours={hours}
+              onRefresh={() => setAttempt((n) => n + 1)}
+            />
           )}
         </div>
       ) : null}

@@ -29,6 +29,8 @@ export const ZH_DICT = {
   skinBentoDesc: "Notion 暖纸 · 护眼大圆角",
   skinObsidian: "曜石黑金",
   skinObsidianDesc: "Vercel / Raycast 奢华流金",
+  skinLumina: "流光分段",
+  skinLuminaDesc: "20段胶囊条 · 极简清爽",
 
   // Summary Bento
   healthTitle: "在线健康度",

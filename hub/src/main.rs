@@ -119,11 +119,21 @@ pub struct App {
     /// asks rather than on a timer, so a hub nobody opens makes no outbound
     /// request; see `api::versions`.
     pub releases: Mutex<Releases>,
+    /// Cached FX rates (USD base) for `/api/rates`.
+    pub fx_rates: Mutex<FxRatesCache>,
     /// GitHub sign-in callbacks refused before GitHub named an account, one kind
     /// throughout: anyone can send those, and a kind of their choosing each time
     /// would warn each time. A rejection of a real sign-in among them may go to
     /// debug; the reason still reaches that browser.
     pub github_callbacks: recurring::Recurring,
+}
+
+#[derive(Default, Clone)]
+pub struct FxRatesCache {
+    pub fetched_at: i64,
+    pub next_retry_at: i64,
+    pub source: String,
+    pub rates: HashMap<String, f64>,
 }
 
 #[derive(Default, Clone)]
@@ -171,6 +181,7 @@ impl App {
             themes,
             notes,
             releases: Mutex::default(),
+            fx_rates: Mutex::default(),
             github_callbacks: recurring::Recurring::new("checking a GitHub sign-in callback"),
         }
     }
@@ -965,8 +976,12 @@ fn router(app: Shared) -> Router {
         .route("/healthz", get(|| async { ([(header::CACHE_CONTROL, "no-store")], StatusCode::NO_CONTENT) }))
         .route("/api/me", get(api::me))
         .route("/api/nodes", get(api::nodes))
+        .route("/api/nodes/focus-probes", get(api::focus_probes))
         .route("/api/nodes/{id}/metrics", get(api::metrics))
         .route("/api/latency-matrix", get(api::latency_matrix))
+        .route("/api/rates", get(api::fx_rates))
+        .route("/api/push-monitors/public", get(api::public_push_monitors))
+        .route("/api/push-monitors/{id}/history", get(api::push_monitor_history))
         .route("/api/incidents", get(api::public_incidents))
         .route("/api/status-pages/_host", get(api::status_page_by_host))
         .route("/api/status-pages/{slug}", get(api::public_status_page))
@@ -1027,7 +1042,10 @@ fn router(app: Shared) -> Router {
         )
         .route("/api/domain-watches/{id}/check", post(netdiag::check_domain_watch_now))
         .route("/api/push-monitors", get(api::list_push_monitors).post(api::create_push_monitor))
-        .route("/api/push-monitors/{id}", delete(api::delete_push_monitor))
+        .route(
+            "/api/push-monitors/{id}",
+            put(api::update_push_monitor).delete(api::delete_push_monitor),
+        )
         .route("/api/ddns-rules", get(ddns::list_ddns_rules).post(ddns::create_ddns_rule))
         .route("/api/ddns-rules/{id}", put(ddns::update_ddns_rule).delete(ddns::delete_ddns_rule))
         .route("/api/ddns-rules/{id}/sync", post(ddns::sync_ddns_rule_now))

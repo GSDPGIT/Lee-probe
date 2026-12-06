@@ -8,6 +8,8 @@ import {
   expiresIn,
   FOREVER,
   isInMaintenance,
+  money,
+  monthlyCost,
   muteRemainingText,
   pair,
   remainingValue,
@@ -15,6 +17,7 @@ import {
   sinceSeen,
   splitRemarks,
   uptime,
+  useLiveRates,
 } from "@/lib/format"
 import { t as translate, useI18n, type LangCode } from "@/lib/i18n"
 
@@ -494,12 +497,21 @@ export function BillingBadges({
   targetCurrency: TargetCurrency
   compact?: boolean
 }) {
+  useLiveRates()
   const days = expiresIn(node)
   const rem = remainingValue(node, targetCurrency)
+  const annualTarget = monthlyCost(node, targetCurrency) * 12
   const hasPrice = node.price > 0
+  const billingTip = [
+    hasPrice ? `原价: ${money(node.price, node.currency)}/${cycleShort(node.billing_cycle)}` : "",
+    annualTarget > 0 ? `折算年费: ${shortMoney(annualTarget, targetCurrency)}/年` : "",
+    rem !== null && rem > 0 ? `剩余价值: ${shortMoney(rem, targetCurrency)}` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ")
 
   return (
-    <div className="tnum flex flex-wrap items-center justify-end gap-1 text-[11px]">
+    <div className="tnum flex flex-wrap items-center justify-end gap-1 text-[11px]" title={billingTip || undefined}>
       {!compact && hasPrice && (
         <span className="rounded bg-muted/75 px-1.5 py-0.5 text-muted-foreground">
           {shortMoney(node.price, node.currency)}/{cycleShort(node.billing_cycle)}
@@ -507,7 +519,7 @@ export function BillingBadges({
       )}
       {rem !== null && rem > 0 && (
         <span
-          title={`按当前周期剩余天数折算为 ${targetCurrency} 的剩余价值`}
+          title={billingTip || `按当前周期剩余天数折算为 ${targetCurrency} 的剩余价值`}
           className="rounded bg-online/10 px-1.5 py-0.5 font-medium text-online ring-1 ring-inset ring-online/20"
         >
           剩 {shortMoney(rem, targetCurrency)}

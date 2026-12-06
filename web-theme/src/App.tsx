@@ -2,12 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks"
 import type { ComponentType, CSSProperties } from "preact"
 import {
   api,
+  fetchFocusProbes,
+  fetchPublicPushMonitors,
   groupsOf,
   incidentBody,
   isIncidentActive,
   useNodes,
+  type FocusProbesMap,
   type MeResponse,
   type Node,
+  type PublicPushMonitor,
 } from "@/lib/api"
 import {
   isValidWallpaperUrl,
@@ -30,6 +34,7 @@ import {
   IconMegaphone,
   IconMoon,
   IconPalette,
+  IconRefresh,
   IconRows,
   IconSearch,
   IconSettings,
@@ -40,21 +45,32 @@ import {
   IconTable,
   IconX,
 } from "@/components/Icons"
+import { LinkHealthStrip } from "@/components/LinkHealthStrip"
 import { NodeCard } from "@/components/NodeCard"
 import { Summary } from "@/components/Summary"
 import { cn } from "@/lib/cn"
-import { expiresIn, monthUsage, percent, remainingValue } from "@/lib/format"
+import { expiresIn, fetchLiveRates, monthUsage, percent, remainingValue } from "@/lib/format"
 import { useI18n } from "@/lib/i18n"
 
 type ThemePref = "light" | "dark" | "system"
 type StatusFilter = "all" | "online" | "offline" | "expiring"
 type SortOption = "default" | "speed" | "cpu" | "mem" | "traffic" | "expiry" | "value"
+type DetailTab = "all" | "system" | "ping" | "e2e"
+
+const SYNC_CLOCK = new Intl.DateTimeFormat("zh-CN", {
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hour12: false,
+})
 
 type DetailProps = {
   node: Node
   historyDays: number
   showBilling: boolean
   targetCurrency: TargetCurrency
+  publicPushMonitors?: PublicPushMonitor[]
+  initialTab?: DetailTab
   onBack: () => void
   onShare: (node: Node) => void
 }
@@ -221,13 +237,27 @@ function useTriTheme() {
   return [pref, changeTheme] as const
 }
 
-const SKIN_KEYS: Record<SkinId, { name: "skinAurora" | "skinCrystal" | "skinCyber" | "skinTerminal" | "skinBento" | "skinObsidian"; desc: "skinAuroraDesc" | "skinCrystalDesc" | "skinCyberDesc" | "skinTerminalDesc" | "skinBentoDesc" | "skinObsidianDesc" }> = {
+const SKIN_KEYS: Record<
+  SkinId,
+  {
+    name: "skinAurora" | "skinCrystal" | "skinCyber" | "skinTerminal" | "skinBento" | "skinObsidian" | "skinLumina"
+    desc:
+      | "skinAuroraDesc"
+      | "skinCrystalDesc"
+      | "skinCyberDesc"
+      | "skinTerminalDesc"
+      | "skinBentoDesc"
+      | "skinObsidianDesc"
+      | "skinLuminaDesc"
+  }
+> = {
   aurora: { name: "skinAurora", desc: "skinAuroraDesc" },
   crystal: { name: "skinCrystal", desc: "skinCrystalDesc" },
   cyber: { name: "skinCyber", desc: "skinCyberDesc" },
   terminal: { name: "skinTerminal", desc: "skinTerminalDesc" },
   bento: { name: "skinBento", desc: "skinBentoDesc" },
   obsidian: { name: "skinObsidian", desc: "skinObsidianDesc" },
+  lumina: { name: "skinLumina", desc: "skinLuminaDesc" },
 }
 
 function applySkinDom(skin: SkinId) {
@@ -407,8 +437,54 @@ export function App() {
   const [meErr, setMeErr] = useState("")
   const [config, setConfig] = useState<ThemeConfig | null>(null)
   const { activeSkin, isCustom: isCustomSkin, changeSkin } = useSkin(config?.skin ?? "aurora")
-  const { nodes, incidents, error, closed } = useNodes(!statusSlug)
+  const { nodes, incidents, error, closed, lastSyncedAt, syncDegraded, retryNow } = useNodes(!statusSlug)
   const [openId, navigate] = useNodeRoute()
+  const [detailTab, setDetailTab] = useState<DetailTab>("all")
+  const [focusProbes, setFocusProbes] = useState<FocusProbesMap>({})
+  const [publicPushMonitors, setPublicPushMonitors] = useState<PublicPushMonitor[]>([])
+
+  const openNode = useCallback(
+    (id: number | null, tab: DetailTab = "all") => {
+      setDetailTab(tab)
+      navigate(id)
+    },
+    [navigate],
+  )
+
+  const pushMonitorsByNode = useMemo(() => {
+    const map = new Map<number, PublicPushMonitor[]>()
+    for (const pm of publicPushMonitors) {
+      if (pm.node_id !== null && pm.node_id > 0) {
+        const list = map.get(pm.node_id) ?? []
+        list.push(pm)
+        map.set(pm.node_id, list)
+      }
+    }
+    return map
+  }, [publicPushMonitors])
+
+  // Fetch live FX rates once on mount & poll focus probes + public push monitors every 60s
+  useEffect(() => {
+    if (statusSlug || closed) return
+    let alive = true
+    void fetchLiveRates()
+
+    const pollExtras = () => {
+      void fetchFocusProbes(24).then((res) => {
+        if (alive) setFocusProbes(res)
+      })
+      void fetchPublicPushMonitors().then((res) => {
+        if (alive) setPublicPushMonitors(res)
+      })
+    }
+
+    pollExtras()
+    const timer = window.setInterval(pollExtras, 60_000)
+    return () => {
+      alive = false
+      window.clearInterval(timer)
+    }
+  }, [statusSlug, closed])
 
   // Lazy-loaded chunks (zero entry-bundle overhead)
   const [DetailComp, setDetailComp] = useState<ComponentType<DetailProps> | null>(null)
@@ -746,20 +822,20 @@ export function App() {
 
       {/* Sticky Glass Header */}
       <header className="skin-header sticky top-0 z-30 border-b border-border/80 bg-background/80 backdrop-blur-md">
-        <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
+        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-x-2.5 gap-y-2 px-3 py-2 sm:flex-nowrap sm:gap-3 sm:px-6 sm:py-2.5">
           {/* Brand Title & Breadcrumb */}
-          <div className="flex min-w-0 items-center gap-2">
+          <div className="flex min-w-0 max-w-[55vw] items-center gap-2 sm:max-w-none">
             <button
               type="button"
-              onClick={() => navigate(null)}
-              className="group inline-flex min-w-0 items-center gap-2.5 text-left"
+              onClick={() => openNode(null)}
+              className="group inline-flex min-w-0 items-center gap-2 text-left sm:gap-2.5"
             >
               <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-gradient-to-br from-brand to-online text-white shadow-xs">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" className="size-4">
                   <path stroke-linecap="round" stroke-linejoin="round" d="M4 13.5h3l2.2-6.5 3.4 10 2.3-5.5H19" />
                 </svg>
               </span>
-              <span className="truncate text-[15px] font-semibold tracking-tight text-foreground transition-opacity group-hover:opacity-80">
+              <span className="truncate text-[14px] font-semibold tracking-tight text-foreground transition-opacity group-hover:opacity-80 sm:text-[15px]">
                 {me.site_name || "Monitor"}
               </span>
             </button>
@@ -770,44 +846,44 @@ export function App() {
             )}
           </div>
 
-          {/* Right Controls: 5-View Switcher, Fleet SVG Badge, Lang Switcher, 3-State Theme Switcher & Admin Link */}
-          <div className="flex shrink-0 items-center gap-2">
-            {openId === null && (
-              <div
-                role="group"
-                aria-label="View Mode"
-                onPointerEnter={warmViews}
-                className="inline-flex items-center rounded-lg border bg-muted/60 p-0.5"
-              >
-                {(
-                  [
-                    ["grid", t("viewGrid"), IconGrid],
-                    ["compact", t("viewCompact"), IconRows],
-                    ["table", t("viewTable"), IconTable],
-                    ["matrix", t("viewMatrix"), IconMatrix],
-                    ["map", t("viewMap"), IconGlobe],
-                  ] as const
-                ).map(([mode, label, Icon]) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    aria-pressed={activeView === mode}
-                    onClick={() => selectView(mode)}
-                    title={label}
-                    className={cn(
-                      "inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-all",
-                      activeView === mode
-                        ? "bg-card text-foreground shadow-2xs"
-                        : "text-muted-foreground hover:text-foreground",
-                    )}
-                  >
-                    <Icon className="size-3.5" />
-                    <span className="hidden lg:inline">{label}</span>
-                  </button>
-                ))}
-              </div>
-            )}
+          {/* Right Controls: on mobile (<sm) view switcher wraps cleanly onto row 2 so row 1 never overflows */}
+          {openId === null && (
+            <div
+              role="group"
+              aria-label="View Mode"
+              onPointerEnter={warmViews}
+              className="order-last flex w-full items-center justify-between rounded-lg border bg-muted/60 p-0.5 sm:order-none sm:ml-auto sm:w-auto sm:justify-start"
+            >
+              {(
+                [
+                  ["grid", t("viewGrid"), IconGrid],
+                  ["compact", t("viewCompact"), IconRows],
+                  ["table", t("viewTable"), IconTable],
+                  ["matrix", t("viewMatrix"), IconMatrix],
+                  ["map", t("viewMap"), IconGlobe],
+                ] as const
+              ).map(([mode, label, Icon]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  aria-pressed={activeView === mode}
+                  onClick={() => selectView(mode)}
+                  title={label}
+                  className={cn(
+                    "inline-flex flex-1 items-center justify-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-all sm:flex-none",
+                    activeView === mode
+                      ? "bg-card text-foreground shadow-2xs"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <Icon className="size-3.5" />
+                  <span className="hidden lg:inline">{label}</span>
+                </button>
+              ))}
+            </div>
+          )}
 
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             {/* Fleet Dynamic SVG Status Badge Button */}
             {openId === null && (
               <button
@@ -821,7 +897,9 @@ export function App() {
               </button>
             )}
 
-            <LangSwitcher />
+            <div className="hidden sm:inline-flex">
+              <LangSwitcher />
+            </div>
             <SkinSwitcher activeSkin={activeSkin} isCustom={isCustomSkin} onSelect={changeSkin} />
 
             {/* Tri-state Theme Switcher (Light / Dark / System) */}
@@ -867,6 +945,33 @@ export function App() {
       </header>
 
       <main className="relative z-10 mx-auto max-w-[1440px] space-y-4 px-4 pt-4 sm:px-6">
+        {/* Resilient Cached-Snapshot Warning Banner (Item 10) — Normal document flow, zero overlap */}
+        {nodes !== null && (syncDegraded || error) && (
+          <div
+            role="alert"
+            className="surface flex flex-wrap items-center justify-between gap-2.5 border-warn/40 bg-warn/[0.08] px-4 py-2.5 text-xs text-foreground"
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              <IconAlert className="size-4 shrink-0 text-warn" />
+              <span className="leading-snug">
+                实时状态同步异常，当前展示的是{" "}
+                <strong className="tnum font-semibold text-warn">
+                  {lastSyncedAt ? SYNC_CLOCK.format(lastSyncedAt) : "最近"}
+                </strong>{" "}
+                最近缓存（正在自动重连…）
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={retryNow}
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-warn/40 bg-card px-2.5 py-1 text-xs font-medium text-foreground shadow-2xs transition-colors hover:bg-accent"
+            >
+              <IconRefresh className="size-3.5 text-warn" />
+              立即重试
+            </button>
+          </div>
+        )}
+
         {/* Global Active Incident / Maintenance Banner (`/api/incidents` or WS stream) */}
         {activeIncidents.length > 0 && activeIncKey !== dismissedIncKey && (() => {
           const lo = (s?: string) => (s || "").toLowerCase()
@@ -971,8 +1076,8 @@ export function App() {
           </div>
         )}
 
-        {/* Live Stream Error Toast */}
-        {error && (
+        {/* Initial Load Error Toast (when no cached nodes exist yet) */}
+        {nodes === null && error && (
           <div role="alert" className="rounded-lg border border-danger/30 bg-danger/10 px-3.5 py-2 text-xs text-danger">
             {error}
           </div>
@@ -992,7 +1097,9 @@ export function App() {
                 historyDays={me.history_days ?? 30}
                 showBilling={config.show_billing}
                 targetCurrency={config.target_currency}
-                onBack={() => navigate(null)}
+                publicPushMonitors={publicPushMonitors}
+                initialTab={detailTab}
+                onBack={() => openNode(null)}
                 onShare={(n) => openShare(n)}
               />
             ) : (
@@ -1007,7 +1114,7 @@ export function App() {
           ) : (
             <div className="surface py-16 text-center text-sm text-muted-foreground">
               节点不存在或未公开显示。
-              <button type="button" onClick={() => navigate(null)} className="ml-2 text-brand underline">
+              <button type="button" onClick={() => openNode(null)} className="ml-2 text-brand underline">
                 返回节点列表
               </button>
             </div>
@@ -1020,6 +1127,12 @@ export function App() {
           </div>
         ) : (
           <>
+            {/* Global Top Key-Link / Proxy Handshake Status Strip (Item 2, normal flow above Summary) */}
+            <LinkHealthStrip
+              monitors={publicPushMonitors}
+              onOpenNode={(nodeId, tab) => openNode(nodeId, tab ?? "e2e")}
+            />
+
             {/* Global Fleet Summary Bento */}
             {config.show_summary && (
               <Summary
@@ -1183,7 +1296,9 @@ export function App() {
                     node={n}
                     showBilling={config.show_billing}
                     targetCurrency={config.target_currency}
-                    onOpen={navigate}
+                    focusProbes={focusProbes[String(n.id)]}
+                    pushMonitors={pushMonitorsByNode.get(n.id)}
+                    onOpen={(id) => openNode(id, "all")}
                     onShare={(target) => openShare(target)}
                     onWarmDetail={warmDetail}
                     onHoverEnter={handleCardHoverEnter}
@@ -1195,7 +1310,7 @@ export function App() {
               MapComp ? (
                 <MapComp
                   nodes={filteredNodes}
-                  onOpen={navigate}
+                  onOpen={(id) => openNode(id, "all")}
                   onShare={(target) => openShare(target)}
                   onWarmDetail={warmDetail}
                 />
@@ -1208,7 +1323,7 @@ export function App() {
                 nodes={filteredNodes}
                 showBilling={config.show_billing}
                 targetCurrency={config.target_currency}
-                onOpen={navigate}
+                onOpen={(id) => openNode(id, "all")}
                 onShare={(target) => openShare(target)}
                 onWarmDetail={warmDetail}
               />
@@ -1230,7 +1345,7 @@ export function App() {
             onEnter={handlePopoverEnter}
             onLeave={handleCardHoverLeave}
             onClose={closeHoverPreview}
-            onOpenDetail={navigate}
+            onOpenDetail={(id) => openNode(id, "all")}
           />
         )
       })()}

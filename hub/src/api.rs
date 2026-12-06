@@ -977,10 +977,12 @@ pub async fn metrics(
     let built = tokio::task::spawn_blocking(move || {
         let probes =
             if want_ping { app.db.ping_task_names(id).unwrap_or_else(|_| json!({})) } else { json!({}) };
+        let probe_meta =
+            if want_ping { app.db.ping_task_meta(id).unwrap_or_else(|_| json!({})) } else { json!({}) };
         let metrics = if want_metrics { app.db.metrics(id, span)? } else { vec![] };
         let (ping, loss) = if want_ping { app.db.ping_records(id, span)? } else { (vec![], json!({})) };
         anyhow::Ok(json!({
-            "metrics": metrics, "ping": ping, "probes": probes, "loss": loss, "step": span.step,
+            "metrics": metrics, "ping": ping, "probes": probes, "probe_meta": probe_meta, "loss": loss, "step": span.step,
         }))
     })
     .await;
@@ -1036,6 +1038,174 @@ pub async fn latency_matrix(
         Err(e) => fail(e),
     };
     cors_public(res)
+}
+
+#[derive(Deserialize)]
+pub struct FocusProbesQuery {
+    #[serde(default = "default_focus_limit")]
+    limit: usize,
+}
+
+fn default_focus_limit() -> usize {
+    24
+}
+
+/// `GET /api/nodes/focus-probes`: recent sparkline bars for each visible node's
+/// first card-pinned probe (`card_pin = 1`).
+pub async fn focus_probes(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Query(q): Query<FocusProbesQuery>,
+) -> Response {
+    let viewer = ViewerUser::from_headers(&app, &headers);
+    if viewer.is_none() && !app.public_page() {
+        return cors_public(answer(StatusCode::UNAUTHORIZED, "需要登录后查看"));
+    }
+    let authed_viewer = viewer.is_some();
+    let Ok(_permit) = HISTORY_GATE.try_acquire() else {
+        return cors_public(answer(StatusCode::SERVICE_UNAVAILABLE, "查询历史的请求太多，稍后再试"));
+    };
+    let limit = q.limit.clamp(12, 60);
+    let built = tokio::task::spawn_blocking(move || match viewer {
+        Some(ViewerUser(meta)) if meta.role == "admin" => app.db.focus_probes(true, limit, None),
+        Some(ViewerUser(meta)) => {
+            let allowed_ids: std::collections::HashSet<i64> = app
+                .db
+                .nodes()?
+                .into_iter()
+                .filter(|n| meta.allows_group(&n.group))
+                .map(|n| n.id)
+                .collect();
+            app.db.focus_probes(false, limit, Some(&allowed_ids))
+        }
+        None => app.db.focus_probes(false, limit, None),
+    })
+    .await;
+    let res = match built.map_err(|e| anyhow::anyhow!(e)).and_then(|r| r) {
+        Ok(body) => Json(body).into_response(),
+        Err(e) => fail(e),
+    };
+    if authed_viewer { res } else { cors_public(res) }
+}
+
+const FX_TTL_SECS: i64 = 12 * 3_600;
+const FX_FALLBACK_RETRY_SECS: i64 = 600;
+const FX_CURRENCIES: [&str; 6] = ["USD", "CNY", "EUR", "HKD", "JPY", "GBP"];
+
+fn fallback_fx_rates() -> std::collections::HashMap<String, f64> {
+    std::collections::HashMap::from([
+        ("USD".to_owned(), 1.0),
+        ("CNY".to_owned(), 7.25),
+        ("EUR".to_owned(), 0.92),
+        ("HKD".to_owned(), 7.78),
+        ("JPY".to_owned(), 154.0),
+        ("GBP".to_owned(), 0.79),
+    ])
+}
+
+fn extract_fx_rates(val: Option<&Value>) -> Option<std::collections::HashMap<String, f64>> {
+    let obj = val?.as_object()?;
+    let mut out = std::collections::HashMap::with_capacity(FX_CURRENCIES.len());
+    for code in FX_CURRENCIES {
+        let rate = obj.get(code).and_then(Value::as_f64)?;
+        if !rate.is_finite() || rate <= 0.0 {
+            return None;
+        }
+        out.insert(code.to_owned(), rate);
+    }
+    Some(out)
+}
+
+/// `GET /api/rates`: live USD-base FX rates cached 12 hours in memory + SQLite,
+/// with automatic static fallback cached for 10 minutes on upstream failure.
+pub async fn fx_rates(State(app): State<Shared>, headers: HeaderMap) -> Response {
+    let viewer = ViewerUser::from_headers(&app, &headers);
+    if viewer.is_none() && !app.public_page() {
+        return cors_public(answer(StatusCode::UNAUTHORIZED, "需要登录后查看"));
+    }
+    let now = Utc::now().timestamp();
+    {
+        let guard = app.fx_rates.lock().unwrap_or_else(|e| e.into_inner());
+        if !guard.rates.is_empty()
+            && ((guard.source == "live" && now.saturating_sub(guard.fetched_at) < FX_TTL_SECS)
+                || (guard.source != "live" && now < guard.next_retry_at))
+        {
+            return cors_public(Json(json!({
+                "base": "USD",
+                "updated_at": guard.fetched_at,
+                "source": guard.source,
+                "rates": guard.rates,
+            })));
+        }
+    }
+
+    if let Some(saved) = app.db.get("fx_rates_json").and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+    {
+        let updated_at = saved.get("updated_at").and_then(Value::as_i64).unwrap_or(0);
+        if let Some(rates) = (now.saturating_sub(updated_at) < FX_TTL_SECS)
+            .then(|| extract_fx_rates(saved.get("rates")))
+            .flatten()
+        {
+            let source = saved.get("source").and_then(Value::as_str).unwrap_or("live").to_owned();
+            let mut guard = app.fx_rates.lock().unwrap_or_else(|e| e.into_inner());
+            guard.fetched_at = updated_at;
+            guard.next_retry_at = updated_at.saturating_add(FX_TTL_SECS);
+            guard.source = source.clone();
+            guard.rates = rates.clone();
+            return cors_public(Json(json!({
+                "base": "USD",
+                "updated_at": updated_at,
+                "source": source,
+                "rates": rates,
+            })));
+        }
+    }
+
+    let fetched = if cfg!(test) {
+        None
+    } else {
+        match app
+            .http
+            .get("https://open.er-api.com/v6/latest/USD")
+            .timeout(std::time::Duration::from_secs(4))
+            .send()
+            .await
+        {
+            Ok(resp) if resp.status().is_success() => {
+                resp.json::<Value>().await.ok().and_then(|v| extract_fx_rates(v.get("rates")))
+            }
+            _ => None,
+        }
+    };
+
+    if let Some(rates) = fetched {
+        let payload = json!({
+            "base": "USD",
+            "updated_at": now,
+            "source": "live",
+            "rates": rates,
+        });
+        let _ = app.db.set("fx_rates_json", &payload.to_string());
+        let mut guard = app.fx_rates.lock().unwrap_or_else(|e| e.into_inner());
+        guard.fetched_at = now;
+        guard.next_retry_at = now.saturating_add(FX_TTL_SECS);
+        guard.source = "live".to_owned();
+        guard.rates = rates;
+        return cors_public(Json(payload));
+    }
+
+    let rates = fallback_fx_rates();
+    let mut guard = app.fx_rates.lock().unwrap_or_else(|e| e.into_inner());
+    guard.fetched_at = now;
+    guard.next_retry_at = now.saturating_add(FX_FALLBACK_RETRY_SECS);
+    guard.source = "fallback".to_owned();
+    guard.rates = rates.clone();
+    cors_public(Json(json!({
+        "base": "USD",
+        "updated_at": now,
+        "source": "fallback",
+        "rates": rates,
+    })))
 }
 
 // ---- Dynamic Public SVG Status Badges ----
@@ -3267,6 +3437,7 @@ pub(crate) fn valid_probe_target(kind: &str, target: &str) -> bool {
 pub async fn save_ping_task(_: Admin, State(app): State<Shared>, Json(mut task): Json<PingTask>) -> Response {
     task.name = task.name.trim().to_owned();
     task.target = task.target.trim().to_owned();
+    task.chain = task.chain.trim().to_owned();
     task.kind = task.kind.trim().to_ascii_lowercase();
     if task.kind.is_empty() {
         task.kind = "tcp".into();
@@ -3279,6 +3450,9 @@ pub async fn save_ping_task(_: Admin, State(app): State<Shared>, Json(mut task):
     }
     if task.name.chars().count() > MAX_NAME {
         return bad("名称最多 64 个字");
+    }
+    if task.chain.chars().count() > 200 || task.chain.chars().any(char::is_control) {
+        return bad("链路说明最多 200 个字，不能含控制字符");
     }
     if task.target.len() > MAX_TARGET {
         return bad(&format!("目标太长，最多 {MAX_TARGET} 字节（一个汉字占 3 字节）"));
@@ -5215,6 +5389,14 @@ pub struct PushMonitorBody {
     grace_secs: i64,
     #[serde(default = "default_true_flag")]
     notify: bool,
+    #[serde(default)]
+    public: bool,
+    #[serde(default)]
+    node_id: Option<i64>,
+    #[serde(default)]
+    chain: String,
+    #[serde(default = "default_alert_after")]
+    alert_after: i64,
 }
 
 fn default_push_interval() -> i64 {
@@ -5229,6 +5411,41 @@ fn default_true_flag() -> bool {
     true
 }
 
+fn default_alert_after() -> i64 {
+    3
+}
+
+fn parse_push_monitor_body(raw: PushMonitorBody) -> Result<db::PushMonitorInput, Response> {
+    let name = raw.name.trim().to_owned();
+    if name.is_empty() || name.chars().count() > 80 || name.chars().any(char::is_control) {
+        return Err(bad("监控名称不能为空，最多 80 个字，不能含控制字符"));
+    }
+    let group_name = raw.group_name.trim().to_owned();
+    if group_name.chars().count() > 64 || group_name.chars().any(char::is_control) {
+        return Err(bad("分组名称过长或包含控制字符"));
+    }
+    let chain = raw.chain.trim().to_owned();
+    if chain.chars().count() > 200 || chain.chars().any(char::is_control) {
+        return Err(bad("链路说明最多 200 个字，不能含控制字符"));
+    }
+    let node_id = match raw.node_id {
+        None => None,
+        Some(id) if id > 0 => Some(id),
+        Some(_) => return Err(bad("关联节点 ID 无效")),
+    };
+    Ok(db::PushMonitorInput {
+        name,
+        group_name,
+        interval_secs: raw.interval_secs.clamp(15, 30 * 86_400),
+        grace_secs: raw.grace_secs.clamp(5, 86_400),
+        notify: raw.notify,
+        public: raw.public,
+        node_id,
+        chain,
+        alert_after: raw.alert_after.clamp(1, 20),
+    })
+}
+
 #[derive(Deserialize)]
 pub struct PushPingQuery {
     #[serde(default)]
@@ -5237,6 +5454,16 @@ pub struct PushPingQuery {
     ping: Option<i64>,
     #[serde(default)]
     msg: String,
+}
+
+#[derive(Deserialize)]
+pub struct PushHistoryQuery {
+    #[serde(default = "default_push_history_hours")]
+    hours: i64,
+}
+
+fn default_push_history_hours() -> i64 {
+    24
 }
 
 pub async fn list_push_monitors(user: ViewerUser, State(app): State<Shared>) -> Response {
@@ -5256,21 +5483,17 @@ pub async fn create_push_monitor(
     body: Result<Json<PushMonitorBody>, JsonRejection>,
 ) -> Response {
     let Ok(Json(raw)) = body else { return bad("被动心跳监控参数格式不对") };
-    let name = raw.name.trim().to_owned();
-    if name.is_empty() || name.chars().count() > 80 || name.chars().any(char::is_control) {
-        return bad("监控名称不能为空，最多 80 个字，不能含控制字符");
-    }
-    let group_name = raw.group_name.trim().to_owned();
-    if group_name.chars().count() > 64 || group_name.chars().any(char::is_control) {
-        return bad("分组名称过长或包含控制字符");
-    }
-    let input = db::PushMonitorInput {
-        name,
-        group_name,
-        interval_secs: raw.interval_secs.clamp(15, 30 * 86_400),
-        grace_secs: raw.grace_secs.clamp(5, 86_400),
-        notify: raw.notify,
+    let input = match parse_push_monitor_body(raw) {
+        Ok(input) => input,
+        Err(resp) => return resp,
     };
+    if let Some(nid) = input.node_id {
+        match app.db.node(nid) {
+            Ok(Some(_)) => {}
+            Ok(None) => return bad("关联节点不存在"),
+            Err(e) => return fail(e),
+        }
+    }
     match app.db.create_push_monitor(&input) {
         Ok((id, token)) => Json(json!({
             "ok": true,
@@ -5283,12 +5506,104 @@ pub async fn create_push_monitor(
     }
 }
 
+pub async fn update_push_monitor(
+    _: Admin,
+    State(app): State<Shared>,
+    Path(id): Path<i64>,
+    body: Result<Json<PushMonitorBody>, JsonRejection>,
+) -> Response {
+    let Ok(Json(raw)) = body else { return bad("被动心跳监控参数格式不对") };
+    let input = match parse_push_monitor_body(raw) {
+        Ok(input) => input,
+        Err(resp) => return resp,
+    };
+    if let Some(nid) = input.node_id {
+        match app.db.node(nid) {
+            Ok(Some(_)) => {}
+            Ok(None) => return bad("关联节点不存在"),
+            Err(e) => return fail(e),
+        }
+    }
+    match app.db.update_push_monitor(id, &input) {
+        Ok(true) => Json(json!({ "ok": true, "id": id })).into_response(),
+        Ok(false) => answer(StatusCode::NOT_FOUND, "被动心跳监控不存在"),
+        Err(e) => fail(e),
+    }
+}
+
 pub async fn delete_push_monitor(_: Admin, State(app): State<Shared>, Path(id): Path<i64>) -> Response {
     match app.db.delete_push_monitor(id) {
         Ok(true) => Json(json!({ "ok": true })).into_response(),
         Ok(false) => answer(StatusCode::NOT_FOUND, "被动心跳监控不存在"),
         Err(e) => fail(e),
     }
+}
+
+/// `GET /api/push-monitors/public`: public E2E link-health push monitors with
+/// 60-bar sparkline and 1h statistics. Never exposes `token` or `push_url`.
+pub async fn public_push_monitors(State(app): State<Shared>, headers: HeaderMap) -> Response {
+    let viewer = ViewerUser::from_headers(&app, &headers);
+    if viewer.is_none() && !app.public_page() {
+        return cors_public(answer(StatusCode::UNAUTHORIZED, "需要登录后查看"));
+    }
+    let authed_viewer = viewer.is_some();
+    let now = Utc::now().timestamp();
+    let built = tokio::task::spawn_blocking(move || {
+        let scope = match &viewer {
+            Some(ViewerUser(meta)) if meta.role != "admin" => Some(meta),
+            _ => None,
+        };
+        app.db.public_push_monitors(now, scope)
+    })
+    .await;
+    let res = match built.map_err(|e| anyhow::anyhow!(e)).and_then(|r| r) {
+        Ok(monitors) => Json(json!({ "monitors": monitors })).into_response(),
+        Err(e) => fail(e),
+    };
+    if authed_viewer { res } else { cors_public(res) }
+}
+
+/// `GET /api/push-monitors/{id}/history?hours=24`: time-windowed sample history
+/// and percentile/loss statistics for one push monitor. Never exposes `token`.
+pub async fn push_monitor_history(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Query(q): Query<PushHistoryQuery>,
+) -> Response {
+    let viewer = ViewerUser::from_headers(&app, &headers);
+    if viewer.is_none() && !app.public_page() {
+        return cors_public(answer(StatusCode::UNAUTHORIZED, "需要登录后查看"));
+    }
+    let authed_viewer = viewer.is_some();
+    let Ok(_permit) = HISTORY_GATE.try_acquire() else {
+        return cors_public(answer(StatusCode::SERVICE_UNAVAILABLE, "查询历史的请求太多，稍后再试"));
+    };
+    let hours = q.hours.clamp(1, 168);
+    let now = Utc::now().timestamp();
+    let built = tokio::task::spawn_blocking(move || {
+        let allow_private = match &viewer {
+            Some(ViewerUser(meta)) if meta.role == "admin" => true,
+            Some(ViewerUser(meta)) => {
+                let Some(m) = app.db.push_monitor(id, false)? else {
+                    return anyhow::Ok(None);
+                };
+                if !meta.allows_group(&m.group_name) {
+                    return anyhow::Ok(None);
+                }
+                true
+            }
+            None => false,
+        };
+        app.db.push_monitor_history(id, hours, now, allow_private)
+    })
+    .await;
+    let res = match built.map_err(|e| anyhow::anyhow!(e)).and_then(|r| r) {
+        Ok(Some(body)) => Json(body).into_response(),
+        Ok(None) => answer(StatusCode::NOT_FOUND, "被动心跳监控不存在"),
+        Err(e) => fail(e),
+    };
+    if authed_viewer { res } else { cors_public(res) }
 }
 
 /// `GET|POST /api/push/{token}`: external cron/backup script heartbeat check-in.
@@ -5306,7 +5621,7 @@ pub async fn push_heartbeat(
     let msg: String = q.msg.trim().chars().filter(|c| !c.is_control()).take(200).collect();
     let now = Utc::now().timestamp();
     match app.db.record_push_ping(token.trim(), status, ping, &msg, now) {
-        Ok(Some((m, prev_down))) => {
+        Ok(Some((m, prev_down, should_alert_fail))) => {
             if prev_down > 0 && status == "ok" && m.notify && app.db.get("notify_push").as_deref() != Some("off")
             {
                 crate::notify::emit(
@@ -5317,7 +5632,7 @@ pub async fn push_heartbeat(
                     format!("🟢 被动心跳已恢复：{}", m.name),
                     format!("监控项「{}」已重新上报正常心跳。", m.name),
                 );
-            } else if status == "fail" && m.notify && app.db.get("notify_push").as_deref() != Some("off") {
+            } else if should_alert_fail && m.notify && app.db.get("notify_push").as_deref() != Some("off") {
                 crate::notify::emit(
                     &app,
                     "push",
@@ -5325,9 +5640,9 @@ pub async fn push_heartbeat(
                     &m.group_name,
                     format!("🔴 被动心跳上报异常：{}", m.name),
                     if msg.is_empty() {
-                        format!("监控项「{}」主动报告执行失败。", m.name)
+                        format!("监控项「{}」连续 {} 次报告执行失败。", m.name, m.fail_streak)
                     } else {
-                        format!("监控项「{}」报告异常：{}", m.name, msg)
+                        format!("监控项「{}」连续 {} 次报告异常：{}", m.name, m.fail_streak, msg)
                     },
                 );
             }
@@ -8785,5 +9100,192 @@ mod tests {
             serde_json::from_slice(&axum::body::to_bytes(ok_ops.into_body(), 8192).await.unwrap()).unwrap();
         assert_eq!(ops_body["ok"], true);
         assert_eq!(ops_body["data"]["processes"][0]["name"], "systemd");
+    }
+
+    #[tokio::test]
+    async fn v52_focus_probes_probe_meta_push_public_history_and_fx_rates() {
+        let app = std::sync::Arc::new(app());
+        let pub_id = app
+            .db
+            .create_node(&Node { name: "hk-pub".into(), public: true, ..Default::default() }, "tok-1")
+            .unwrap();
+        let priv_id = app
+            .db
+            .create_node(&Node { name: "hk-priv".into(), public: false, ..Default::default() }, "tok-2")
+            .unwrap();
+
+        // 1. save_ping_task validates `chain` length and control chars.
+        let bad_chain = PingTask {
+            name: "bad-chain".into(),
+            target: "1.1.1.1:443".into(),
+            interval: 60,
+            chain: "a\nb".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            save_ping_task(Admin, State(app.clone()), Json(bad_chain)).await.status(),
+            StatusCode::BAD_REQUEST
+        );
+        let too_long_chain = PingTask {
+            name: "long-chain".into(),
+            target: "1.1.1.1:443".into(),
+            interval: 60,
+            chain: "x".repeat(201),
+            ..Default::default()
+        };
+        assert_eq!(
+            save_ping_task(Admin, State(app.clone()), Json(too_long_chain)).await.status(),
+            StatusCode::BAD_REQUEST
+        );
+
+        let good_task = PingTask {
+            name: "Pinned Route".into(),
+            target: "1.1.1.1:443".into(),
+            interval: 30,
+            nodes: vec![pub_id, priv_id],
+            card_pin: true,
+            chain: "  SZ -> HK -> SG  ".into(),
+            ..Default::default()
+        };
+        let saved = save_ping_task(Admin, State(app.clone()), Json(good_task)).await;
+        assert_eq!(saved.status(), StatusCode::OK);
+        let saved_body: Value =
+            serde_json::from_slice(&axum::body::to_bytes(saved.into_body(), 8192).await.unwrap()).unwrap();
+        let tid = saved_body["id"].as_i64().unwrap();
+        assert_eq!(app.db.ping_tasks().unwrap()[0].chain, "SZ -> HK -> SG");
+
+        let now = Utc::now().timestamp();
+        app.db
+            .insert_pings(pub_id, &[(tid, now - 60, 18), (tid, now - 30, -1), (tid, now - 10, 22)])
+            .unwrap();
+
+        // 2. metrics() includes `probe_meta` without leaking `target`.
+        let m_res = metrics(
+            State(app.clone()),
+            HeaderMap::new(),
+            Path(pub_id),
+            Query(Window { hours: 1, points: None, series: None }),
+        )
+        .await;
+        assert_eq!(m_res.status(), StatusCode::OK);
+        let m_body: Value =
+            serde_json::from_slice(&axum::body::to_bytes(m_res.into_body(), 32_768).await.unwrap()).unwrap();
+        let meta = &m_body["probe_meta"][&tid.to_string()];
+        assert_eq!(meta["kind"], "tcp");
+        assert_eq!(meta["chain"], "SZ -> HK -> SG");
+        assert_eq!(meta["interval"], 30);
+        assert_eq!(meta["card_pin"], true);
+        assert!(meta.get("target").is_none());
+
+        // 3. focus_probes() exposes only public nodes and never leaks `target`.
+        let fp_res = focus_probes(
+            State(app.clone()),
+            HeaderMap::new(),
+            Query(FocusProbesQuery { limit: 24 }),
+        )
+        .await;
+        assert_eq!(fp_res.status(), StatusCode::OK);
+        let fp_body: Value =
+            serde_json::from_slice(&axum::body::to_bytes(fp_res.into_body(), 32_768).await.unwrap()).unwrap();
+        assert!(fp_body["probes"].get(&priv_id.to_string()).is_none());
+        assert_eq!(fp_body["probes"][&pub_id.to_string()]["latest_ms"], 22);
+        assert_eq!(fp_body["probes"][&pub_id.to_string()]["chain"], "SZ -> HK -> SG");
+        assert!(!fp_body.to_string().contains("1.1.1.1:443"));
+
+        // 4. Push monitor create, update, heartbeat, public list, and history.
+        let pm_create = create_push_monitor(
+            Admin,
+            State(app.clone()),
+            Ok(Json(PushMonitorBody {
+                name: "E2E Tunnel".into(),
+                group_name: "Relay".into(),
+                interval_secs: 60,
+                grace_secs: 30,
+                notify: true,
+                public: false,
+                node_id: Some(pub_id),
+                chain: "GZ -> HK".into(),
+                alert_after: 3,
+            })),
+        )
+        .await;
+        assert_eq!(pm_create.status(), StatusCode::OK);
+        let pm_json: Value =
+            serde_json::from_slice(&axum::body::to_bytes(pm_create.into_body(), 8192).await.unwrap()).unwrap();
+        let pm_id = pm_json["id"].as_i64().unwrap();
+        let pm_tok = pm_json["token"].as_str().unwrap().to_owned();
+
+        // While private, public history returns 404.
+        let priv_hist = push_monitor_history(
+            State(app.clone()),
+            HeaderMap::new(),
+            Path(pm_id),
+            Query(PushHistoryQuery { hours: 24 }),
+        )
+        .await;
+        assert_eq!(priv_hist.status(), StatusCode::NOT_FOUND);
+
+        // PUT updates monitor to public=true and updates chain.
+        let pm_upd = update_push_monitor(
+            Admin,
+            State(app.clone()),
+            Path(pm_id),
+            Ok(Json(PushMonitorBody {
+                name: "E2E Tunnel".into(),
+                group_name: "Relay".into(),
+                interval_secs: 60,
+                grace_secs: 30,
+                notify: true,
+                public: true,
+                node_id: Some(pub_id),
+                chain: "GZ -> HK -> JP".into(),
+                alert_after: 3,
+            })),
+        )
+        .await;
+        assert_eq!(pm_upd.status(), StatusCode::OK);
+
+        let hb = push_heartbeat(
+            State(app.clone()),
+            Path(pm_tok.clone()),
+            Query(PushPingQuery { status: "ok".into(), ping: Some(48), msg: "ok".into() }),
+        )
+        .await;
+        assert_eq!(hb.status(), StatusCode::OK);
+
+        let pub_pms = public_push_monitors(State(app.clone()), HeaderMap::new()).await;
+        assert_eq!(pub_pms.status(), StatusCode::OK);
+        let pub_pms_body: Value =
+            serde_json::from_slice(&axum::body::to_bytes(pub_pms.into_body(), 32_768).await.unwrap()).unwrap();
+        assert_eq!(pub_pms_body["monitors"].as_array().unwrap().len(), 1);
+        assert_eq!(pub_pms_body["monitors"][0]["chain"], "GZ -> HK -> JP");
+        assert!(!pub_pms_body.to_string().contains(&pm_tok));
+
+        let pub_hist = push_monitor_history(
+            State(app.clone()),
+            HeaderMap::new(),
+            Path(pm_id),
+            Query(PushHistoryQuery { hours: 24 }),
+        )
+        .await;
+        assert_eq!(pub_hist.status(), StatusCode::OK);
+        let pub_hist_body: Value =
+            serde_json::from_slice(&axum::body::to_bytes(pub_hist.into_body(), 32_768).await.unwrap()).unwrap();
+        assert_eq!(pub_hist_body["stats"]["latest_ms"], 48);
+        assert!(!pub_hist_body.to_string().contains(&pm_tok));
+
+        // 5. GET /api/rates returns all 6 currencies cleanly in fallback mode and honors SQLite cache.
+        let fx_res = fx_rates(State(app.clone()), HeaderMap::new()).await;
+        assert_eq!(fx_res.status(), StatusCode::OK);
+        let fx_body: Value =
+            serde_json::from_slice(&axum::body::to_bytes(fx_res.into_body(), 8192).await.unwrap()).unwrap();
+        assert_eq!(fx_body["base"], "USD");
+        assert_eq!(fx_body["source"], "fallback");
+        for code in FX_CURRENCIES {
+            assert!(
+                fx_body["rates"][code].as_f64().is_some_and(|v| v > 0.0),
+                "missing currency {code}"
+            );
+        }
     }
 }

@@ -6,6 +6,8 @@ function toneClass(pct: number): string {
   return "bg-gradient-to-r from-brand to-[oklch(0.64_0.16_185)]"
 }
 
+export type MeterTone = "cpu" | "mem" | "disk" | "traffic"
+
 /**
  * GPU-composited (`transform: scaleX`) semantic meter bar.
  * Supports an optional `secondaryPct` segment (e.g. `mem_cached` right after `mem_used`).
@@ -18,6 +20,7 @@ export function Meter({
   foot,
   empty = "—",
   tooltip,
+  tone,
 }: {
   label: string
   badge?: string | null
@@ -26,6 +29,7 @@ export function Meter({
   foot: string
   empty?: string
   tooltip?: string
+  tone?: MeterTone
 }) {
   const clamped = pct === null ? 0 : Math.min(100, Math.max(0, pct))
   const sec = secondaryPct && pct !== null ? Math.min(100 - clamped, Math.max(0, secondaryPct)) : 0
@@ -56,14 +60,19 @@ export function Meter({
         </span>
       </div>
 
-      <div className="meter-track relative h-1.5 w-full overflow-hidden rounded-full bg-bar-track">
+      <div
+        data-tone={tone}
+        className="meter-track relative h-1.5 w-full overflow-hidden rounded-full bg-bar-track"
+      >
         {sec > 0 && (
           <div
+            data-tone={tone}
             className="meter-sec absolute inset-0 origin-left rounded-full bg-brand/28 dark:bg-brand/35 transition-transform duration-300 ease-out will-change-transform"
             style={{ transform: `scaleX(${combined / 100})` }}
           />
         )}
         <div
+          data-tone={tone}
           className={cn(
             "meter-fill relative h-full w-full origin-left rounded-full transition-transform duration-300 ease-out will-change-transform",
             toneClass(clamped),

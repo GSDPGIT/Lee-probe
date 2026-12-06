@@ -1,7 +1,7 @@
 import { memo } from "@/lib/memo"
 import { useEffect, useMemo, useState } from "preact/hooks"
 import type { ComponentChildren, ComponentType } from "preact"
-import { fetchNodeHistory, type HistoryResponse, type Node, type PingPoint } from "@/lib/api"
+import { fetchNodeHistory, type HistoryResponse, type Node, type PingPoint, type ProbeMeta } from "@/lib/api"
 import type { TargetCurrency } from "@/lib/config"
 import {
   BillingBadges,
@@ -465,6 +465,7 @@ type LatencyChartComp = ComponentType<{
   ping: PingPoint[]
   probes: Record<string, string>
   loss?: Record<string, number>
+  probeMeta?: Record<string, ProbeMeta>
   hours: number
   compact?: boolean
   embedded?: boolean
@@ -549,6 +550,7 @@ function InlineTableLatency({ nodeId }: { nodeId: number }) {
           ping={state.data.ping}
           probes={state.data.probes}
           loss={state.data.loss}
+          probeMeta={state.data.probe_meta}
           hours={hours}
           compact
           embedded

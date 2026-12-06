@@ -1,4 +1,4 @@
-import { useEffect, useState } from "preact/hooks"
+import { useCallback, useEffect, useRef, useState } from "preact/hooks"
 import {
   applyWsFrame,
   frameText,
@@ -61,12 +61,67 @@ export type PingPoint = {
   loss?: number
 }
 
+export type ProbeMeta = {
+  kind: string
+  chain: string
+  interval: number
+  card_pin?: boolean
+}
+
 export type HistoryResponse = {
   metrics: MetricPoint[]
   ping: PingPoint[]
   step?: number
   probes: Record<string, string>
   loss?: Record<string, number>
+  probe_meta?: Record<string, ProbeMeta>
+}
+
+export type FocusProbeBar = {
+  ts: number
+  ms: number | null
+  ok: boolean
+}
+
+export type FocusProbeItem = {
+  source: "ping"
+  task_id: number
+  name: string
+  kind: string
+  chain: string
+  interval: number
+  latest_ms: number | null
+  fail_rate: number
+  bars: FocusProbeBar[]
+}
+
+export type FocusProbesMap = Record<string, FocusProbeItem[]>
+
+export type PushMonitorSample = {
+  ts: number
+  ok: boolean
+  ping_ms: number | null
+  msg: string
+}
+
+export type PublicPushMonitor = {
+  id: number
+  name: string
+  group_name: string
+  node_id: number | null
+  chain: string
+  interval_secs: number
+  grace_secs: number
+  last_push_at: number
+  last_status: string
+  last_ping_ms: number | null
+  last_msg: string
+  stale: boolean
+  alert_after: number
+  fail_rate_1h: number | null
+  avg_ms_1h: number | null
+  p99_ms_1h: number | null
+  samples: PushMonitorSample[]
 }
 
 export type MatrixTask = {
@@ -228,6 +283,64 @@ export async function fetchNodeHistory(
   return data
 }
 
+export function normalizeFocusProbes(raw: unknown): FocusProbesMap {
+  if (!raw || typeof raw !== "object") return {}
+  const obj = raw as Record<string, unknown>
+  const source =
+    obj.probes && typeof obj.probes === "object" && !Array.isArray(obj.probes)
+      ? (obj.probes as Record<string, unknown>)
+      : obj.nodes && typeof obj.nodes === "object" && !Array.isArray(obj.nodes)
+        ? (obj.nodes as Record<string, unknown>)
+        : obj
+  const out: FocusProbesMap = {}
+  for (const [k, v] of Object.entries(source)) {
+    if (Array.isArray(v)) {
+      out[k] = v as FocusProbeItem[]
+    } else if (v && typeof v === "object" && "bars" in (v as Record<string, unknown>)) {
+      out[k] = [v as FocusProbeItem]
+    }
+  }
+  return out
+}
+
+/** Fetches pinned per-node focus probes for home card micro-bars (`GET /api/nodes/focus-probes`). */
+export async function fetchFocusProbes(limit = 24): Promise<FocusProbesMap> {
+  try {
+    const raw = await api<Record<string, unknown>>(`/nodes/focus-probes?limit=${limit}`)
+    return normalizeFocusProbes(raw)
+  } catch {
+    return {}
+  }
+}
+
+/** Fetches public push monitors for the global key-link strip and node E2E telemetry. */
+export async function fetchPublicPushMonitors(): Promise<PublicPushMonitor[]> {
+  try {
+    const raw = await api<unknown>("/push-monitors/public")
+    if (Array.isArray(raw)) return raw as PublicPushMonitor[]
+    if (raw && typeof raw === "object") {
+      const obj = raw as Record<string, unknown>
+      if (Array.isArray(obj.monitors)) return obj.monitors as PublicPushMonitor[]
+      if (Array.isArray(obj.items)) return obj.items as PublicPushMonitor[]
+    }
+    return []
+  } catch {
+    return []
+  }
+}
+
+/** Fetches historical samples for a specific public push monitor. */
+export async function fetchPushMonitorHistory(id: number, hours: number): Promise<PushMonitorSample[]> {
+  const raw = await api<unknown>(`/push-monitors/${id}/history?hours=${hours}`)
+  if (Array.isArray(raw)) return raw as PushMonitorSample[]
+  if (raw && typeof raw === "object") {
+    const obj = raw as Record<string, unknown>
+    if (Array.isArray(obj.samples)) return obj.samples as PushMonitorSample[]
+    if (Array.isArray(obj.history)) return obj.history as PushMonitorSample[]
+  }
+  return []
+}
+
 const KEEP = 60
 export const speedHistory = new Map<string | null, { rx: number; tx: number }[]>()
 
@@ -257,6 +370,13 @@ export function useNodes(enabled = true) {
   const [incidents, setIncidents] = useState<Incident[]>([])
   const [error, setError] = useState<string | null>(null)
   const [closed, setClosed] = useState(false)
+  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null)
+  const [syncDegraded, setSyncDegraded] = useState(false)
+  const retryRef = useRef<(() => void) | null>(null)
+
+  const retryNow = useCallback(() => {
+    retryRef.current?.()
+  }, [])
 
   useEffect(() => {
     if (!enabled) return
@@ -283,6 +403,8 @@ export function useNodes(enabled = true) {
       sample(merged.nodes)
       setNodes(merged.nodes)
       if (merged.incidents !== undefined) setIncidents(merged.incidents)
+      setLastSyncedAt(Date.now())
+      setSyncDegraded(false)
       setError(null)
       setClosed(false)
     }
@@ -322,10 +444,12 @@ export function useNodes(enabled = true) {
             }
             commitMerged(msg)
           } else if (msg.type === "silent") {
+            if (currentNodes !== null) setSyncDegraded(true)
             setError("实时数据流中断，正在重新连接…")
             resume()
           } else if (msg.type === "close") {
             streamCurrent = false
+            if (currentNodes !== null) setSyncDegraded(true)
             if (msg.everOpened) {
               workerPreOpenCloses = 0
             } else if (workerOwnsSocket) {
@@ -379,6 +503,7 @@ export function useNodes(enabled = true) {
         .catch((e: Error) => {
           if (started !== epoch || revision !== streamRevision || streamCurrent) return
           if (e instanceof ApiError && e.status === 0 && socket?.readyState === WebSocket.OPEN) return
+          if (currentNodes !== null) setSyncDegraded(true)
           setError(e.message)
           if (e instanceof ApiError && e.status === 401) setClosed(true)
         })
@@ -391,6 +516,7 @@ export function useNodes(enabled = true) {
       try {
         opened = new WebSocket(url)
       } catch {
+        if (currentNodes !== null) setSyncDegraded(true)
         poll ??= setInterval(fetchOnce, 5000)
         return
       }
@@ -398,6 +524,7 @@ export function useNodes(enabled = true) {
       const watch = () => {
         if (silent) clearTimeout(silent)
         silent = setTimeout(() => {
+          if (currentNodes !== null) setSyncDegraded(true)
           setError("实时数据流中断，正在重新连接…")
           resume()
         }, 10_000)
@@ -431,6 +558,7 @@ export function useNodes(enabled = true) {
       opened.onclose = () => {
         streamCurrent = false
         resetMainWatch = null
+        if (currentNodes !== null) setSyncDegraded(true)
         postWorker({ cmd: "disconnect" })
         if (silent) clearTimeout(silent)
         poll ??= setInterval(fetchOnce, 5000)
@@ -469,11 +597,13 @@ export function useNodes(enabled = true) {
       connect()
     }
 
+    retryRef.current = resume
     const visibility = () => (document.hidden ? pause() : resume())
     document.addEventListener("visibilitychange", visibility)
     resume()
 
     return () => {
+      retryRef.current = null
       document.removeEventListener("visibilitychange", visibility)
       pause()
       if (worker) {
@@ -485,5 +615,5 @@ export function useNodes(enabled = true) {
     }
   }, [enabled])
 
-  return { nodes, incidents, error, closed }
+  return { nodes, incidents, error, closed, lastSyncedAt, syncDegraded, retryNow }
 }

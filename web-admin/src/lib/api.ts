@@ -238,6 +238,8 @@ export type PingTask = {
   last_jitter?: number | null
   nodes: number[]
   auto_join: boolean
+  card_pin?: boolean
+  chain?: string
 }
 
 export type MetricPoint = {
@@ -525,23 +527,48 @@ export type DomainWatchPayload = {
 export type PushMonitor = {
   id: number
   name: string
+  group_name?: string
   token?: string
   push_url?: string
   url?: string
   interval_secs: number
   grace_secs: number
+  notify?: boolean
   last_push_at: number
   last_status: string
   last_ping_ms?: number | null
   last_msg?: string
   down_since?: number
   created_at?: number
+  public?: boolean
+  node_id?: number | null
+  chain?: string
+  fail_streak?: number
+  alert_after?: number
 }
 
 export type PushMonitorPayload = {
   name: string
+  group_name?: string
   interval_secs: number
   grace_secs: number
+  notify?: boolean
+  public?: boolean
+  node_id?: number | null
+  chain?: string
+  alert_after?: number
+}
+
+export type PushMonitorUpdatePayload = {
+  name: string
+  group_name?: string
+  interval_secs?: number
+  grace_secs?: number
+  notify?: boolean
+  public?: boolean
+  node_id?: number | null
+  chain?: string
+  alert_after?: number
 }
 
 export type DdnsProvider = "cloudflare" | "dnspod" | "aliyun" | "webhook"
@@ -1144,6 +1171,10 @@ export async function createPushMonitor(body: PushMonitorPayload): Promise<PushM
   return api("/push-monitors", { method: "POST", body: JSON.stringify(body) })
 }
 
+export async function updatePushMonitor(id: number, body: PushMonitorUpdatePayload): Promise<PushMonitor | void> {
+  return api(`/push-monitors/${id}`, { method: "PUT", body: JSON.stringify(body) })
+}
+
 export async function deletePushMonitor(id: number): Promise<void> {
   await api(`/push-monitors/${id}`, { method: "DELETE" })
 }
@@ -1157,6 +1188,47 @@ export function pushMonitorCurl(site: string, monitor: Pick<PushMonitor, "token"
   const fullUrl = rawUrl.startsWith("/") ? `${origin}${rawUrl}` : rawUrl
   const withQuery = fullUrl.includes("?") ? fullUrl : `${fullUrl}?status=ok`
   return `curl -fsS "${withQuery}"`
+}
+
+export function pushMonitorE2EScript(
+  origin: string,
+  token: string,
+  targetUrl = "https://www.google.com/generate_204",
+): string {
+  const base = origin.replace(/\/$/, "")
+  const raw = token.trim()
+  const pushEndpoint =
+    raw.startsWith("http://") || raw.startsWith("https://")
+      ? raw.split("?")[0]
+      : raw.startsWith("/")
+        ? `${base}${raw.split("?")[0]}`
+        : `${base}/api/push/${raw || "<TOKEN>"}`
+  const target = targetUrl.trim() || "https://www.google.com/generate_204"
+  return [
+    "#!/usr/bin/env bash",
+    "# Lee-probe 家庭→中转→落地 HTTP/TLS/Reality 端到端探测脚本（建议每 60s 执行）",
+    `TARGET="${target}"`,
+    `PUSH_URL="${pushEndpoint}"`,
+    '# 如需经本地代理 / Reality / Clash 出站，取消下行注释：',
+    '# PROXY="socks5h://127.0.0.1:10808"',
+    'CURL_ARGS=(-o /dev/null -sS --max-time 8 -w "%{http_code} %{time_total}")',
+    '[ -n "${PROXY:-}" ] && CURL_ARGS+=(-x "$PROXY")',
+    "",
+    'OUT=$(curl "${CURL_ARGS[@]}" "$TARGET" 2>/dev/null)',
+    "RC=$?",
+    'CODE=$(printf "%s" "$OUT" | awk \'{print $1}\')',
+    'MS=$(printf "%s" "$OUT" | awk \'{printf "%.0f", $2 * 1000}\')',
+    "",
+    'if [ "$RC" -eq 0 ] && [ -n "$CODE" ] && [ "$CODE" -ge 200 ] && [ "$CODE" -lt 400 ]; then',
+    '  curl -fsS --max-time 6 "${PUSH_URL}?status=ok&ping=${MS}" >/dev/null',
+    "else",
+    '  MSG=$([ "$RC" -ne 0 ] && echo "curl_err_${RC}" || echo "http_${CODE:-0}")',
+    '  curl -fsS --max-time 6 "${PUSH_URL}?status=fail&ping=${MS:-0}&msg=${MSG}" >/dev/null',
+    "fi",
+    "",
+    "# 1) crontab 每 60s 调度: * * * * * /usr/local/bin/lee-e2e-probe.sh >/dev/null 2>&1",
+    "# 2) 或使用 systemd timer (OnUnitActiveSec=60s) 定时触发上述脚本",
+  ].join("\n")
 }
 
 export async function listDdnsRules(nodeId?: number): Promise<DdnsRule[]> {

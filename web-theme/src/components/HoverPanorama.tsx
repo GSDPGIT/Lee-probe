@@ -149,6 +149,7 @@ export function HoverPanorama({
               ping={state.data.ping}
               probes={state.data.probes}
               loss={state.data.loss}
+              probeMeta={state.data.probe_meta}
               hours={hours}
               compact
               embedded

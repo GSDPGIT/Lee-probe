@@ -76,6 +76,9 @@ fn default_push_interval() -> i64 {
 fn default_push_grace() -> i64 {
     60
 }
+fn default_alert_after() -> i64 {
+    3
+}
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct GitOpsNode {
@@ -125,6 +128,10 @@ pub struct GitOpsPingTask {
     #[serde(default)]
     pub expect_keyword: String,
     #[serde(default)]
+    pub card_pin: bool,
+    #[serde(default)]
+    pub chain: String,
+    #[serde(default)]
     pub nodes: Vec<String>,
 }
 
@@ -153,6 +160,14 @@ pub struct GitOpsPushMonitor {
     pub grace_secs: i64,
     #[serde(default = "yes")]
     pub notify: bool,
+    #[serde(default)]
+    pub public: bool,
+    #[serde(default)]
+    pub node_name: String,
+    #[serde(default)]
+    pub chain: String,
+    #[serde(default = "default_alert_after")]
+    pub alert_after: i64,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -663,6 +678,8 @@ pub fn build_export_config(app: &Shared) -> Result<GitOpsConfig> {
             auto_join: t.auto_join,
             expect_code: t.expect_code,
             expect_keyword: t.expect_keyword,
+            card_pin: t.card_pin,
+            chain: t.chain,
             nodes: t.nodes.into_iter().filter_map(|nid| id_to_name.get(&nid).cloned()).collect(),
         })
         .collect();
@@ -691,6 +708,10 @@ pub fn build_export_config(app: &Shared) -> Result<GitOpsConfig> {
             interval_secs: p.interval_secs,
             grace_secs: p.grace_secs,
             notify: p.notify,
+            public: p.public,
+            node_name: p.node_id.and_then(|nid| id_to_name.get(&nid).cloned()).unwrap_or_default(),
+            chain: p.chain,
+            alert_after: p.alert_after,
         })
         .collect();
 
@@ -799,6 +820,10 @@ pub fn apply_gitops_config(app: &Shared, cfg: GitOpsConfig) -> Result<serde_json
             if !crate::api::valid_probe_target(&kind, pt.target.trim()) {
                 bail!("探测任务 {name} 目标地址不合法或指向非公网地址: {}", pt.target);
             }
+            let chain = pt.chain.trim().to_owned();
+            if chain.chars().count() > 200 || chain.chars().any(char::is_control) {
+                bail!("探测任务 {name} 链路说明不合法");
+            }
             let interval = pt.interval.clamp(5, 3600);
             let node_ids: Vec<i64> = pt
                 .nodes
@@ -818,6 +843,8 @@ pub fn apply_gitops_config(app: &Shared, cfg: GitOpsConfig) -> Result<serde_json
                     kind,
                     expect_code: pt.expect_code.clamp(0, 599),
                     expect_keyword: pt.expect_keyword,
+                    card_pin: pt.card_pin,
+                    chain,
                     ..Default::default()
                 },
             )?;
@@ -853,12 +880,30 @@ pub fn apply_gitops_config(app: &Shared, cfg: GitOpsConfig) -> Result<serde_json
             if name.is_empty() || name.chars().count() > 64 {
                 bail!("被动心跳监控名称不合法");
             }
+            let chain = pm.chain.trim().to_owned();
+            if chain.chars().count() > 200 || chain.chars().any(char::is_control) {
+                bail!("被动心跳监控 {name} 链路说明不合法");
+            }
+            let node_id = if pm.node_name.trim().is_empty() {
+                None
+            } else {
+                Some(
+                    name_to_node_id
+                        .get(pm.node_name.trim())
+                        .copied()
+                        .ok_or_else(|| anyhow!("未知节点：{}", pm.node_name))?,
+                )
+            };
             let input = PushMonitorInput {
                 name: name.clone(),
                 group_name: pm.group_name.trim().to_owned(),
                 interval_secs: pm.interval_secs.clamp(15, 86_400),
                 grace_secs: pm.grace_secs.clamp(5, 86_400),
                 notify: pm.notify,
+                public: pm.public,
+                node_id,
+                chain,
+                alert_after: pm.alert_after.clamp(1, 20),
             };
             if let Some(&id) = existing_pms.get(&name) {
                 Db::update_push_monitor_in(tx, id, &input)?;
@@ -1056,6 +1101,8 @@ mod tests {
                 auto_join: true,
                 expect_code: 0,
                 expect_keyword: String::new(),
+                card_pin: true,
+                chain: "HK -> CF".into(),
                 nodes: vec!["HK-Edge-01".into()],
             }],
             domain_watches: vec![GitOpsDomainWatch {
@@ -1072,6 +1119,10 @@ mod tests {
                 interval_secs: 86400,
                 grace_secs: 600,
                 notify: true,
+                public: false,
+                node_name: String::new(),
+                chain: String::new(),
+                alert_after: 3,
             }],
             status_pages: vec![GitOpsStatusPage {
                 slug: "apac-core".into(),

@@ -623,7 +623,7 @@ monitor hub 安装器
 
   sudo ./install-hub.sh                有终端时给菜单，否则按默认安装
   sudo ./install-hub.sh --port 8443    指定端口安装
-  sudo ./install-hub.sh --version v5.1.7 --yes
+  sudo ./install-hub.sh --version v5.2.0 --yes
                                        安装指定的签名版本
   sudo ./install-hub.sh --bundle DIR --yes
                                        从本地目录安装并验证发行签名

@@ -129,3 +129,115 @@ function median(values: number[]): number {
   const half = sorted.length >> 1
   return sorted.length % 2 ? sorted[half] : (sorted[half - 1] + sorted[half]) / 2
 }
+
+/** Nearest-rank percentile (`p` in `0..1`, e.g. `0.99` for P99). */
+export function percentile(values: number[], p: number): number | null {
+  if (values.length === 0) return null
+  const sorted = [...values].sort((a, b) => a - b)
+  const clampedP = Math.min(1, Math.max(0, p))
+  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil(clampedP * sorted.length) - 1))
+  return sorted[idx]
+}
+
+/** Infers median sampling interval in seconds from ascending timestamps (supports sec or ms). */
+export function inferIntervalSec(points: { ts: number }[]): number | null {
+  if (points.length < 2) return null
+  const diffs: number[] = []
+  const isMs = points[0].ts > 1e11
+  for (let i = 1; i < points.length; i++) {
+    const raw = points[i].ts - points[i - 1].ts
+    if (raw > 0) diffs.push(isMs ? raw / 1000 : raw)
+  }
+  if (diffs.length === 0) return null
+  const med = median(diffs)
+  return med >= 1 ? Math.round(med) : Math.max(1, Math.round(med))
+}
+
+export type SeriesStats = {
+  latest: number | null
+  avg: number | null
+  p99: number | null
+  min: number | null
+  max: number | null
+  jitter: number | null
+  loss: number
+  count: number
+  interval: number | null
+}
+
+/** Computes comprehensive latency statistics over a visible (possibly zoomed) point slice. */
+export function computeSeriesStats(
+  points: { ts: number; raw: number | null; loss?: number }[],
+  fallbackLoss?: number,
+  metaInterval?: number,
+): SeriesStats {
+  const valid: number[] = []
+  let latest: number | null = null
+  let min = Infinity
+  let max = -Infinity
+  let sum = 0
+  let jitterSum = 0
+  let jitterCount = 0
+  let prevValid: number | null = null
+  let failedCount = 0
+  let explicitLossSum = 0
+  let explicitLossPoints = 0
+
+  for (const p of points) {
+    if (p.raw !== null && Number.isFinite(p.raw) && p.raw >= 0) {
+      valid.push(p.raw)
+      latest = p.raw
+      sum += p.raw
+      if (p.raw < min) min = p.raw
+      if (p.raw > max) max = p.raw
+      if (prevValid !== null) {
+        jitterSum += Math.abs(p.raw - prevValid)
+        jitterCount++
+      }
+      prevValid = p.raw
+    } else {
+      failedCount++
+    }
+    if (typeof p.loss === "number" && Number.isFinite(p.loss)) {
+      explicitLossSum += p.loss
+      explicitLossPoints++
+    }
+  }
+
+  let loss = 0
+  if (points.length > 0) {
+    const nullLoss = (failedCount / points.length) * 100
+    const avgBucketLoss = explicitLossPoints > 0 ? explicitLossSum / explicitLossPoints : 0
+    loss = Math.max(nullLoss, avgBucketLoss)
+  } else if (fallbackLoss !== undefined) {
+    loss = fallbackLoss
+  }
+
+  const interval = metaInterval && metaInterval > 0 ? metaInterval : inferIntervalSec(points)
+
+  return {
+    latest,
+    avg: valid.length > 0 ? sum / valid.length : null,
+    p99: percentile(valid, 0.99),
+    min: valid.length > 0 ? min : null,
+    max: valid.length > 0 ? max : null,
+    jitter: jitterCount > 0 ? jitterSum / jitterCount : null,
+    loss,
+    count: points.length,
+    interval,
+  }
+}
+
+/** Normalizes and clamps a drag-box zoom range `[a, b]` inside `[minTs, maxTs]`. */
+export function clampZoomRange(
+  a: number,
+  b: number,
+  minTs: number,
+  maxTs: number,
+): [number, number] | null {
+  if (!Number.isFinite(a) || !Number.isFinite(b) || maxTs <= minTs) return null
+  const lo = Math.max(minTs, Math.min(a, b))
+  const hi = Math.min(maxTs, Math.max(a, b))
+  if (hi - lo <= 0) return null
+  return [lo, hi]
+}

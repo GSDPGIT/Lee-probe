@@ -1,5 +1,5 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
-import { Copy, GlobeLock, HeartPulse, Pencil, Play, Plus, RefreshCw, Trash2 } from "lucide-react"
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { Copy, GlobeLock, HeartPulse, Pencil, Play, Plus, RefreshCw, Terminal, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 
 import { AdvancedFold, Command, ConfirmDialog, copy, Field, OptionRow, Segments } from "@/components/common"
@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
@@ -30,7 +31,9 @@ import {
   type PingTask,
   type PushMonitor,
   pushMonitorCurl,
+  pushMonitorE2EScript,
   updateDomainWatch,
+  updatePushMonitor,
   type UserRole,
 } from "@/lib/api"
 
@@ -166,6 +169,8 @@ function PingForm({
         expect_keyword: kind === "http" ? (form.expect_keyword ?? "") : "",
         nodes: ticked,
         auto_join: !!form.auto_join,
+        card_pin: !!form.card_pin,
+        chain: (form.chain ?? "").trim(),
       }
       await api("/ping-tasks", { method: "POST", body: JSON.stringify(body) })
       toast.success("已保存，正在向节点下发")
@@ -267,6 +272,18 @@ function PingForm({
               </section>
             )}
 
+            <Field
+              label="链路说明（可选）"
+              hint="可选，用于首页卡片悬停说明与详情页 Ping 顶部链路注解"
+            >
+              <Input
+                maxLength={200}
+                value={form.chain ?? ""}
+                onChange={(e) => setForm({ ...form, chain: e.target.value })}
+                placeholder="OVH → PROWEE → ATT5 → OpenAI API"
+              />
+            </Field>
+
             <section className="space-y-3 border-t pt-4">
               <div className="flex items-baseline justify-between gap-2">
                 <h3 className="text-sm font-medium">运行节点</h3>
@@ -277,6 +294,13 @@ function PingForm({
               <NodePicker nodes={nodes} chosen={chosen} onPick={pick} />
               <OptionRow title="新节点自动加入" hint="以后添加的节点自动运行此探测任务" toggle>
                 <Switch checked={!!form.auto_join} onCheckedChange={(v) => setForm({ ...form, auto_join: v })} />
+              </OptionRow>
+              <OptionRow
+                title="置顶到首页卡片"
+                hint="开启后，在对应节点首页卡片底部直接展示该任务的近期响应微柱（如 OpenAI 响应、三网主线路）"
+                toggle
+              >
+                <Switch checked={!!form.card_pin} onCheckedChange={(v) => setForm({ ...form, card_pin: v })} />
               </OptionRow>
             </section>
           </div>
@@ -818,47 +842,140 @@ function DomainWatchesFold({ isAdmin }: { isAdmin: boolean }) {
   )
 }
 
-function PushMonitorDialog({
-  onClose,
-  onCreated,
+function PushMonitorSnippetPanel({
+  origin,
+  monitor,
+  defaultMode = "curl",
 }: {
-  onClose: () => void
-  onCreated: (created: PushMonitor) => void
+  origin: string
+  monitor: PushMonitor
+  defaultMode?: "curl" | "e2e"
 }) {
-  const [name, setName] = useState("")
-  const [intervalSecs, setIntervalSecs] = useState("300")
-  const [graceSecs, setGraceSecs] = useState("60")
+  const [mode, setMode] = useState<"curl" | "e2e">(defaultMode)
+  const [targetUrl, setTargetUrl] = useState("https://www.google.com/generate_204")
+  const curlCmd = pushMonitorCurl(origin, monitor)
+  const tokenOrUrl = monitor.token?.trim() || monitor.push_url?.trim() || monitor.url?.trim() || ""
+  const e2eScript = pushMonitorE2EScript(origin, tokenOrUrl, targetUrl)
+  const activeText = mode === "curl" ? curlCmd : e2eScript
+
+  return (
+    <div className="space-y-2.5 rounded-lg border bg-background/80 p-3 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Segments
+          label="上报脚本模式"
+          value={mode}
+          onPick={setMode}
+          options={[
+            { key: "curl", label: "一行 curl 心跳" },
+            { key: "e2e", label: "家庭→中转→落地 E2E 探测脚本" },
+          ]}
+        />
+        <Button
+          size="xs"
+          variant="outline"
+          onClick={() => copy(activeText, mode === "curl" ? "已复制打卡 curl 命令" : "已复制 E2E 探测脚本")}
+        >
+          <Copy className="size-3" /> {mode === "curl" ? "一键复制 curl" : "一键复制 E2E 脚本"}
+        </Button>
+      </div>
+      {mode === "e2e" && (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="shrink-0 text-muted-foreground">探测目标 URL：</span>
+          <Input
+            value={targetUrl}
+            onChange={(e) => setTargetUrl(e.target.value)}
+            spellCheck={false}
+            className="h-7 min-w-48 flex-1 font-mono text-xs"
+            placeholder="https://www.google.com/generate_204"
+          />
+        </div>
+      )}
+      <Command className="max-h-64 bg-muted/35 font-mono">{activeText}</Command>
+    </div>
+  )
+}
+
+function PushMonitorDialog({
+  initial,
+  nodes,
+  onClose,
+  onSaved,
+}: {
+  initial: Partial<PushMonitor>
+  nodes: Node[]
+  onClose: () => void
+  onSaved: (created?: PushMonitor) => void
+}) {
+  const isEdit = typeof initial.id === "number"
+  const [name, setName] = useState(initial.name ?? "")
+  const [intervalSecs, setIntervalSecs] = useState(String(initial.interval_secs ?? 300))
+  const [graceSecs, setGraceSecs] = useState(String(initial.grace_secs ?? 60))
+  const [alertAfter, setAlertAfter] = useState(String(initial.alert_after ?? 3))
+  const [isPublic, setIsPublic] = useState(Boolean(initial.public))
+  const [nodeId, setNodeId] = useState<number | null>(initial.node_id ?? null)
+  const [chain, setChain] = useState(initial.chain ?? "")
   const [saving, setSaving] = useState(false)
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
-    if (!name.trim()) return toast.error("请填写看门狗任务名称")
+    const cleanName = name.trim()
+    if (!cleanName) return toast.error("请填写看门狗任务名称")
     const iv = Number(intervalSecs)
     const gr = Number(graceSecs)
-    if (!Number.isInteger(iv) || iv < 10 || iv > 604800) {
-      return toast.error("期望打卡周期需填 10–604800 秒之间的整数")
+    const aa = Number(alertAfter)
+    if (!Number.isInteger(iv) || iv < 15 || iv > 604800) {
+      return toast.error("期望打卡周期需填 15–604800 秒之间的整数")
     }
     if (!Number.isInteger(gr) || gr < 5 || gr > 86400) {
       return toast.error("超时宽限期需填 5–86400 秒之间的整数")
     }
+    if (!Number.isInteger(aa) || aa < 1 || aa > 20) {
+      return toast.error("连续失败告警阈值需填 1–20 之间的整数")
+    }
+    const cleanChain = chain.trim()
 
     setSaving(true)
     try {
-      const created = await createPushMonitor({
-        name: name.trim(),
-        interval_secs: iv,
-        grace_secs: gr,
-      })
-      toast.success(`被动心跳「${name.trim()}」已创建`)
-      onClose()
-      onCreated({
-        ...created,
-        name: created.name || name.trim(),
-        interval_secs: created.interval_secs ?? iv,
-        grace_secs: created.grace_secs ?? gr,
-        last_push_at: created.last_push_at ?? 0,
-        last_status: created.last_status ?? "pending",
-      })
+      if (isEdit) {
+        await updatePushMonitor(initial.id!, {
+          name: cleanName,
+          ...(initial.group_name !== undefined ? { group_name: initial.group_name } : {}),
+          interval_secs: iv,
+          grace_secs: gr,
+          ...(initial.notify !== undefined ? { notify: initial.notify } : {}),
+          public: isPublic,
+          node_id: nodeId,
+          chain: cleanChain,
+          alert_after: aa,
+        })
+        toast.success(`心跳监控「${cleanName}」已更新`)
+        onClose()
+        onSaved()
+      } else {
+        const created = await createPushMonitor({
+          name: cleanName,
+          interval_secs: iv,
+          grace_secs: gr,
+          public: isPublic,
+          node_id: nodeId,
+          chain: cleanChain,
+          alert_after: aa,
+        })
+        toast.success(`被动心跳「${cleanName}」已创建`)
+        onClose()
+        onSaved({
+          ...created,
+          name: created.name || cleanName,
+          interval_secs: created.interval_secs ?? iv,
+          grace_secs: created.grace_secs ?? gr,
+          public: created.public ?? isPublic,
+          node_id: created.node_id !== undefined ? created.node_id : nodeId,
+          chain: created.chain ?? cleanChain,
+          alert_after: created.alert_after ?? aa,
+          last_push_at: created.last_push_at ?? 0,
+          last_status: created.last_status ?? "pending",
+        })
+      }
     } catch (err) {
       toast.error((err as Error).message)
     } finally {
@@ -868,25 +985,26 @@ function PushMonitorDialog({
 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent onOpenAutoFocus={(e) => e.preventDefault()} className="sm:max-w-md">
+      <DialogContent onOpenAutoFocus={(e) => e.preventDefault()} className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>新建被动心跳看门狗 (Push Monitor)</DialogTitle>
+          <DialogTitle>{isEdit ? "编辑被动心跳 / 端到端链路监控" : "新建被动心跳 / 端到端链路监控"}</DialogTitle>
           <DialogDescription>
-            生成专属 Webhook 打卡地址，适合 Cron 定时备份脚本、无公网内网服务或第三方任务主动上报存活。
+            生成专属 Webhook 打卡地址，适合 Cron 定时任务、内网服务存活或家庭→中转→落地端到端链路延迟上报。
           </DialogDescription>
         </DialogHeader>
         <form noValidate onSubmit={submit} className="space-y-4">
           <Field label="任务名称">
             <Input
-              autoFocus
+              autoFocus={!isEdit}
               maxLength={64}
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="例如：每日凌晨 PostgreSQL 备份 Cron"
+              placeholder="例如：家中→品川→落地 E2E 或 每日数据库备份 Cron"
             />
           </Field>
+
           <div className="grid grid-cols-2 gap-4">
-            <Field label="期望周期（秒）" hint="如 300 = 每 5 分钟">
+            <Field label="期望周期（秒）" hint="如 60 = 每分钟，300 = 每 5 分钟">
               <Input
                 type="number"
                 min={10}
@@ -907,12 +1025,66 @@ function PushMonitorDialog({
               />
             </Field>
           </div>
+
+          <Field
+            label="连续失败告警阈值（次）"
+            hint="连续失败达到指定次数才触发告警，恢复后通知 1 次，避免瞬时抖动误报（范围 1–20，默认 3）"
+          >
+            <Input
+              type="number"
+              min={1}
+              max={20}
+              className="tnum"
+              value={alertAfter}
+              onChange={(e) => setAlertAfter(e.target.value)}
+            />
+          </Field>
+
+          <OptionRow
+            title="公开展示到首页"
+            hint="展示在首页顶部「关键链路监控」栏；若关联了节点，则同时展示为该节点卡片 60 格 E2E 细柱与详情页「端到端响应」Tab"
+            toggle
+          >
+            <Switch checked={isPublic} onCheckedChange={setIsPublic} />
+          </OptionRow>
+
+          <Field label="关联节点（可选）" hint="绑定到特定节点后，其端到端延迟历史将同步呈现于该节点卡片与详情页">
+            <Select
+              value={nodeId === null ? "none" : String(nodeId)}
+              onValueChange={(v) => setNodeId(v === "none" ? null : Number(v))}
+            >
+              <SelectTrigger className="w-full" aria-label="关联节点">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent position="popper">
+                <SelectItem value="none">不关联节点（仅顶部全局状态灯）</SelectItem>
+                {nodes.map((n) => (
+                  <SelectItem key={n.id} value={String(n.id)}>
+                    <span className="flex items-center gap-1.5">
+                      {n.country && <CountryBadge code={n.country} compact />}
+                      <span>{n.name}</span>
+                    </span>
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </Field>
+
+          <Field label="多跳链路路径（可选）">
+            <Input
+              maxLength={200}
+              value={chain}
+              onChange={(e) => setChain(e.target.value)}
+              placeholder="家中 Debian → 品川 HTTPS → WireGuard → 落地服务"
+            />
+          </Field>
+
           <DialogFooter className="border-t pt-4">
             <Button type="button" variant="ghost" onClick={onClose}>
               取消
             </Button>
             <Button type="submit" disabled={saving}>
-              {saving ? "创建中…" : "创建并生成打卡地址"}
+              {saving ? "保存中…" : isEdit ? "保存修改" : "创建并生成打卡地址"}
             </Button>
           </DialogFooter>
         </form>
@@ -921,14 +1093,17 @@ function PushMonitorDialog({
   )
 }
 
-function PushMonitorsFold({ site, isAdmin }: { site: string; isAdmin: boolean }) {
+function PushMonitorsFold({ site, nodes, isAdmin }: { site: string; nodes: Node[]; isAdmin: boolean }) {
   const origin = (site || location.origin).replace(/\/$/, "")
   const [monitors, setMonitors] = useState<PushMonitor[]>([])
-  const [creating, setCreating] = useState(false)
+  const [editing, setEditing] = useState<Partial<PushMonitor> | null>(null)
   const [latestIssued, setLatestIssued] = useState<PushMonitor | null>(null)
   const [issuedById, setIssuedById] = useState<Record<number, PushMonitor>>({})
+  const [expandedId, setExpandedId] = useState<number | null>(null)
   const [deleting, setDeleting] = useState<PushMonitor | null>(null)
   const [removing, setRemoving] = useState(false)
+
+  const nodeById = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes])
 
   const load = useCallback(() => {
     listPushMonitors()
@@ -947,6 +1122,7 @@ function PushMonitorsFold({ site, isAdmin }: { site: string; isAdmin: boolean })
       await deletePushMonitor(deleting.id)
       toast.success(`已删除心跳看门狗「${deleting.name}」`)
       if (latestIssued?.id === deleting.id) setLatestIssued(null)
+      if (expandedId === deleting.id) setExpandedId(null)
       setDeleting(null)
       load()
     } catch (err) {
@@ -960,8 +1136,8 @@ function PushMonitorsFold({ site, isAdmin }: { site: string; isAdmin: boolean })
 
   return (
     <AdvancedFold
-      title="被动心跳看门狗 (Push Monitor / Cron 打卡)"
-      summary="反向心跳探活：被监控脚本或内网任务定时 curl 打卡，超时未上报立即推送告警"
+      title="被动心跳看门狗 · 端到端链路监控 (Push Monitor / E2E)"
+      summary="反向心跳探活与家庭→中转→落地 E2E 链路拨测：脚本定时上报延迟与状态，支持公开状态灯、节点 60 格 E2E 细柱与连续失败防抖告警"
       badge={
         <div className="flex items-center gap-1.5">
           {downCount > 0 && (
@@ -986,7 +1162,20 @@ function PushMonitorsFold({ site, isAdmin }: { site: string; isAdmin: boolean })
             <RefreshCw className="size-3" /> 刷新打卡状态
           </Button>
           {isAdmin && (
-            <Button size="sm" onClick={() => setCreating(true)}>
+            <Button
+              size="sm"
+              onClick={() =>
+                setEditing({
+                  name: "",
+                  interval_secs: 60,
+                  grace_secs: 60,
+                  alert_after: 3,
+                  public: false,
+                  node_id: null,
+                  chain: "",
+                })
+              }
+            >
               <Plus className="size-4" /> 新建心跳看门狗
             </Button>
           )}
@@ -994,27 +1183,23 @@ function PushMonitorsFold({ site, isAdmin }: { site: string; isAdmin: boolean })
       </div>
 
       {latestIssued && (
-        <div className="space-y-2 rounded-xl border border-emerald-500/35 bg-emerald-500/5 p-3.5 text-xs">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="font-medium text-emerald-700 dark:text-emerald-300">
-              「{latestIssued.name}」专属打卡命令（可写入 crontab 末尾 <code>&amp;&amp; curl ...</code>）：
-            </span>
-            <Button
-              size="xs"
-              variant="outline"
-              onClick={() => copy(pushMonitorCurl(origin, latestIssued), "已复制打卡 curl 命令")}
-            >
-              <Copy className="size-3" /> 一键复制 curl
-            </Button>
+        <div className="space-y-2.5 rounded-xl border border-emerald-500/35 bg-emerald-500/5 p-3.5 text-xs">
+          <div className="font-medium text-emerald-700 dark:text-emerald-300">
+            「{latestIssued.name}」专属上报凭证已生成，可直接复制一行 curl 或端到端探测脚本：
           </div>
-          <Command className="bg-background font-mono">{pushMonitorCurl(origin, latestIssued)}</Command>
+          <PushMonitorSnippetPanel origin={origin} monitor={latestIssued} />
         </div>
       )}
 
       {monitors.length > 0 ? (
         <div className="divide-y rounded-xl border bg-muted/15 px-3.5">
           {monitors.map((raw) => {
-            const m = { ...issuedById[raw.id], ...raw, token: raw.token || issuedById[raw.id]?.token, push_url: raw.push_url || issuedById[raw.id]?.push_url }
+            const m = {
+              ...issuedById[raw.id],
+              ...raw,
+              token: raw.token || issuedById[raw.id]?.token,
+              push_url: raw.push_url || issuedById[raw.id]?.push_url,
+            }
             const isOk = m.last_status === "ok" || m.last_status === "up"
             const isDown = m.last_status === "down" || m.last_status === "fail"
             const statusTone = isOk
@@ -1024,51 +1209,102 @@ function PushMonitorsFold({ site, isAdmin }: { site: string; isAdmin: boolean })
                 : "border-border text-muted-foreground"
             const statusLabel = isOk ? "正常在线" : isDown ? "超时/失败" : "等待首次打卡"
             const hasToken = Boolean(m.token || m.push_url || m.url)
+            const boundNode = m.node_id != null ? nodeById.get(m.node_id) : undefined
+            const threshold = typeof m.alert_after === "number" && m.alert_after > 0 ? m.alert_after : 3
+            const isExpanded = expandedId === m.id
 
             return (
-              <div key={m.id} className="flex flex-wrap items-center justify-between gap-3 py-3 text-xs">
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-medium">{m.name}</span>
-                    <Badge variant="outline" className={`font-normal ${statusTone}`}>
-                      {statusLabel}
-                    </Badge>
-                    <span className="tnum text-muted-foreground">
-                      周期 {m.interval_secs}s（宽限 +{m.grace_secs}s）
-                    </span>
+              <div key={m.id} className="space-y-2.5 py-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-sm font-medium">{m.name}</span>
+                      <Badge variant="outline" className={`font-normal ${statusTone}`}>
+                        {statusLabel}
+                      </Badge>
+                      {m.public && (
+                        <Badge
+                          variant="outline"
+                          className="border-sky-500/35 bg-sky-500/10 font-normal text-sky-700 dark:text-sky-300"
+                        >
+                          公开
+                        </Badge>
+                      )}
+                      {m.node_id != null && (
+                        <Badge variant="secondary" className="font-normal">
+                          已绑节点: {boundNode ? boundNode.name : `#${m.node_id}`}
+                        </Badge>
+                      )}
+                      <Badge variant="outline" className="tnum font-normal text-muted-foreground">
+                        失败阈值 {threshold} 次
+                      </Badge>
+                      {typeof m.fail_streak === "number" && m.fail_streak > 0 && (
+                        <Badge variant="outline" className="tnum border-near/40 bg-near/10 font-normal text-near">
+                          连败 {m.fail_streak} 次
+                        </Badge>
+                      )}
+                      <span className="tnum text-muted-foreground">
+                        周期 {m.interval_secs}s（宽限 +{m.grace_secs}s）
+                      </span>
+                    </div>
+                    {m.chain && (
+                      <div className="truncate text-xs text-muted-foreground" title={m.chain}>
+                        链路: {m.chain}
+                      </div>
+                    )}
+                    <div className="tnum flex flex-wrap items-center gap-2 text-muted-foreground">
+                      <span>
+                        {m.last_push_at > 0
+                          ? `最近打卡 ${new Date(m.last_push_at * 1000).toLocaleString("zh-CN")}`
+                          : "尚未收到打卡请求"}
+                      </span>
+                      {typeof m.last_ping_ms === "number" && <span>· 耗时 {m.last_ping_ms} ms</span>}
+                      {m.last_msg && <span>· 备注: {m.last_msg}</span>}
+                    </div>
                   </div>
-                  <div className="tnum flex flex-wrap items-center gap-2 text-muted-foreground">
-                    <span>
-                      {m.last_push_at > 0
-                        ? `最近打卡 ${new Date(m.last_push_at * 1000).toLocaleString("zh-CN")}`
-                        : "尚未收到打卡请求"}
-                    </span>
-                    {typeof m.last_ping_ms === "number" && <span>· 耗时 {m.last_ping_ms} ms</span>}
-                    {m.last_msg && <span>· 备注: {m.last_msg}</span>}
-                  </div>
-                </div>
 
-                {isAdmin && (
-                  <div className="flex shrink-0 items-center gap-1">
-                    {hasToken && (
+                  {isAdmin && (
+                    <div className="flex shrink-0 items-center gap-1">
+                      {hasToken && (
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          onClick={() => copy(pushMonitorCurl(origin, m), "已复制打卡 curl 命令")}
+                        >
+                          <Copy className="size-3" /> 复制 curl
+                        </Button>
+                      )}
                       <Button
                         size="xs"
-                        variant="outline"
-                        onClick={() => copy(pushMonitorCurl(origin, m), "已复制打卡 curl 命令")}
+                        variant={isExpanded ? "secondary" : "outline"}
+                        onClick={() => setExpandedId(isExpanded ? null : m.id)}
                       >
-                        <Copy className="size-3" /> 复制 curl
+                        <Terminal className="size-3" /> {isExpanded ? "收起脚本" : "E2E 脚本"}
                       </Button>
-                    )}
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      title="删除看门狗"
-                      aria-label="删除看门狗"
-                      onClick={() => setDeleting(m)}
-                    >
-                      <Trash2 className="size-3.5 text-destructive" />
-                    </Button>
-                  </div>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        title="编辑看门狗"
+                        aria-label="编辑看门狗"
+                        onClick={() => setEditing(m)}
+                      >
+                        <Pencil className="size-3.5" />
+                      </Button>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        title="删除看门狗"
+                        aria-label="删除看门狗"
+                        onClick={() => setDeleting(m)}
+                      >
+                        <Trash2 className="size-3.5 text-destructive" />
+                      </Button>
+                    </div>
+                  )}
+                </div>
+
+                {isAdmin && isExpanded && (
+                  <PushMonitorSnippetPanel origin={origin} monitor={m} defaultMode="e2e" />
                 )}
               </div>
             )
@@ -1076,17 +1312,21 @@ function PushMonitorsFold({ site, isAdmin }: { site: string; isAdmin: boolean })
         </div>
       ) : (
         <div className="rounded-xl border border-dashed py-6 text-center text-xs text-muted-foreground">
-          暂未创建被动心跳看门狗。点击「新建心跳看门狗」可获取一行式 curl 打卡命令。
+          暂未创建被动心跳看门狗。点击「新建心跳看门狗」可获取一行式 curl 打卡命令与家庭→中转→落地 E2E 探测脚本。
         </div>
       )}
 
-      {isAdmin && creating && (
+      {isAdmin && editing && (
         <PushMonitorDialog
-          onClose={() => setCreating(false)}
-          onCreated={(created) => {
-            setLatestIssued(created)
-            if (typeof created.id === "number") {
-              setIssuedById((prev) => ({ ...prev, [created.id]: created }))
+          initial={editing}
+          nodes={nodes}
+          onClose={() => setEditing(null)}
+          onSaved={(created) => {
+            if (created) {
+              setLatestIssued(created)
+              if (typeof created.id === "number") {
+                setIssuedById((prev) => ({ ...prev, [created.id]: created }))
+              }
             }
             load()
           }}
@@ -1232,6 +1472,8 @@ export function Ping({
                   expect_keyword: "",
                   nodes: nodes.map((n) => n.id),
                   auto_join: true,
+                  card_pin: false,
+                  chain: "",
                 })
               }
             >
@@ -1271,10 +1513,26 @@ export function Ping({
                 return (
                   <TableRow key={t.id} {...(isAdmin ? drag.row(t.id) : {})}>
                     <TableCell className="font-medium whitespace-normal">
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         {isAdmin && <DragHandle {...drag.handle(t.id)} name={t.name} />}
                         <span className="text-balance break-keep">{t.name}</span>
+                        {t.card_pin && (
+                          <Badge
+                            variant="outline"
+                            className="border-amber-500/35 bg-amber-500/10 px-1.5 py-0 text-[11px] font-normal text-amber-700 dark:text-amber-300"
+                          >
+                            置顶卡片
+                          </Badge>
+                        )}
                       </div>
+                      {t.chain && (
+                        <div
+                          className={`mt-0.5 truncate text-xs font-normal text-muted-foreground ${isAdmin ? "pl-6" : ""}`}
+                          title={t.chain}
+                        >
+                          {t.chain}
+                        </div>
+                      )}
                     </TableCell>
                     <TableCell className="whitespace-normal">
                       <div className="flex flex-wrap items-center gap-1.5">
@@ -1340,7 +1598,7 @@ export function Ping({
       )}
 
       {isAdmin && <DomainWatchesFold isAdmin />}
-      <PushMonitorsFold site={site} isAdmin={isAdmin} />
+      <PushMonitorsFold site={site} nodes={nodes} isAdmin={isAdmin} />
 
       {isAdmin && editing && <PingForm task={editing} nodes={nodes} onClose={() => setEditing(null)} onSaved={load} />}
       {isAdmin && deleting && (

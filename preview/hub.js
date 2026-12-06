@@ -2,7 +2,7 @@
 // in the theme's own page, it answers the public API reads a theme may make from
 // deterministic generated data through fetch, XMLHttpRequest and WebSocket.
 // Values follow the clock, so a theme polling or listening on the socket sees
-// them move. Updated for Lee-probe v5.1.7 (Web Worker Delta WS, i18n, Wallpaper
+// them move. Updated for Lee-probe v5.2.0 (Web Worker Delta WS, i18n, Wallpaper
 // Workshop, PWA/WebPush, Homelab PVE/UPS/ZFS, NetDiag/RBL & SSH Shield).
 
 (() => {
@@ -447,7 +447,7 @@
       mem_total: memTotal,
       swap_total: GiB,
       disk_total: diskTotal,
-      agent_version: "5.1.7",
+      agent_version: "5.2.0",
       ...(state === "fresh"
         ? { last_seen: 0, last_seen_ago: null }
         : { last_seen: online ? now : now - OFFLINE_FOR, last_seen_ago: online ? 0 : OFFLINE_FOR }),
@@ -759,7 +759,182 @@ ${items}
         ? {}
         : Object.fromEntries(PROBE_TASKS.slice(0, 4).map((t) => [t.id, t.name]))
 
-    return { metrics, ping, step, probes, loss }
+    const probe_meta =
+      series === "metrics"
+        ? {}
+        : Object.fromEntries(
+            PROBE_TASKS.slice(0, 4).map((t) => [
+              String(t.id),
+              {
+                kind: t.kind,
+                chain:
+                  t.id === 4
+                    ? "完整线路从节点发起，经核心骨干网探测主站 HTTPS 与 OpenAI API，每 60 秒采样并校验状态码。"
+                    : "",
+                interval: 60,
+                card_pin: t.id === 4,
+              },
+            ]),
+          )
+
+    return { metrics, ping, step, probes, probe_meta, loss }
+  }
+
+  function buildFocusProbes(limit) {
+    const now = Math.floor(Date.now() / 1000)
+    const nBars = Math.max(12, Math.min(60, limit || 24))
+    const makeBars = (seedId, baseMs) =>
+      Array.from({ length: nBars }, (_, i) => {
+        const ts = now - (nBars - 1 - i) * 60
+        const ok = noise(seedId, 401, i) > 0.04
+        const ms = ok ? Math.round(baseMs + (noise(seedId, 402, i) - 0.5) * baseMs * 0.25) : null
+        return { ts, ms, ok }
+      })
+    const b1 = makeBars(1, 215)
+    const b2 = makeBars(2, 48)
+    const calc = (bars) => {
+      const okBars = bars.filter((b) => b.ok && b.ms != null)
+      const latest_ms = okBars.length ? okBars[okBars.length - 1].ms : null
+      const fail_rate = +(((bars.length - okBars.length) * 100) / Math.max(1, bars.length)).toFixed(1)
+      return { latest_ms, fail_rate }
+    }
+    return {
+      probes: {
+        "1": {
+          source: "ping",
+          task_id: 4,
+          name: "OpenAI 响应",
+          kind: "http",
+          chain: "东京软银 → 核心落地 → OpenAI API HTTPS 探测",
+          interval: 60,
+          ...calc(b1),
+          bars: b1,
+        },
+        "2": {
+          source: "ping",
+          task_id: 4,
+          name: "主站 HTTPS",
+          kind: "http",
+          chain: "香港 CMI → 主站 HTTPS TLS 探测",
+          interval: 60,
+          ...calc(b2),
+          bars: b2,
+        },
+      },
+    }
+  }
+
+  function buildPushSamples(monId, count, stepSec, baseMs) {
+    const now = Math.floor(Date.now() / 1000)
+    const samples = []
+    for (let i = 0; i < count; i++) {
+      const ts = now - (count - 1 - i) * stepSec
+      const ok = noise(monId, 501, Math.floor(ts / stepSec)) > 0.03
+      const ping_ms = ok ? Math.round(baseMs + (noise(monId, 502, i) - 0.5) * baseMs * 0.35) : null
+      samples.push({ ts, ok, ping_ms, msg: ok ? "HTTP 200 OK" : "TLS handshake timeout" })
+    }
+    return samples
+  }
+
+  function buildPublicPushMonitors() {
+    const now = Math.floor(Date.now() / 1000)
+    const s1 = buildPushSamples(1, 60, 60, 185)
+    const s2 = buildPushSamples(2, 60, 60, 268)
+    const summarize = (samples) => {
+      const valid = samples.filter((s) => s.ok && s.ping_ms != null).map((s) => s.ping_ms).sort((a, b) => a - b)
+      const fail = samples.filter((s) => !s.ok).length
+      return {
+        fail_rate_1h: +((fail * 100) / Math.max(1, samples.length)).toFixed(1),
+        avg_ms_1h: valid.length ? Math.round(valid.reduce((a, b) => a + b, 0) / valid.length) : null,
+        p99_ms_1h: valid.length ? valid[Math.min(valid.length - 1, Math.ceil(valid.length * 0.99) - 1)] : null,
+      }
+    }
+    return {
+      monitors: [
+        {
+          id: 1,
+          name: "SNI/TLS 握手",
+          group_name: "",
+          node_id: null,
+          chain: "家庭软路由 → 入口 SNI/TLS 1.3 + HTTP/2 探测",
+          interval_secs: 60,
+          grace_secs: 60,
+          last_push_at: now - 15,
+          last_status: "ok",
+          last_ping_ms: 42,
+          last_msg: "SNI/TLS 1.3 + HTTP2 正常",
+          stale: false,
+          alert_after: 3,
+          ...summarize(s1),
+          samples: s1,
+          bars: s1,
+        },
+        {
+          id: 2,
+          name: "家庭→东京→OpenAI",
+          group_name: "亚太主力",
+          node_id: 1,
+          chain: "家中 Debian → 东京软银 Reality → WireGuard → OpenAI API",
+          interval_secs: 60,
+          grace_secs: 60,
+          last_push_at: now - 12,
+          last_status: "ok",
+          last_ping_ms: s2[s2.length - 1]?.ping_ms ?? 265,
+          last_msg: "HTTPS 200 出口校验通过",
+          stale: false,
+          alert_after: 3,
+          ...summarize(s2),
+          samples: s2,
+          bars: s2,
+        },
+        {
+          id: 3,
+          name: "家庭→洛杉矶备用",
+          group_name: "北美核心",
+          node_id: 5,
+          chain: "家中 Debian → 洛杉矶 CN2 GIA 备用隧道",
+          interval_secs: 60,
+          grace_secs: 60,
+          last_push_at: now - 240,
+          last_status: "ok",
+          last_ping_ms: 176,
+          last_msg: "上次心跳已超时",
+          stale: true,
+          alert_after: 3,
+          fail_rate_1h: 0,
+          avg_ms_1h: 176,
+          p99_ms_1h: 192,
+          samples: buildPushSamples(3, 40, 60, 176),
+          bars: buildPushSamples(3, 40, 60, 176),
+        },
+      ],
+    }
+  }
+
+  function buildPushHistory(id, hours) {
+    const mons = buildPublicPushMonitors().monitors
+    const mon = mons.find((m) => m.id === id)
+    if (!mon) return null
+    const h = Math.max(1, Math.min(168, hours || 24))
+    const stepSec = h <= 6 ? 60 : h <= 24 ? 300 : 1800
+    const count = Math.min(360, Math.max(24, Math.floor((h * 3600) / stepSec)))
+    const samples = buildPushSamples(id, count, stepSec, id === 2 ? 268 : 176)
+    const valid = samples.filter((s) => s.ok && s.ping_ms != null).map((s) => s.ping_ms).sort((a, b) => a - b)
+    const fail = samples.filter((s) => !s.ok).length
+    return {
+      monitor: mon,
+      hours: h,
+      stats: {
+        count: samples.length,
+        latest_ms: valid.length ? valid[valid.length - 1] : null,
+        avg_ms: valid.length ? Math.round(valid.reduce((a, b) => a + b, 0) / valid.length) : null,
+        p99_ms: valid.length ? valid[Math.min(valid.length - 1, Math.ceil(valid.length * 0.99) - 1)] : null,
+        min_ms: valid.length ? valid[0] : null,
+        max_ms: valid.length ? valid[valid.length - 1] : null,
+        fail_rate: +((fail * 100) / Math.max(1, samples.length)).toFixed(1),
+      },
+      samples,
+    }
   }
 
   // ---- v3.0 Live SVG Status Badges ----
@@ -880,6 +1055,21 @@ ${items}
       })
     }
     if (path === "/api/nodes") return json(snapshot())
+    if (path === "/api/nodes/focus-probes") return json(buildFocusProbes(+(url.searchParams.get("limit") || 24)))
+    if (path === "/api/push-monitors/public") return json(buildPublicPushMonitors())
+    const pmHist = /^\/api\/push-monitors\/(\d+)\/history$/.exec(path)
+    if (pmHist) {
+      const data = buildPushHistory(+pmHist[1], +(url.searchParams.get("hours") || 24))
+      return data ? json(data) : text(404, "被动心跳监控不存在")
+    }
+    if (path === "/api/rates") {
+      return json({
+        base: "USD",
+        updated_at: Math.floor(Date.now() / 1000) - 1800,
+        source: "live",
+        rates: { USD: 1.0, CNY: 7.24, EUR: 0.922, HKD: 7.78, JPY: 153.6, GBP: 0.788 },
+      })
+    }
     if (path === "/api/incidents") return json({ incidents: buildIncidents(Math.floor(Date.now() / 1000)) })
     const spRss = /^\/api\/status-pages\/([a-z0-9-]+)\/rss\.xml$/i.exec(path)
     if (spRss) return buildStatusPageRss(spRss[1], url)
@@ -905,7 +1095,7 @@ ${items}
         wallpaper_url: "",
         wallpaper_blur: 16,
         card_opacity: 0.82,
-        notice: "Lee-probe v5.1.7 旗舰预览：支持 Web Worker 独立流解码、三语动态切换 (中/EN/JP)、毛玻璃壁纸工坊、Homelab 宿主机深采 (PVE/UPS/ZFS)、跨境网络诊断/RBL 信誉与状态页故障通知订阅！",
+        notice: "Lee-probe v5.2.0 旗舰预览：支持 Web Worker 独立流解码、三语动态切换 (中/EN/JP)、毛玻璃壁纸工坊、Homelab 宿主机深采 (PVE/UPS/ZFS)、跨境网络诊断/RBL 信誉与状态页故障通知订阅！",
       })
     }
     return text(404, "主题预览站没有这个接口")

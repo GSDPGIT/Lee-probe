@@ -10,7 +10,7 @@ import {
   IconWallet,
 } from "@/components/Icons"
 import { cn } from "@/lib/cn"
-import { bytes, fleetBilling, fleetParts, pair, rate, shortMoney } from "@/lib/format"
+import { bytes, convertCurrency, fleetBilling, fleetParts, pair, rate, shortMoney, useLiveRates } from "@/lib/format"
 import { useI18n } from "@/lib/i18n"
 
 function SparkArea({
@@ -64,6 +64,7 @@ export function Summary({
   targetCurrency: TargetCurrency
 }) {
   const { t, lang } = useI18n()
+  const ratesMeta = useLiveRates()
   const online = nodes.filter((n) => n.online)
   const onlinePct = nodes.length > 0 ? (online.length / nodes.length) * 100 : 0
 
@@ -237,32 +238,52 @@ export function Summary({
       </div>
 
       {/* 5. Optional Fleet Cost & Remaining Asset Valuation */}
-      {showBillingCard && billing && (
-        <div className="surface col-span-2 flex flex-col justify-between p-3.5 lg:col-span-1">
-          <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-            <span className="inline-flex items-center gap-1.5 font-medium">
-              <IconWallet className="size-3.5 text-online" />
-              {t("billingTitle")}
-            </span>
-            <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-              {targetCurrency}
-            </span>
-          </div>
-          <div className="mt-1.5">
-            <div className="tnum text-lg font-semibold tracking-tight text-online">
-              {t("remPrefix")} {shortMoney(billing.remaining, targetCurrency)}
+      {showBillingCard && billing && (() => {
+        const usdRate = convertCurrency(1, "USD", targetCurrency)
+        const rateDate =
+          ratesMeta.updatedAt > 0
+            ? new Date(ratesMeta.updatedAt).toLocaleDateString("zh-CN", { month: "2-digit", day: "2-digit" })
+            : ""
+        const fxTooltip =
+          targetCurrency === "USD"
+            ? `1 CNY = $${convertCurrency(1, "CNY", "USD").toFixed(4)} · ${ratesMeta.source === "live" && rateDate ? `${rateDate} 实时汇率` : "参考汇率"}`
+            : `1 USD = ${targetCurrency === "CNY" ? "¥" : `${targetCurrency} `}${usdRate.toFixed(4)} · ${ratesMeta.source === "live" && rateDate ? `${rateDate} 更新` : "内置参考汇率"}`
+
+        return (
+          <div className="surface col-span-2 flex flex-col justify-between p-3.5 lg:col-span-1">
+            <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+              <span className="inline-flex items-center gap-1.5 font-medium">
+                <IconWallet className="size-3.5 text-online" />
+                {t("billingTitle")}
+              </span>
+              <span
+                title={fxTooltip}
+                className="inline-flex cursor-help items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground"
+              >
+                {ratesMeta.source === "live" && <span className="size-1.5 rounded-full bg-online" />}
+                {targetCurrency}
+              </span>
+            </div>
+            <div className="mt-1.5 flex items-baseline justify-between gap-2">
+              <div className="tnum text-lg font-semibold tracking-tight text-online">
+                {t("remPrefix")} {shortMoney(billing.remaining, targetCurrency)}
+              </div>
+              {billing.expiringSoon > 0 && (
+                <span className="tnum shrink-0 rounded bg-warn/15 px-1.5 py-0.5 text-[10px] font-medium text-warn">
+                  {billing.expiringSoon} {t("expiringCountSuffix")}
+                </span>
+              )}
+            </div>
+            <div className="tnum mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px] text-muted-foreground">
+              <span>年费 {shortMoney(billing.annual, targetCurrency)}</span>
+              <span className="opacity-45">·</span>
+              <span>{t("monthlyPrefix")} {shortMoney(billing.monthly, targetCurrency)}</span>
+              <span className="opacity-45">·</span>
+              <span>日均 {shortMoney(billing.daily, targetCurrency)}</span>
             </div>
           </div>
-          <div className="tnum mt-1.5 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-            <span>{t("monthlyPrefix")} {shortMoney(billing.monthly, targetCurrency)}{t("perMonth")}</span>
-            {billing.expiringSoon > 0 && (
-              <span className="rounded bg-warn/15 px-1.5 py-0.5 font-medium text-warn">
-                {billing.expiringSoon} {t("expiringCountSuffix")}
-              </span>
-            )}
-          </div>
-        </div>
-      )}
+        )
+      })()}
     </section>
   )
 }
