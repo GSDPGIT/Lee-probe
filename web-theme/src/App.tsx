@@ -466,6 +466,7 @@ export function App() {
 
   // Fetch live FX rates once on mount & poll focus probes + public push monitors every 60s
   // (pauses when tab is hidden and preserves cached state on transient 503/network errors).
+  const probeStripBars = config?.probe_strip_bars ?? 24
   useEffect(() => {
     if (statusSlug || closed) return
     let alive = true
@@ -473,7 +474,7 @@ export function App() {
 
     const pollExtras = () => {
       if (typeof document !== "undefined" && document.hidden) return
-      void fetchFocusProbes(24).then((res) => {
+      void fetchFocusProbes(probeStripBars).then((res) => {
         if (alive && res !== null) setFocusProbes(res)
       })
       void fetchPublicPushMonitors().then((res) => {
@@ -492,7 +493,7 @@ export function App() {
       window.clearInterval(timer)
       document.removeEventListener("visibilitychange", onVis)
     }
-  }, [statusSlug, closed])
+  }, [statusSlug, closed, probeStripBars])
 
   // Lazy-loaded chunks (zero entry-bundle overhead)
   const [DetailComp, setDetailComp] = useState<ComponentType<DetailProps> | null>(null)
@@ -1306,6 +1307,7 @@ export function App() {
                     targetCurrency={config.target_currency}
                     focusProbes={focusProbes[String(n.id)]}
                     pushMonitors={pushMonitorsByNode.get(n.id)}
+                    probeStripBars={config.probe_strip_bars}
                     onOpen={openNode}
                     onShare={openShare}
                     onWarmDetail={warmDetail}

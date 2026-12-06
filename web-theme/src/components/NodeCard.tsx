@@ -45,6 +45,7 @@ export function NodeCard({
   targetCurrency,
   focusProbes,
   pushMonitors,
+  probeStripBars,
   onOpen,
   onShare,
   onWarmDetail,
@@ -56,6 +57,7 @@ export function NodeCard({
   targetCurrency: TargetCurrency
   focusProbes?: FocusProbeItem[]
   pushMonitors?: PublicPushMonitor[]
+  probeStripBars?: number
   onOpen: (id: number) => void
   onShare: (node: Node) => void
   onWarmDetail: () => void
@@ -87,6 +89,7 @@ export function NodeCard({
         targetCurrency={targetCurrency}
         focusProbes={focusProbes}
         pushMonitors={pushMonitors}
+        probeStripBars={probeStripBars}
         onOpen={onOpen}
         onShare={onShare}
         onWarmDetail={onWarmDetail}
@@ -103,6 +106,7 @@ const LiveBentoCard = memo(function LiveBentoCard({
   targetCurrency,
   focusProbes,
   pushMonitors,
+  probeStripBars,
   onOpen,
   onShare,
   onWarmDetail,
@@ -114,6 +118,7 @@ const LiveBentoCard = memo(function LiveBentoCard({
   targetCurrency: TargetCurrency
   focusProbes?: FocusProbeItem[]
   pushMonitors?: PublicPushMonitor[]
+  probeStripBars?: number
   onOpen: (id: number) => void
   onShare: (node: Node) => void
   onWarmDetail: () => void
@@ -349,7 +354,7 @@ const LiveBentoCard = memo(function LiveBentoCard({
           if (e.pointerType === "mouse") onHoverLeave?.()
         }}
       >
-        <FocusProbeStrip pushMonitors={pushMonitors} focusProbes={focusProbes} />
+        <FocusProbeStrip pushMonitors={pushMonitors} focusProbes={focusProbes} slots={probeStripBars} />
       </div>
 
       {/* Footer: 30-day SLA Strip + Billing & Remaining Valuation */}

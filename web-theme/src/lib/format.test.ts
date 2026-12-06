@@ -236,14 +236,18 @@ describe("api safety, fleet status & theme config validation", () => {
       default_view: "matrix",
       show_billing: true,
       target_currency: "USD",
+      probe_strip_bars: 24,
       notice: "系统升级维护中",
       wallpaper_url: "",
       wallpaper_blur: 16,
       card_opacity: 0.82,
     })
-    const fallback = normalizeConfig({ default_view: "invalid", target_currency: "BTC" })
+    const fallback = normalizeConfig({ default_view: "invalid", target_currency: "BTC", probe_strip_bars: 999 })
     expect(fallback.default_view).toBe("grid")
     expect(fallback.target_currency).toBe("CNY")
+    expect(fallback.probe_strip_bars).toBe(60)
+    expect(normalizeConfig({ probe_strip_bars: 4 }).probe_strip_bars).toBe(12)
+    expect(normalizeConfig({ probe_strip_bars: 36 }).probe_strip_bars).toBe(36)
   })
 
   it("wraps memoized components as separate child VNodes so inner hooks remain independent", () => {

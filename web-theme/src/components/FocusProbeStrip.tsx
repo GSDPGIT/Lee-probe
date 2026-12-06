@@ -143,9 +143,9 @@ function SingleProbeStrip({ strip }: { strip: NormalizedStrip }) {
         </span>
       </div>
 
-      {/* Micro-bar strip: 60 high-density bars for E2E push monitor, 24 bars for ping probe */}
+      {/* Unified micro-bar strip: customizable slot count (12-60, default 24) shared across E2E & pinned probes */}
       <div
-        className={cn("flex h-[18px] w-full items-end", strip.slots >= 50 ? "gap-[1px]" : "gap-[2px]")}
+        className={cn("flex h-[18px] w-full items-end", strip.slots >= 45 ? "gap-[1px]" : "gap-[2px]")}
         aria-label={`${strip.title} 探测状态条`}
       >
         {strip.bars.map((bar, idx) => {
@@ -167,7 +167,8 @@ function SingleProbeStrip({ strip }: { strip: NormalizedStrip }) {
               <span
                 style={{ height: `${hPct}%` }}
                 className={cn(
-                  "w-full rounded-[1px] transition-opacity duration-100",
+                  "w-full transition-opacity duration-100",
+                  strip.slots >= 45 ? "rounded-[1px]" : "rounded-[2px]",
                   barToneBg(bar),
                   active ? "opacity-100 ring-1 ring-foreground/45" : isEmpty ? "opacity-55" : "opacity-85 hover:opacity-100",
                 )}
@@ -182,16 +183,19 @@ function SingleProbeStrip({ strip }: { strip: NormalizedStrip }) {
 
 /**
  * Home card focus probe micro-bar strip (Item 1).
- * Renders bound E2E push monitors (60 bars) first, then pinned ping probes (24 bars),
- * capped at 2 compact strips to keep card density balanced.
+ * Renders bound E2E push monitors first, then pinned ping probes, using a unified
+ * customizable bar slot count (12–60, default 24) capped at 2 compact strips.
  */
 export function FocusProbeStrip({
   pushMonitors,
   focusProbes,
+  slots = 24,
 }: {
   pushMonitors?: PublicPushMonitor[]
   focusProbes?: FocusProbeItem[]
+  slots?: number
 }) {
+  const barSlots = Math.min(60, Math.max(12, Math.round(Number.isFinite(slots) ? slots : 24)))
   const strips: NormalizedStrip[] = []
 
   if (pushMonitors && pushMonitors.length > 0) {
@@ -217,10 +221,10 @@ export function FocusProbeStrip({
         down: isDown,
         failRate: computedFailRate,
         failLabel: "请求失败率",
-        slots: 60,
+        slots: barSlots,
         bars: padBars(
           samples.map((s) => ({ ts: s.ts, ms: s.ping_ms, ok: s.ok, msg: s.msg })),
-          60,
+          barSlots,
         ),
       })
     }
@@ -241,10 +245,10 @@ export function FocusProbeStrip({
         down: latestFailed,
         failRate: Number.isFinite(fp.fail_rate) ? fp.fail_rate : 0,
         failLabel: fp.kind === "http" ? "请求失败率" : "丢包率",
-        slots: 24,
+        slots: barSlots,
         bars: padBars(
           bars.map((b) => ({ ts: b.ts, ms: b.ms, ok: b.ok })),
-          24,
+          barSlots,
         ),
       })
     }

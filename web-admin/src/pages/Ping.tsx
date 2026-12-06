@@ -100,6 +100,73 @@ function StatusBadge({ code, expectCode = 0 }: { code: number; expectCode?: numb
   )
 }
 
+type HttpProbePreset = {
+  label: string
+  name: string
+  url: string
+  expectCode: number
+  chain: string
+}
+
+const HTTP_PROBE_PRESETS: readonly HttpProbePreset[] = [
+  {
+    label: "Cloudflare 204（通用直出）",
+    name: "Cloudflare 响应",
+    url: "https://cp.cloudflare.com/generate_204",
+    expectCode: 204,
+    chain: "通用连通探测 (cp.cloudflare.com/generate_204)，不触发 Google/AI 分流",
+  },
+  {
+    label: "OpenAI API (401)",
+    name: "OpenAI 响应",
+    url: "https://api.openai.com/v1/models",
+    expectCode: 401,
+    chain: "节点直连 OpenAI API (/v1/models)，校验 401 非区域封锁",
+  },
+  {
+    label: "Google 204",
+    name: "Google 响应",
+    url: "https://www.gstatic.com/generate_204",
+    expectCode: 204,
+    chain: "Google 连通探测 (gstatic.com/generate_204)",
+  },
+  {
+    label: "Claude API (401)",
+    name: "Claude 响应",
+    url: "https://api.anthropic.com/v1/messages",
+    expectCode: 401,
+    chain: "Anthropic Claude API 连通探测 (/v1/messages)，校验 401",
+  },
+  {
+    label: "GitHub API",
+    name: "GitHub 响应",
+    url: "https://api.github.com",
+    expectCode: 200,
+    chain: "GitHub API 连通探测 (api.github.com)",
+  },
+  {
+    label: "YouTube 204",
+    name: "YouTube 响应",
+    url: "https://www.youtube.com/generate_204",
+    expectCode: 204,
+    chain: "YouTube 连通探测 (youtube.com/generate_204)",
+  },
+  {
+    label: "Apple 200",
+    name: "Apple 响应",
+    url: "https://captive.apple.com/hotspot-detect.html",
+    expectCode: 200,
+    chain: "Apple 连通探测 (captive.apple.com)",
+  },
+]
+
+const NET_PROBE_PRESETS: readonly { label: string; name: string; tcp: string; icmp: string }[] = [
+  { label: "Cloudflare 1.1.1.1", name: "Cloudflare DNS", tcp: "1.1.1.1:443", icmp: "1.1.1.1" },
+  { label: "Google 8.8.8.8", name: "Google DNS", tcp: "8.8.8.8:443", icmp: "8.8.8.8" },
+  { label: "阿里 DNS 223.5.5.5", name: "阿里公共 DNS", tcp: "223.5.5.5:443", icmp: "223.5.5.5" },
+  { label: "腾讯 DNSPod 119.29.29.29", name: "腾讯公共 DNS", tcp: "119.29.29.29:53", icmp: "119.29.29.29" },
+]
+
 function PingForm({
   task,
   nodes,
@@ -225,7 +292,7 @@ function PingForm({
                   spellCheck={false}
                   value={form.target ?? ""}
                   onChange={(e) => setForm({ ...form, target: e.target.value })}
-                  placeholder={kind === "http" ? "https://example.com" : kind === "icmp" ? "203.0.113.1" : "203.0.113.1:443"}
+                  placeholder={kind === "http" ? "https://cp.cloudflare.com/generate_204" : kind === "icmp" ? "1.1.1.1" : "1.1.1.1:443"}
                 />
               </Field>
               <Field label="间隔（秒）" hint="5–3600">
@@ -239,6 +306,64 @@ function PingForm({
                 />
               </Field>
             </section>
+
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-medium text-muted-foreground">
+                常见探测地址一键填入（也可在上方输入框自由自定义）：
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {kind === "http"
+                  ? HTTP_PROBE_PRESETS.map((p) => {
+                      const active = (form.target ?? "").trim() === p.url
+                      return (
+                        <button
+                          key={p.url}
+                          type="button"
+                          onClick={() => {
+                            setForm((f) => ({
+                              ...f,
+                              target: p.url,
+                              name: f.name?.trim() ? f.name : p.name,
+                              chain: f.chain?.trim() ? f.chain : p.chain,
+                            }))
+                            setExpectCode(String(p.expectCode))
+                          }}
+                          className={`rounded-md border px-2 py-1 text-[11px] transition-colors ${
+                            active
+                              ? "border-primary bg-primary/10 font-medium text-primary"
+                              : "border-border bg-muted/35 text-muted-foreground hover:bg-muted hover:text-foreground"
+                          }`}
+                        >
+                          {p.label}
+                        </button>
+                      )
+                    })
+                  : NET_PROBE_PRESETS.map((p) => {
+                      const nextTarget = kind === "icmp" ? p.icmp : p.tcp
+                      const active = (form.target ?? "").trim() === nextTarget
+                      return (
+                        <button
+                          key={p.tcp}
+                          type="button"
+                          onClick={() => {
+                            setForm((f) => ({
+                              ...f,
+                              target: nextTarget,
+                              name: f.name?.trim() ? f.name : p.name,
+                            }))
+                          }}
+                          className={`rounded-md border px-2 py-1 text-[11px] transition-colors ${
+                            active
+                              ? "border-primary bg-primary/10 font-medium text-primary"
+                              : "border-border bg-muted/35 text-muted-foreground hover:bg-muted hover:text-foreground"
+                          }`}
+                        >
+                          {p.label}
+                        </button>
+                      )
+                    })}
+              </div>
+            </div>
 
             {kind === "http" && (
               <section className="grid gap-4 rounded-xl border bg-muted/25 p-4 sm:grid-cols-2">
@@ -879,15 +1004,37 @@ function PushMonitorSnippetPanel({
         </Button>
       </div>
       {mode === "e2e" && (
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="shrink-0 text-muted-foreground">探测目标 URL：</span>
-          <Input
-            value={targetUrl}
-            onChange={(e) => setTargetUrl(e.target.value)}
-            spellCheck={false}
-            className="h-7 min-w-48 flex-1 font-mono text-xs"
-            placeholder="https://www.google.com/generate_204"
-          />
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="shrink-0 text-muted-foreground">探测目标 URL：</span>
+            <Input
+              value={targetUrl}
+              onChange={(e) => setTargetUrl(e.target.value)}
+              spellCheck={false}
+              className="h-7 min-w-48 flex-1 font-mono text-xs"
+              placeholder="https://cp.cloudflare.com/generate_204"
+            />
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] text-muted-foreground">常用预设：</span>
+            {HTTP_PROBE_PRESETS.map((p) => {
+              const active = targetUrl.trim() === p.url
+              return (
+                <button
+                  key={p.url}
+                  type="button"
+                  onClick={() => setTargetUrl(p.url)}
+                  className={`rounded-md border px-2 py-0.5 text-[11px] transition-colors ${
+                    active
+                      ? "border-primary bg-primary/10 font-medium text-primary"
+                      : "border-border bg-muted/35 text-muted-foreground hover:bg-muted hover:text-foreground"
+                  }`}
+                >
+                  {p.label}
+                </button>
+              )
+            })}
+          </div>
         </div>
       )}
       <Command className="max-h-64 bg-muted/35 font-mono">{activeText}</Command>

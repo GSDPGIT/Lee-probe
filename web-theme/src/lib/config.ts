@@ -28,6 +28,7 @@ export type ThemeConfig = {
   default_view: ViewMode
   show_billing: boolean
   target_currency: TargetCurrency
+  probe_strip_bars: number
   notice: string
   wallpaper_url: string
   wallpaper_blur: number
@@ -43,6 +44,7 @@ export const DEFAULT_CONFIG: ThemeConfig = {
   default_view: "grid",
   show_billing: true,
   target_currency: "CNY",
+  probe_strip_bars: 24,
   notice: "",
   wallpaper_url: "",
   wallpaper_blur: 16,
@@ -79,6 +81,7 @@ export function normalizeConfig(saved: Record<string, unknown>): ThemeConfig {
       typeof saved.target_currency === "string" && CURRENCIES.has(saved.target_currency)
         ? (saved.target_currency as TargetCurrency)
         : DEFAULT_CONFIG.target_currency,
+    probe_strip_bars: Math.round(clampNum(saved.probe_strip_bars, DEFAULT_CONFIG.probe_strip_bars, 12, 60)),
     notice: typeof saved.notice === "string" ? saved.notice.trim() : DEFAULT_CONFIG.notice,
     wallpaper_url: isValidWallpaperUrl(rawWp) ? rawWp : "",
     wallpaper_blur: clampNum(saved.wallpaper_blur, DEFAULT_CONFIG.wallpaper_blur, 0, 64),

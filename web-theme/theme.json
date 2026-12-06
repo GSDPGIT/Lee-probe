@@ -1,8 +1,8 @@
 {
   "name": "Aurora Flagship",
   "short": "default",
-  "description": "新一代极致轻量、高颜值、五视图合一旗舰默认状态监控主题 (v5.2.2)",
-  "version": "5.2.2",
+  "description": "新一代极致轻量、高颜值、五视图合一旗舰默认状态监控主题 (v5.2.3)",
+  "version": "5.2.3",
   "author": "Lee-probe",
   "url": "https://github.com/GSDPGIT/Lee-probe",
   "config": [
@@ -64,6 +64,16 @@
         { "value": "JPY", "label": "日元 (JPY ¥)" },
         { "value": "GBP", "label": "英镑 (GBP £)" }
       ]
+    },
+    {
+      "key": "probe_strip_bars",
+      "type": "number",
+      "label": "卡片探测微柱格数",
+      "default": 24,
+      "min": 12,
+      "max": 60,
+      "step": 1,
+      "help": "统一设置卡片底部 OpenAI 响应与端到端链路微柱的显示格数（范围 12–60，默认 24 格宽柱；填 60 即高密细柱）"
     },
     {
       "key": "notice",
