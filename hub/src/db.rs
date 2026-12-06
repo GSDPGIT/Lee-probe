@@ -5171,8 +5171,97 @@ impl Db {
 
 pub type NodeSla = (Option<f64>, Option<[u8; 30]>);
 
+/// Tail grace added after a Hub restart/upgrade before missing per-minute rows
+/// count against node SLA. Covers remote agent reconnect backoff + the first
+/// partial minute intentionally skipped by `agent_ws::report`.
+const HUB_RESTART_GRACE_SECS: i64 = 180;
+const HUB_RESTARTS_KEY: &str = "hub_restarts";
+const HUB_LAST_STOP_KEY: &str = "hub_last_stop";
+
+fn parse_restart_windows(raw: Option<&str>) -> Vec<(i64, i64)> {
+    let Some(raw) = raw else { return Vec::new() };
+    let Ok(mut pairs) = serde_json::from_str::<Vec<[i64; 2]>>(raw) else {
+        return Vec::new();
+    };
+    pairs.retain(|p| p[1] > p[0]);
+    pairs.sort_unstable_by_key(|p| p[0]);
+    let mut merged: Vec<(i64, i64)> = Vec::with_capacity(pairs.len());
+    for [s, e] in pairs {
+        if let Some(last) = merged.last_mut() {
+            if s <= last.1 {
+                last.1 = last.1.max(e);
+                continue;
+            }
+        }
+        merged.push((s, e));
+    }
+    merged
+}
+
 impl Db {
     // ---- 30-day SLA, latency matrix & recent ping loss ----
+
+    /// Persists the hub's graceful shutdown timestamp so the next startup can
+    /// record the exact downtime window and exempt it from node SLA math.
+    pub fn record_hub_stop(&self, stop_ts: i64) -> Result<()> {
+        self.set(HUB_LAST_STOP_KEY, &stop_ts.to_string())
+    }
+
+    /// Records a Hub restart/upgrade window `[stop_ts, start_ts + HUB_RESTART_GRACE_SECS]`
+    /// into `setting(hub_restarts)` (pruned to the last 31 days, capped at 256 entries)
+    /// so brief hub upgrades and remote agent reconnections never cause false 99.9x% SLA drops.
+    pub fn record_hub_restart(&self, start_ts: i64) -> Result<()> {
+        let conn = self.conn();
+        let last_stop: Option<i64> = conn
+            .query_row("SELECT value FROM setting WHERE key = ?1", [HUB_LAST_STOP_KEY], |r| r.get::<_, String>(0))
+            .optional()?
+            .and_then(|v| v.trim().parse::<i64>().ok())
+            .filter(|&s| s > 0 && s <= start_ts && start_ts - s <= 7 * 86_400);
+
+        // Skip recording on a brand-new empty DB unless a prior stop was recorded.
+        if last_stop.is_none() {
+            let has_history: bool = conn
+                .query_row("SELECT EXISTS(SELECT 1 FROM metric LIMIT 1) OR EXISTS(SELECT 1 FROM metric_hour LIMIT 1)", [], |r| r.get(0))
+                .unwrap_or(false);
+            if !has_history {
+                return Ok(());
+            }
+        }
+
+        let stop_ts = last_stop.unwrap_or_else(|| start_ts.saturating_sub(60));
+        let raw: Option<String> = conn
+            .query_row("SELECT value FROM setting WHERE key = ?1", [HUB_RESTARTS_KEY], |r| r.get(0))
+            .optional()?;
+        let mut windows = parse_restart_windows(raw.as_deref());
+        windows.push((stop_ts, start_ts.saturating_add(HUB_RESTART_GRACE_SECS)));
+
+        // Re-merge overlapping intervals and retain the last 31 days (max 256 entries).
+        let cutoff = start_ts.saturating_sub(31 * 86_400);
+        windows.retain(|&(_, e)| e >= cutoff);
+        windows.sort_unstable_by_key(|&(s, _)| s);
+        let mut merged: Vec<[i64; 2]> = Vec::with_capacity(windows.len());
+        for (s, e) in windows {
+            if let Some(last) = merged.last_mut() {
+                if s <= last[1] {
+                    last[1] = last[1].max(e);
+                    continue;
+                }
+            }
+            merged.push([s, e]);
+        }
+        if merged.len() > 256 {
+            let drop_n = merged.len() - 256;
+            merged.drain(0..drop_n);
+        }
+        let encoded = serde_json::to_string(&merged)?;
+        conn.execute(
+            "INSERT INTO setting (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![HUB_RESTARTS_KEY, encoded],
+        )?;
+        // Clear `hub_last_stop` so a future crash cannot reuse an old graceful stop timestamp.
+        conn.execute("DELETE FROM setting WHERE key = ?1", [HUB_LAST_STOP_KEY])?;
+        Ok(())
+    }
 
     /// Computes each node's 30-day online percentage (`0.0..=100.0`, rounded to
     /// two decimals) and 30 daily health bars (`0..=100`, or `255` before the
@@ -5195,6 +5284,12 @@ impl Db {
         let mut reader = self.reader();
         let conn = reader.transaction()?;
         let rolled_at = rolled(&conn)?.unwrap_or(i64::MIN);
+        let restart_windows = {
+            let raw: Option<String> = conn
+                .query_row("SELECT value FROM setting WHERE key = ?1", [HUB_RESTARTS_KEY], |r| r.get(0))
+                .optional()?;
+            parse_restart_windows(raw.as_deref())
+        };
         let nodes: Vec<(i64, i64, i64)> = conn
             .prepare_cached("SELECT id, created_at, last_seen FROM node")?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
@@ -5283,7 +5378,21 @@ impl Db {
                     }
                     continue;
                 }
-                let expected = ((b_end - b_start) / 60).max(1);
+                let raw_expected = ((b_end - b_start) / 60).max(1);
+                let exempt_secs: i64 = restart_windows
+                    .iter()
+                    .map(|&(ws, we)| (we.min(b_end) - ws.max(b_start)).max(0))
+                    .sum();
+                let exempt_mins = (exempt_secs + 59) / 60;
+                let expected = (raw_expected - exempt_mins).max(0);
+                if expected == 0 {
+                    if reported[b] > 0 {
+                        bars[b] = 100;
+                        total_ok += 1;
+                        total_expected += 1;
+                    }
+                    continue;
+                }
                 let ok = reported[b].clamp(0, expected);
                 bars[b] = ((ok * 100 + expected / 2) / expected).clamp(0, 100) as u8;
                 total_ok += ok;
@@ -10862,6 +10971,55 @@ mod tests {
 
         let (old_pct, _) = sla[&long_lived];
         assert_eq!(old_pct, Some(99.93), "long-lived node outage at window_start must count");
+    }
+
+    #[test]
+    fn sla_summary_exempts_hub_restart_windows_while_counting_real_outages() {
+        let db = db();
+        let now = utc("2026-12-07 06:00:00");
+        let now_ts = now.timestamp();
+        let start_ts = utc("2026-12-07 00:00:00").timestamp();
+
+        let restart_only = db
+            .create_node(&Node { name: "restart-only".into(), public: true, ..Default::default() }, "t-r1")
+            .unwrap();
+        let real_outage = db
+            .create_node(&Node { name: "real-outage".into(), public: true, ..Default::default() }, "t-r2")
+            .unwrap();
+        let sample = serde_json::json!({"cpu": 5.0, "mem_used": 100});
+
+        // Both nodes active since 00:00 (360 minutes).
+        for id in [restart_only, real_outage] {
+            db.conn()
+                .execute(
+                    "UPDATE node SET created_at = ?1, last_seen = ?2 WHERE id = ?3",
+                    params![start_ts, now_ts - 60, id],
+                )
+                .unwrap();
+        }
+        // Hub restarted at 03:00:00..03:00:05; remote node missed 2 minutes (03:00 & 03:01).
+        for m in 0..360 {
+            let ts = start_ts + m * 60;
+            if m != 180 && m != 181 {
+                db.insert_metric(restart_only, ts, &sample).unwrap();
+            }
+            // real_outage also missed 30 minutes at 04:00..04:29 outside any restart window.
+            if m != 180 && m != 181 && !(240..270).contains(&m) {
+                db.insert_metric(real_outage, ts, &sample).unwrap();
+            }
+        }
+        db.roll_up(now_ts, 30).unwrap();
+
+        // Record graceful hub stop + restart at 03:00:00..03:00:05.
+        db.record_hub_stop(start_ts + 180 * 60).unwrap();
+        db.record_hub_restart(start_ts + 180 * 60 + 5).unwrap();
+
+        let zone = Zone::parse("UTC").unwrap();
+        let sla = db.sla_summary(now, &zone).unwrap();
+        assert_eq!(sla[&restart_only].0, Some(100.0), "hub restart/upgrade gap must not lower SLA");
+        assert_eq!(sla[&restart_only].1.unwrap()[29], 100);
+        let outage_pct = sla[&real_outage].0.unwrap();
+        assert!(outage_pct < 93.0 && outage_pct > 90.0, "real 30-min outage must still reduce SLA: {outage_pct}");
     }
 
     #[test]

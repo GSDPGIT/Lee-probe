@@ -881,6 +881,9 @@ async fn run(args: Args) -> Result<()> {
     let app = Arc::new(App::new(Db::open(&args.database)?, args.site.clone(), args.themes, notes));
     let url = advertised_url(&args.site, args.listen);
     first_run(&app, &url)?;
+    if let Err(e) = app.db.record_hub_restart(Utc::now().timestamp()) {
+        warn!("recording hub restart window failed: {e:#}");
+    }
     let port = args.listen.port();
     // On a container's bridge network the host side of `-p` decides who can
     // connect, which the hub cannot see, and a loopback listener would leave the
@@ -963,6 +966,9 @@ async fn run(args: Args) -> Result<()> {
     // to a node that reports again under the same boot, but a node rebooting
     // while the hub is down would take them with it.
     agent_ws::book_held(&held, None);
+    if let Err(e) = held.db.record_hub_stop(Utc::now().timestamp()) {
+        warn!("recording hub stop timestamp failed: {e:#}");
+    }
     held.db.commit_batch();
     Ok(())
 }
