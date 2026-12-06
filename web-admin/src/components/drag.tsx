@@ -74,7 +74,9 @@ export function useDragOrder<T extends { id: number }>(items: T[], path: string,
     // not a move, and a drag that ended where it started saves nothing.
     const held = new Set(before)
     if (!before.length || next.filter((id) => held.has(id)).join() === before.join()) return
-    commit(next)
+    commit(next).then((ok) => {
+      if (ok) toast.success("默认排序已更新", { id: "order-saved", duration: 2000 })
+    })
   }
 
   // The whole order at once, as sorting it or undoing a sort sets it.

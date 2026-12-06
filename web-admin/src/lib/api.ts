@@ -673,6 +673,21 @@ export function keepOrder<T extends { id: number }>(ids: number[], items: T[]): 
   return [...items.slice(0, first), ...order, ...items.slice(last + 1)]
 }
 
+/**
+ * Move `id` to a 1-based display rank (`1..ids.length`). Returns `null` when
+ * the target rank is invalid or leaves the list unchanged.
+ */
+export function moveIdToRank(ids: number[], id: number, targetRank: number): number[] | null {
+  if (!Number.isFinite(targetRank) || ids.length === 0) return null
+  const from = ids.indexOf(id)
+  if (from < 0) return null
+  const to = Math.max(0, Math.min(ids.length - 1, Math.round(targetRank) - 1))
+  if (to === from) return null
+  const next = [...ids]
+  next.splice(to, 0, ...next.splice(from, 1))
+  return next
+}
+
 /** A group filter as its dropdown holds it: "all", "none" for the ungrouped, or "=" and a group's name. */
 export function inGroup<T extends Pick<Node, "group">>(nodes: T[], filter: string): T[] {
   if (filter === "all") return nodes

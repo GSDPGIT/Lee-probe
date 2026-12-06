@@ -36,7 +36,7 @@ import { Label } from "@/components/ui/label"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { api, batchNodes, byName, groupsOf, inGroup, keepOrder, type Node, shortAddress, type Source, type UserRole } from "@/lib/api"
+import { api, batchNodes, byName, groupsOf, inGroup, keepOrder, moveIdToRank, type Node, shortAddress, type Source, type UserRole } from "@/lib/api"
 import { type CommandPlatform, uninstallCommand } from "@/lib/commands"
 import { bytes, cycleLabel, estimateMonthlySpend, FOREVER, money, rate, uptime } from "@/lib/format"
 import { useSettings } from "@/lib/settings"
@@ -176,15 +176,90 @@ function RowMuteMenu({ id, muted, onSetMute }: { id: number; muted: boolean; onS
   )
 }
 
+function OrderRankInput({
+  id,
+  rank,
+  max,
+  name,
+  onCommit,
+}: {
+  id: number
+  rank: number
+  max: number
+  name: string
+  onCommit: (id: number, targetRank: number) => void
+}) {
+  const [draft, setDraft] = useState(String(rank))
+  const [focused, setFocused] = useState(false)
+  const cancelledRef = useRef(false)
+
+  useEffect(() => {
+    if (!focused) setDraft(String(rank))
+  }, [rank, focused])
+
+  function submit(raw: string) {
+    const parsed = Number.parseInt(raw.trim(), 10)
+    if (!Number.isFinite(parsed) || parsed < 1) {
+      setDraft(String(rank))
+      return
+    }
+    const clamped = Math.max(1, Math.min(max, parsed))
+    setDraft(String(clamped))
+    if (clamped !== rank) onCommit(id, clamped)
+  }
+
+  return (
+    <input
+      type="text"
+      inputMode="numeric"
+      pattern="[0-9]*"
+      value={draft}
+      aria-label={`${name} 排序编号（1-${max}）`}
+      title={`默认排序编号 ${rank}（点击输入 1-${max} 后回车或失焦即可调整）`}
+      onFocus={(e) => {
+        cancelledRef.current = false
+        setFocused(true)
+        e.currentTarget.select()
+      }}
+      onChange={(e) => setDraft(e.target.value.replace(/[^\d]/g, ""))}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") {
+          e.preventDefault()
+          e.currentTarget.blur()
+        } else if (e.key === "Escape") {
+          e.preventDefault()
+          cancelledRef.current = true
+          setDraft(String(rank))
+          setFocused(false)
+          e.currentTarget.blur()
+        }
+      }}
+      onBlur={(e) => {
+        setFocused(false)
+        if (cancelledRef.current) {
+          cancelledRef.current = false
+          setDraft(String(rank))
+          return
+        }
+        submit(e.currentTarget.value)
+      }}
+      className="tnum h-7 w-10 rounded-md border border-transparent bg-muted/60 px-1 text-center text-xs font-medium text-foreground transition-colors hover:border-border focus:border-primary focus:bg-background focus:ring-2 focus:ring-primary/20 focus:outline-none"
+    />
+  )
+}
+
 type RowAction = "monitor" | "ops" | "install" | "edit" | "delete"
 type RowEvents = {
   handle: (id: number) => Pick<React.ComponentProps<"button">, "onPointerDown" | "onKeyDown">
+  setRank: (id: number, targetRank: number) => void
   open: (action: RowAction, id: number) => void
   toggleSelect: (id: number, checked: boolean, shiftKey: boolean) => void
   setMute: (id: number, hours: number) => void
 }
 type RowProps = {
   id: number
+  rank: number
+  totalCount: number
   selected: boolean
   name: string
   country: string
@@ -250,16 +325,27 @@ const NodeRow = memo(
             />
           </TableCell>
         )}
-        <TableCell className="whitespace-normal">
-          <div className="flex items-center gap-2">
-            {isAdmin && (
+        {isAdmin && (
+          <TableCell className="w-[86px] pr-1 whitespace-nowrap">
+            <div className="flex items-center gap-1">
               <DragHandle
                 {...p.events.handle(p.id)}
                 name={p.name}
                 disabled={p.searching}
-                title={p.searching ? "清空搜索和筛选后可拖动排序" : undefined}
+                title={p.searching ? "清空搜索和筛选后可拖动排序（可直接改右侧编号）" : "按住拖动调整默认排序"}
               />
-            )}
+              <OrderRankInput
+                id={p.id}
+                rank={p.rank}
+                max={p.totalCount}
+                name={p.name}
+                onCommit={p.events.setRank}
+              />
+            </div>
+          </TableCell>
+        )}
+        <TableCell className="whitespace-normal">
+          <div className="flex items-center gap-2">
             <div className="min-w-24">
               <div className="font-medium text-balance break-keep">
                 {nameText(p.name)}
@@ -696,6 +782,16 @@ export function Nodes({
         onPointerDown: (e) => target(id).onPointerDown(e),
         onKeyDown: (e) => target(id).onKeyDown(e),
       }),
+      setRank: (id, targetRank) => {
+        const orderedIds = live.current.drag.order.map((n) => n.id)
+        const next = moveIdToRank(orderedIds, id, targetRank)
+        if (!next) return
+        const clamped = Math.max(1, Math.min(orderedIds.length, Math.round(targetRank)))
+        const rows = head.current?.closest("table")?.tBodies[0] ?? null
+        live.current.drag.arrange(next, rows).then((ok) => {
+          if (ok) toast.success(`默认排序已更新（第 ${clamped} 位）`, { id: "order-saved", duration: 2000 })
+        })
+      },
       open: (action, id) => {
         const node = live.current.nodes.find((n) => n.id === id)
         if (node) open[action](node)
@@ -938,7 +1034,16 @@ export function Nodes({
                   />
                 </TableHead>
               )}
-              <TableHead className="w-[20%]" style={col(canOperate ? 1 : 0)}>
+              {isAdmin && (
+                <TableHead
+                  className="w-[86px] pr-1 whitespace-nowrap"
+                  style={col(canOperate ? 1 : 0)}
+                  title="拖动或手动输入编号调整默认排序，最上方为 1"
+                >
+                  排序
+                </TableHead>
+              )}
+              <TableHead className="w-[19%]" style={col((canOperate ? 1 : 0) + (isAdmin ? 1 : 0))}>
                 {isAdmin && nodes.length > 1 ? (
                   <button
                     type="button"
@@ -956,17 +1061,18 @@ export function Nodes({
                   "名称"
                 )}
               </TableHead>
-              <TableHead className="w-[14%]" style={col(canOperate ? 2 : 1)}>IP</TableHead>
-              <TableHead className="w-[9%]" style={col(canOperate ? 3 : 2)}>状态</TableHead>
-              <TableHead className="w-[22%]" style={col(canOperate ? 4 : 3)}>实时负载 / 容器 / GPU</TableHead>
-              <TableHead className="w-[12%]" style={col(canOperate ? 5 : 4)}>流量</TableHead>
-              <TableHead className="w-[11%]" style={col(canOperate ? 6 : 5)}>价格 / 到期</TableHead>
-              <TableHead className="text-right" style={col(canOperate ? 7 : 6)}>操作</TableHead>
+              <TableHead className="w-[14%]" style={col((canOperate ? 1 : 0) + (isAdmin ? 1 : 0) + 1)}>IP</TableHead>
+              <TableHead className="w-[8%]" style={col((canOperate ? 1 : 0) + (isAdmin ? 1 : 0) + 2)}>状态</TableHead>
+              <TableHead className="w-[21%]" style={col((canOperate ? 1 : 0) + (isAdmin ? 1 : 0) + 3)}>实时负载 / 容器 / GPU</TableHead>
+              <TableHead className="w-[12%]" style={col((canOperate ? 1 : 0) + (isAdmin ? 1 : 0) + 4)}>流量</TableHead>
+              <TableHead className="w-[11%]" style={col((canOperate ? 1 : 0) + (isAdmin ? 1 : 0) + 5)}>价格 / 到期</TableHead>
+              <TableHead className="text-right" style={col((canOperate ? 1 : 0) + (isAdmin ? 1 : 0) + 6)}>操作</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {visible.map((n) => {
               const row = drag.row(n.id)
+              const rank = drag.order.findIndex((item) => item.id === n.id) + 1
               const m = n.metrics
               const memTotal = m?.mem_total || n.mem_total || 0
               const cpuPct = m ? Math.round(m.cpu) : 0
@@ -1011,6 +1117,8 @@ export function Nodes({
                 <NodeRow
                   key={n.id}
                   id={n.id}
+                  rank={rank}
+                  totalCount={drag.order.length}
                   selected={selectedSet.has(n.id)}
                   name={n.name}
                   country={n.country}

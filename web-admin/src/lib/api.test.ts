@@ -45,6 +45,7 @@ import {
   listUsers,
   login,
   loopbackOrigin,
+  moveIdToRank,
   normalizeGroupsCsv,
   normalizePingSeries,
   outdatedAgents,
@@ -98,6 +99,15 @@ assert.equal(hubZoneName("Asia/Calcutta", ["UTC", "Asia/Colombo", "Asia/Kolkata"
 assert.equal(hubZoneName("Asia/Shanghai", ["UTC", "Asia/Shanghai"]), "Asia/Shanghai")
 assert.equal(hubZoneName("Europe/Amsterdam", ["UTC", "Europe/Brussels"]), "Europe/Amsterdam", "not listed, kept for the hub to check")
 assert.equal(hubZoneName("", ["UTC"]), "")
+assert.deepEqual(moveIdToRank([10, 20, 30, 40], 40, 1), [40, 10, 20, 30])
+assert.deepEqual(moveIdToRank([10, 20, 30, 40], 40, 2), [10, 40, 20, 30])
+assert.deepEqual(moveIdToRank([10, 20, 30, 40], 10, 3), [20, 30, 10, 40])
+assert.deepEqual(moveIdToRank([10, 20, 30], 30, 0), [30, 10, 20])
+assert.deepEqual(moveIdToRank([10, 20, 30], 10, 999), [20, 30, 10])
+assert.equal(moveIdToRank([10, 20, 30], 20, 2), null)
+assert.equal(moveIdToRank([10, 20, 30], 99, 1), null)
+assert.equal(moveIdToRank([10, 20, 30], 20, Number.NaN), null)
+assert.equal(moveIdToRank([], 10, 1), null)
 assert.deepEqual(changes({ public: true, price: 5 }, { price: 20 }), { price: 20 })
 assert.deepEqual(changes({ total_rx: "100", month_tx: "2" }, { total_rx: "100", month_tx: "3" }), { month_tx: "3" })
 assert.deepEqual(changes({ expires_at: "2030-01-01" as string | null }, { expires_at: null }), { expires_at: null })
