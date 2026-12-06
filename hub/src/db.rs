@@ -6798,6 +6798,7 @@ impl Db {
     /// `Some((updated_row, previous_down_since, should_alert_fail))` when
     /// matched. `should_alert_fail` is true only on the exact failure that
     /// reaches `alert_after`, preventing flap spam.
+    #[cfg(test)]
     pub fn record_push_ping(
         &self,
         token: &str,

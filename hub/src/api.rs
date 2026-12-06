@@ -9311,7 +9311,7 @@ mod tests {
         let hb = push_heartbeat(
             State(app.clone()),
             Path(pm_tok.clone()),
-            Query(PushPingQuery { status: "ok".into(), ping: Some(48), msg: "ok".into() }),
+            Query(PushPingQuery { status: "ok".into(), ping: Some(48), msg: "ok".into(), node: String::new() }),
         )
         .await;
         assert_eq!(hb.status(), StatusCode::OK);
