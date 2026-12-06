@@ -9187,7 +9187,7 @@ mod tests {
         assert_eq!(fp_res.status(), StatusCode::OK);
         let fp_body: Value =
             serde_json::from_slice(&axum::body::to_bytes(fp_res.into_body(), 32_768).await.unwrap()).unwrap();
-        assert!(fp_body["probes"].get(&priv_id.to_string()).is_none());
+        assert!(fp_body["probes"].get(priv_id.to_string()).is_none());
         assert_eq!(fp_body["probes"][&pub_id.to_string()]["latest_ms"], 22);
         assert_eq!(fp_body["probes"][&pub_id.to_string()]["chain"], "SZ -> HK -> SG");
         assert!(!fp_body.to_string().contains("1.1.1.1:443"));

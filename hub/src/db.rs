@@ -10869,7 +10869,7 @@ mod tests {
         db.insert_pings(priv_node, &[(pinned, now_ts, 12)]).unwrap();
 
         let pub_focus = db.focus_probes(false, 24, None).unwrap();
-        assert!(pub_focus["probes"].get(&priv_node.to_string()).is_none(), "private node hidden");
+        assert!(pub_focus["probes"].get(priv_node.to_string()).is_none(), "private node hidden");
         let entry = &pub_focus["probes"][&pub_node.to_string()];
         assert_eq!(entry["source"], "ping");
         assert_eq!(entry["task_id"], pinned);
@@ -10884,7 +10884,7 @@ mod tests {
         assert!(!pub_focus.to_string().contains("secret-upstream.internal"));
 
         let full_focus = db.focus_probes(true, 24, None).unwrap();
-        assert!(full_focus["probes"].get(&priv_node.to_string()).is_some());
+        assert!(full_focus["probes"].get(priv_node.to_string()).is_some());
     }
 
     #[test]
