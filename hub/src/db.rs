@@ -6806,6 +6806,22 @@ impl Db {
         msg: &str,
         now: i64,
     ) -> Result<Option<(PushMonitorRow, i64, bool)>> {
+        self.record_push_ping_with_node(token, status, latency, msg, None, now)
+    }
+
+    /// Records a push heartbeat and optionally dynamically rebinds `node_id`
+    /// when `node_name` is provided (`"none"` / `"-"` clears the binding; a
+    /// matching node name switches the card binding; an unknown name keeps the
+    /// existing binding untouched).
+    pub fn record_push_ping_with_node(
+        &self,
+        token: &str,
+        status: &str,
+        latency: Option<i64>,
+        msg: &str,
+        node_name: Option<&str>,
+        now: i64,
+    ) -> Result<Option<(PushMonitorRow, i64, bool)>> {
         if token.is_empty() || token.len() > 128 {
             return Ok(None);
         }
@@ -6831,6 +6847,19 @@ impl Db {
         if !crate::auth::constant_eq(stored_hash.as_bytes(), want.as_bytes()) {
             return Ok(None);
         }
+        let next_node_id = match node_name.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(name) if name.eq_ignore_ascii_case("none") || name == "-" => None,
+            Some(name) => {
+                let matched: Option<i64> = tx
+                    .prepare_cached(
+                        "SELECT id FROM node WHERE lower(name) = lower(?1) ORDER BY id ASC LIMIT 1",
+                    )?
+                    .query_row([name], |r| r.get(0))
+                    .optional()?;
+                matched.or(row.node_id)
+            }
+            None => row.node_id,
+        };
         let prev_down = row.down_since;
         let clean_msg = reported_text(msg, 240);
         let threshold = row.alert_after.max(1);
@@ -6850,9 +6879,18 @@ impl Db {
         tx.execute(
             "UPDATE push_monitor
              SET last_push_at = ?2, last_status = ?3, last_ping_ms = ?4, last_msg = ?5,
-                 down_since = ?6, fail_streak = ?7
+                 down_since = ?6, fail_streak = ?7, node_id = ?8
              WHERE id = ?1",
-            params![row.id, now, status, latency, &clean_msg, next_down, next_fail_streak],
+            params![
+                row.id,
+                now,
+                status,
+                latency,
+                &clean_msg,
+                next_down,
+                next_fail_streak,
+                next_node_id,
+            ],
         )?;
         tx.execute(
             "INSERT OR REPLACE INTO push_sample (monitor_id, ts, ok, ping_ms, msg)
@@ -6870,6 +6908,7 @@ impl Db {
         row.last_msg = clean_msg;
         row.down_since = next_down;
         row.fail_streak = next_fail_streak;
+        row.node_id = next_node_id;
         Ok(Some((row, prev_down, should_alert_fail)))
     }
 
@@ -11196,5 +11235,65 @@ mod tests {
         assert_eq!(hist["stats"]["max_ms"], 500);
         assert_eq!(hist["stats"]["fail_rate"], 44.4);
         assert!(!hist.to_string().contains(&pub_tok));
+    }
+
+    #[test]
+    fn record_push_ping_with_node_dynamically_rebinds_card() {
+        let db = db();
+        let dmit = db
+            .create_node(&Node { name: "DMIT-MALIBU".into(), public: true, ..Default::default() }, "tok-dmit")
+            .unwrap();
+        let po0_hk = db
+            .create_node(&Node { name: "PO0-HK".into(), public: true, ..Default::default() }, "tok-hk")
+            .unwrap();
+        let po0_jp = db
+            .create_node(&Node { name: "PO0-JP".into(), public: true, ..Default::default() }, "tok-jp")
+            .unwrap();
+        let (_id, tok) = db
+            .create_push_monitor(&PushMonitorInput {
+                name: "家庭→当前出口｜OpenAI".into(),
+                group_name: "Home".into(),
+                interval_secs: 60,
+                grace_secs: 60,
+                notify: true,
+                public: true,
+                node_id: Some(dmit),
+                chain: "Home -> Active".into(),
+                alert_after: 3,
+            })
+            .unwrap();
+        let base = 1_770_000_000i64;
+
+        // No node param keeps existing binding.
+        let (r0, _, _) = db.record_push_ping_with_node(&tok, "ok", Some(120), "ok", None, base).unwrap().unwrap();
+        assert_eq!(r0.node_id, Some(dmit));
+
+        // Switch to PO0-HK (case-insensitive match).
+        let (r1, _, _) = db
+            .record_push_ping_with_node(&tok, "ok", Some(95), "PO0-HK", Some("po0-hk"), base + 60)
+            .unwrap()
+            .unwrap();
+        assert_eq!(r1.node_id, Some(po0_hk));
+
+        // Unknown node keeps current binding unchanged.
+        let (r2, _, _) = db
+            .record_push_ping_with_node(&tok, "ok", Some(98), "unknown", Some("NO-SUCH-NODE"), base + 120)
+            .unwrap()
+            .unwrap();
+        assert_eq!(r2.node_id, Some(po0_hk));
+
+        // Switch to PO0-JP.
+        let (r3, _, _) = db
+            .record_push_ping_with_node(&tok, "ok", Some(110), "PO0-JP", Some("PO0-JP"), base + 180)
+            .unwrap()
+            .unwrap();
+        assert_eq!(r3.node_id, Some(po0_jp));
+
+        // "none" detaches card binding (top bar only).
+        let (r4, _, _) = db
+            .record_push_ping_with_node(&tok, "ok", Some(190), "PO0-US", Some("none"), base + 240)
+            .unwrap()
+            .unwrap();
+        assert_eq!(r4.node_id, None);
     }
 }

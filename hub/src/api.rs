@@ -5493,6 +5493,8 @@ pub struct PushPingQuery {
     ping: Option<i64>,
     #[serde(default)]
     msg: String,
+    #[serde(default)]
+    node: String,
 }
 
 #[derive(Deserialize)]
@@ -5662,12 +5664,16 @@ pub async fn push_heartbeat(
     };
     let ping = q.ping.map(|v| v.clamp(0, 600_000));
     let msg: String = q.msg.trim().chars().filter(|c| !c.is_control()).take(200).collect();
+    let node_name: String = q.node.trim().chars().filter(|c| !c.is_control()).take(64).collect();
     let now = Utc::now().timestamp();
     let app_for_write = app.clone();
     let tok_owned = token.trim().to_owned();
     let msg_for_write = msg.clone();
     let recorded = tokio::task::spawn_blocking(move || {
-        app_for_write.db.record_push_ping(&tok_owned, status, ping, &msg_for_write, now)
+        let node_opt = (!node_name.is_empty()).then_some(node_name.as_str());
+        app_for_write
+            .db
+            .record_push_ping_with_node(&tok_owned, status, ping, &msg_for_write, node_opt, now)
     })
     .await
     .map_err(|e| anyhow::anyhow!(e))
