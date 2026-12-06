@@ -1,5 +1,5 @@
 #!/bin/sh
-# Lee-probe v5.2.0 installer
+# Lee-probe v5.2.1 installer
 # Installs monitor-agent as a systemd, OpenRC, OpenWrt procd, macOS launchd,
 # or FreeBSD rc.d service.
 # Use the panel's signed installation command, or verify the script separately.

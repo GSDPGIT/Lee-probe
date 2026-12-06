@@ -418,7 +418,9 @@ export function Themes() {
             </div>
             <p className="tnum text-xs text-muted-foreground">
               {theme.author} · {theme.version}
-              {theme.url && <> · <a className="hover:underline" href={theme.url} target="_blank" rel="noreferrer">源码</a></>}
+              {theme.url && /^https?:\/\//i.test(theme.url.trim()) && (
+                <> · <a className="hover:underline" href={theme.url.trim()} target="_blank" rel="noreferrer">源码</a></>
+              )}
             </p>
           </Card>
         ))}

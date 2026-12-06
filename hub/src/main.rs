@@ -202,6 +202,7 @@ impl App {
     pub fn bust_snapshot(&self) {
         let mut snap = self.snapshot.write().unwrap_or_else(|e| e.into_inner());
         *snap = Default::default();
+        self.scoped_frames.write().unwrap_or_else(|e| e.into_inner()).clear();
     }
 
     /// Whether a session cookie may be marked Secure. With `--site` this follows

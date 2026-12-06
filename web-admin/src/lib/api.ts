@@ -1204,20 +1204,21 @@ export function pushMonitorE2EScript(
         ? `${base}${raw.split("?")[0]}`
         : `${base}/api/push/${raw || "<TOKEN>"}`
   const target = targetUrl.trim() || "https://www.google.com/generate_204"
+  const shQuote = (s: string) => `'${s.replace(/'/g, "'\\''")}'`
   return [
     "#!/usr/bin/env bash",
     "# Lee-probe 家庭→中转→落地 HTTP/TLS/Reality 端到端探测脚本（建议每 60s 执行）",
-    `TARGET="${target}"`,
-    `PUSH_URL="${pushEndpoint}"`,
+    `TARGET=${shQuote(target)}`,
+    `PUSH_URL=${shQuote(pushEndpoint)}`,
     '# 如需经本地代理 / Reality / Clash 出站，取消下行注释：',
     '# PROXY="socks5h://127.0.0.1:10808"',
     'CURL_ARGS=(-o /dev/null -sS --max-time 8 -w "%{http_code} %{time_total}")',
     '[ -n "${PROXY:-}" ] && CURL_ARGS+=(-x "$PROXY")',
     "",
-    'OUT=$(curl "${CURL_ARGS[@]}" "$TARGET" 2>/dev/null)',
+    'OUT=$(LC_ALL=C curl "${CURL_ARGS[@]}" "$TARGET" 2>/dev/null)',
     "RC=$?",
     'CODE=$(printf "%s" "$OUT" | awk \'{print $1}\')',
-    'MS=$(printf "%s" "$OUT" | awk \'{printf "%.0f", $2 * 1000}\')',
+    'MS=$(LC_ALL=C printf "%s" "$OUT" | awk \'{printf "%.0f", ($2 + 0) * 1000}\')',
     "",
     'if [ "$RC" -eq 0 ] && [ -n "$CODE" ] && [ "$CODE" -ge 200 ] && [ "$CODE" -lt 400 ]; then',
     '  curl -fsS --max-time 6 "${PUSH_URL}?status=ok&ping=${MS}" >/dev/null',

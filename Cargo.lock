@@ -995,7 +995,7 @@ dependencies = [
 
 [[package]]
 name = "monitor-agent"
-version = "5.2.0"
+version = "5.2.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1017,7 +1017,7 @@ dependencies = [
 
 [[package]]
 name = "monitor-hub"
-version = "5.2.0"
+version = "5.2.1"
 dependencies = [
  "anyhow",
  "argon2",
@@ -1056,7 +1056,7 @@ dependencies = [
 
 [[package]]
 name = "net-policy"
-version = "5.2.0"
+version = "5.2.1"
 
 [[package]]
 name = "nu-ansi-term"

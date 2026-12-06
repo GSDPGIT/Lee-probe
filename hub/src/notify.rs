@@ -916,8 +916,11 @@ pub fn sweep_push_monitors(app: &App, now: i64) {
             continue;
         }
         if now.saturating_sub(anchor) > budget {
-            let _ = app.db.set_push_monitor_down(m.id, now, "down");
-            if m.notify && push_alerts_on {
+            let transitioned = app
+                .db
+                .set_push_monitor_down(m.id, m.last_push_at, now, "down")
+                .unwrap_or(false);
+            if transitioned && m.notify && push_alerts_on {
                 let overdue = now.saturating_sub(anchor);
                 emit(
                     app,

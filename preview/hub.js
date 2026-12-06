@@ -2,7 +2,7 @@
 // in the theme's own page, it answers the public API reads a theme may make from
 // deterministic generated data through fetch, XMLHttpRequest and WebSocket.
 // Values follow the clock, so a theme polling or listening on the socket sees
-// them move. Updated for Lee-probe v5.2.0 (Web Worker Delta WS, i18n, Wallpaper
+// them move. Updated for Lee-probe v5.2.1 (Web Worker Delta WS, i18n, Wallpaper
 // Workshop, PWA/WebPush, Homelab PVE/UPS/ZFS, NetDiag/RBL & SSH Shield).
 
 (() => {
@@ -447,7 +447,7 @@
       mem_total: memTotal,
       swap_total: GiB,
       disk_total: diskTotal,
-      agent_version: "5.2.0",
+      agent_version: "5.2.1",
       ...(state === "fresh"
         ? { last_seen: 0, last_seen_ago: null }
         : { last_seen: online ? now : now - OFFLINE_FOR, last_seen_ago: online ? 0 : OFFLINE_FOR }),
@@ -1095,7 +1095,7 @@ ${items}
         wallpaper_url: "",
         wallpaper_blur: 16,
         card_opacity: 0.82,
-        notice: "Lee-probe v5.2.0 旗舰预览：支持 Web Worker 独立流解码、三语动态切换 (中/EN/JP)、毛玻璃壁纸工坊、Homelab 宿主机深采 (PVE/UPS/ZFS)、跨境网络诊断/RBL 信誉与状态页故障通知订阅！",
+        notice: "Lee-probe v5.2.1 旗舰预览：支持 Web Worker 独立流解码、三语动态切换 (中/EN/JP)、毛玻璃壁纸工坊、Homelab 宿主机深采 (PVE/UPS/ZFS)、跨境网络诊断/RBL 信誉与状态页故障通知订阅！",
       })
     }
     return text(404, "主题预览站没有这个接口")

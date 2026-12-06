@@ -1007,7 +1007,7 @@ function PushMonitorDialog({
             <Field label="期望周期（秒）" hint="如 60 = 每分钟，300 = 每 5 分钟">
               <Input
                 type="number"
-                min={10}
+                min={15}
                 max={604800}
                 className="tnum"
                 value={intervalSecs}

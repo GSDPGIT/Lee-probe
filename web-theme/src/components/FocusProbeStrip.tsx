@@ -15,6 +15,7 @@ type NormalizedStrip = {
   chain: string
   latestMs: number | null
   stale: boolean
+  down: boolean
   failRate: number
   failLabel: string
   slots: number
@@ -32,20 +33,19 @@ function toMsTs(ts: number): number {
   return ts > 0 && ts < 1e12 ? ts * 1000 : ts
 }
 
-function latencyToneText(ms: number | null, stale: boolean): string {
-  if (stale || ms === null) return "text-muted-foreground"
-  if (ms < 150) return "text-online"
-  if (ms <= 350) return "text-warn"
-  return "text-danger"
+/** Normal successful probes use green (<200ms) / amber (>=200ms) ONLY; red is reserved strictly for failures. */
+function latencyToneText(ms: number | null, stale: boolean, down = false): string {
+  if (down) return "text-danger"
+  if (stale) return "text-warn"
+  if (ms === null) return "text-online"
+  return ms < 200 ? "text-online" : "text-warn"
 }
 
 function barToneBg(bar: StripBar): string {
   if (bar.ts === null) return "bg-muted-foreground/15"
   if (!bar.ok) return "bg-danger"
   if (bar.ms === null) return "bg-online/80"
-  if (bar.ms < 150) return "bg-online"
-  if (bar.ms <= 350) return "bg-warn"
-  return "bg-danger"
+  return bar.ms < 200 ? "bg-online" : "bg-warn"
 }
 
 function padBars(raw: StripBar[], slots: number): StripBar[] {
@@ -107,20 +107,26 @@ function SingleProbeStrip({ strip }: { strip: NormalizedStrip }) {
           <span
             className={cn(
               "size-1.5 shrink-0 rounded-full",
-              strip.stale
-                ? "bg-warn"
-                : strip.failRate >= 50
-                  ? "bg-danger"
-                  : strip.failRate > 0
-                    ? "bg-warn"
-                    : "bg-online",
+              strip.down || strip.failRate >= 50
+                ? "bg-danger"
+                : strip.stale || strip.failRate > 0
+                  ? "bg-warn"
+                  : "bg-online",
             )}
           />
           <span className="truncate font-medium text-foreground/90" title={strip.chain ? `${strip.title} · ${strip.chain}` : strip.title}>
             {strip.title}
           </span>
-          <span className={cn("shrink-0 font-semibold", latencyToneText(strip.latestMs, strip.stale))}>
-            {strip.stale || strip.latestMs === null ? "—" : `${Math.round(strip.latestMs)} ms`}
+          <span className={cn("shrink-0 font-semibold", latencyToneText(strip.latestMs, strip.stale, strip.down))}>
+            {strip.down
+              ? "失败"
+              : strip.stale
+                ? "已过期"
+                : strip.latestMs !== null
+                  ? `${Math.round(strip.latestMs)} ms`
+                  : strip.bars.some((b) => b.ts !== null && b.ok)
+                    ? "正常"
+                    : "—"}
           </span>
         </div>
         <span
@@ -208,6 +214,7 @@ export function FocusProbeStrip({
         chain: pm.chain || "",
         latestMs: isDown ? null : pm.last_ping_ms,
         stale: !isDown && (pm.stale || pm.last_status === "pending"),
+        down: isDown,
         failRate: computedFailRate,
         failLabel: "请求失败率",
         slots: 60,
@@ -223,12 +230,15 @@ export function FocusProbeStrip({
     for (const fp of focusProbes) {
       if (strips.length >= 2) break
       const bars = Array.isArray(fp.bars) ? fp.bars : []
+      const lastBar = bars.length > 0 ? bars[bars.length - 1] : null
+      const latestFailed = lastBar !== null && !lastBar.ok
       strips.push({
         key: `ping-${fp.task_id}`,
         title: fp.name,
         chain: fp.chain || "",
-        latestMs: fp.latest_ms,
+        latestMs: latestFailed ? null : fp.latest_ms,
         stale: false,
+        down: latestFailed,
         failRate: Number.isFinite(fp.fail_rate) ? fp.fail_rate : 0,
         failLabel: fp.kind === "http" ? "请求失败率" : "丢包率",
         slots: 24,

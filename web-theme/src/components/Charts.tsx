@@ -1884,6 +1884,7 @@ export function LatencyChart({
               className={cn("block w-full cursor-crosshair touch-pan-y overflow-hidden", compact ? "h-[206px]" : "h-[278px]")}
               onPointerDown={(e) => {
                 if (e.button !== 0 || timeline.length < 3) return
+                try { (e.currentTarget as Element).setPointerCapture(e.pointerId) } catch {}
                 const x = clampPlotX(pointerToSvgX(e, width), width)
                 setDragBox({ startX: x, currentX: x })
               }}
@@ -1895,7 +1896,8 @@ export function LatencyChart({
                 const near = nearestTimestamp(timeline, tsOfX(x))
                 setHoverTs(near ? near.ts : null)
               }}
-              onPointerUp={() => {
+              onPointerUp={(e) => {
+                try { (e.currentTarget as Element).releasePointerCapture(e.pointerId) } catch {}
                 if (!dragBox) return
                 if (Math.abs(dragBox.currentX - dragBox.startX) >= MIN_DRAG_PX) {
                   const next = clampZoomRange(tsOfX(dragBox.startX), tsOfX(dragBox.currentX), minTs, maxTs)
@@ -1908,8 +1910,7 @@ export function LatencyChart({
                 setHoverTs(null)
               }}
               onPointerLeave={() => {
-                setDragBox(null)
-                setHoverTs(null)
+                if (!dragBox) setHoverTs(null)
               }}
               onDblClick={() => setZoomRange(null)}
             >
@@ -2434,8 +2435,12 @@ export function E2EChart({
                 stroke-width={1}
                 stroke-dasharray="3 2"
               />
-              {activePoint.ok && activePoint.val !== null ? (
-                <circle cx={syncX} cy={yOf(activePoint.val)} r={3.8} fill={color} stroke="var(--card)" stroke-width={1.6} />
+              {activePoint.ok ? (
+                activePoint.val !== null ? (
+                  <circle cx={syncX} cy={yOf(activePoint.val)} r={3.8} fill={color} stroke="var(--card)" stroke-width={1.6} />
+                ) : (
+                  <circle cx={syncX} cy={baseY - 6} r={3.5} fill="var(--online)" stroke="var(--card)" stroke-width={1.5} />
+                )
               ) : (
                 <circle cx={syncX} cy={baseY - 6} r={4} fill="var(--danger)" fill-opacity={0.25} stroke="var(--danger)" stroke-width={1.4} />
               )}

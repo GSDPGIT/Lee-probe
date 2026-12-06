@@ -689,15 +689,16 @@ for (const sample of [
   await deletePushMonitor(7)
 
   const e2eDefault = pushMonitorE2EScript("https://probe.example.com/", "tok_e2e_1")
-  assert.ok(e2eDefault.includes('PUSH_URL="https://probe.example.com/api/push/tok_e2e_1"'))
-  assert.ok(e2eDefault.includes('TARGET="https://www.google.com/generate_204"'))
+  assert.ok(e2eDefault.includes("PUSH_URL='https://probe.example.com/api/push/tok_e2e_1'"))
+  assert.ok(e2eDefault.includes("TARGET='https://www.google.com/generate_204'"))
+  assert.ok(e2eDefault.includes("LC_ALL=C"))
   assert.ok(e2eDefault.includes("time_total"))
   assert.ok(e2eDefault.includes("?status=ok&ping=${MS}"))
   assert.ok(e2eDefault.includes("?status=fail&ping=${MS:-0}&msg=${MSG}"))
 
   const e2eCustom = pushMonitorE2EScript("https://probe.example.com", "/api/push/tok_e2e_2?status=ok", "https://api.openai.com/v1/models")
-  assert.ok(e2eCustom.includes('PUSH_URL="https://probe.example.com/api/push/tok_e2e_2"'))
-  assert.ok(e2eCustom.includes('TARGET="https://api.openai.com/v1/models"'))
+  assert.ok(e2eCustom.includes("PUSH_URL='https://probe.example.com/api/push/tok_e2e_2'"))
+  assert.ok(e2eCustom.includes("TARGET='https://api.openai.com/v1/models'"))
 
   const updateCall = logCalls.find((c) => c.url === "/api/push-monitors/7" && c.method === "PUT")
   assert.deepEqual(updateCall?.body, {

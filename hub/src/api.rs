@@ -5547,13 +5547,17 @@ pub async fn public_push_monitors(State(app): State<Shared>, headers: HeaderMap)
         return cors_public(answer(StatusCode::UNAUTHORIZED, "需要登录后查看"));
     }
     let authed_viewer = viewer.is_some();
+    let Ok(_permit) = HISTORY_GATE.try_acquire() else {
+        return cors_public(answer(StatusCode::SERVICE_UNAVAILABLE, "查询状态的请求太多，稍后再试"));
+    };
     let now = Utc::now().timestamp();
     let built = tokio::task::spawn_blocking(move || {
+        let full = viewer.is_some();
         let scope = match &viewer {
             Some(ViewerUser(meta)) if meta.role != "admin" => Some(meta),
             _ => None,
         };
-        app.db.public_push_monitors(now, scope)
+        app.db.public_push_monitors(now, full, scope)
     })
     .await;
     let res = match built.map_err(|e| anyhow::anyhow!(e)).and_then(|r| r) {
@@ -5614,13 +5618,22 @@ pub async fn push_heartbeat(
 ) -> Response {
     let status = match q.status.trim().to_ascii_lowercase().as_str() {
         "" | "ok" | "up" => "ok",
-        "fail" | "down" | "err" | "error" => "fail",
-        _ => "ok",
+        "fail" | "down" | "err" | "error" | "timeout" | "critical" => "fail",
+        _ => return cors_public(bad("status 仅支持 ok / fail")),
     };
     let ping = q.ping.map(|v| v.clamp(0, 600_000));
     let msg: String = q.msg.trim().chars().filter(|c| !c.is_control()).take(200).collect();
     let now = Utc::now().timestamp();
-    match app.db.record_push_ping(token.trim(), status, ping, &msg, now) {
+    let app_for_write = app.clone();
+    let tok_owned = token.trim().to_owned();
+    let msg_for_write = msg.clone();
+    let recorded = tokio::task::spawn_blocking(move || {
+        app_for_write.db.record_push_ping(&tok_owned, status, ping, &msg_for_write, now)
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!(e))
+    .and_then(|r| r);
+    match recorded {
         Ok(Some((m, prev_down, should_alert_fail))) => {
             if prev_down > 0 && status == "ok" && m.notify && app.db.get("notify_push").as_deref() != Some("off")
             {

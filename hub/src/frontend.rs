@@ -686,11 +686,18 @@ fn manifest(root: &Path, short: &str) -> Option<Theme> {
     if data.len() > 64 * 1024 {
         return None;
     }
-    let theme: Theme = serde_json::from_slice(&data)
+    let mut theme: Theme = serde_json::from_slice(&data)
         .inspect_err(|e| {
             tracing::warn!("{short}/theme.json is not a valid manifest; the theme is left out: {e}")
         })
         .ok()?;
+    let trimmed_url = theme.url.trim();
+    if !trimmed_url.is_empty()
+        && !trimmed_url.starts_with("https://")
+        && !trimmed_url.starts_with("http://")
+    {
+        theme.url.clear();
+    }
     (theme.short == short).then_some(theme)
 }
 

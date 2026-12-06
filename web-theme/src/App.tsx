@@ -464,25 +464,32 @@ export function App() {
   }, [publicPushMonitors])
 
   // Fetch live FX rates once on mount & poll focus probes + public push monitors every 60s
+  // (pauses when tab is hidden and preserves cached state on transient 503/network errors).
   useEffect(() => {
     if (statusSlug || closed) return
     let alive = true
     void fetchLiveRates()
 
     const pollExtras = () => {
+      if (typeof document !== "undefined" && document.hidden) return
       void fetchFocusProbes(24).then((res) => {
-        if (alive) setFocusProbes(res)
+        if (alive && res !== null) setFocusProbes(res)
       })
       void fetchPublicPushMonitors().then((res) => {
-        if (alive) setPublicPushMonitors(res)
+        if (alive && res !== null) setPublicPushMonitors(res)
       })
     }
 
     pollExtras()
     const timer = window.setInterval(pollExtras, 60_000)
+    const onVis = () => {
+      if (!document.hidden) pollExtras()
+    }
+    document.addEventListener("visibilitychange", onVis)
     return () => {
       alive = false
       window.clearInterval(timer)
+      document.removeEventListener("visibilitychange", onVis)
     }
   }, [statusSlug, closed])
 
@@ -1298,8 +1305,8 @@ export function App() {
                     targetCurrency={config.target_currency}
                     focusProbes={focusProbes[String(n.id)]}
                     pushMonitors={pushMonitorsByNode.get(n.id)}
-                    onOpen={(id) => openNode(id, "all")}
-                    onShare={(target) => openShare(target)}
+                    onOpen={openNode}
+                    onShare={openShare}
                     onWarmDetail={warmDetail}
                     onHoverEnter={handleCardHoverEnter}
                     onHoverLeave={handleCardHoverLeave}

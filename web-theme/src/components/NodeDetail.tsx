@@ -1116,22 +1116,22 @@ function E2EResponsePanel({
               "mt-1 text-base font-bold",
               isPending
                 ? "text-warn"
-                : activeMonitor.stale || isFailed || stats.latest === null
+                : activeMonitor.stale || isFailed
                   ? "text-danger"
-                  : stats.latest < 150
+                  : stats.latest === null || stats.latest < 200
                     ? "text-online"
-                    : stats.latest <= 350
-                      ? "text-warn"
-                      : "text-danger",
+                    : "text-warn",
             )}
           >
             {activeMonitor.stale
               ? "已过期"
               : isPending
                 ? "等待上报"
-                : stats.latest !== null && !isFailed
-                  ? `${Math.round(stats.latest)} ms`
-                  : "失败/超时"}
+                : isFailed
+                  ? "失败/超时"
+                  : stats.latest !== null
+                    ? `${Math.round(stats.latest)} ms`
+                    : "正常"}
           </div>
         </div>
         <div className="rounded-xl border border-border/70 bg-muted/25 px-3 py-2.5">

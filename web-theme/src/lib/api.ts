@@ -303,18 +303,20 @@ export function normalizeFocusProbes(raw: unknown): FocusProbesMap {
   return out
 }
 
-/** Fetches pinned per-node focus probes for home card micro-bars (`GET /api/nodes/focus-probes`). */
-export async function fetchFocusProbes(limit = 24): Promise<FocusProbesMap> {
+/** Fetches pinned per-node focus probes for home card micro-bars (`GET /api/nodes/focus-probes`).
+ *  Returns `null` on transient network/503 error so callers preserve cached probes. */
+export async function fetchFocusProbes(limit = 24): Promise<FocusProbesMap | null> {
   try {
     const raw = await api<Record<string, unknown>>(`/nodes/focus-probes?limit=${limit}`)
     return normalizeFocusProbes(raw)
   } catch {
-    return {}
+    return null
   }
 }
 
-/** Fetches public push monitors for the global key-link strip and node E2E telemetry. */
-export async function fetchPublicPushMonitors(): Promise<PublicPushMonitor[]> {
+/** Fetches public push monitors for the global key-link strip and node E2E telemetry.
+ *  Returns `null` on transient error so callers preserve cached monitors. */
+export async function fetchPublicPushMonitors(): Promise<PublicPushMonitor[] | null> {
   try {
     const raw = await api<unknown>("/push-monitors/public")
     if (Array.isArray(raw)) return raw as PublicPushMonitor[]
@@ -325,7 +327,7 @@ export async function fetchPublicPushMonitors(): Promise<PublicPushMonitor[]> {
     }
     return []
   } catch {
-    return []
+    return null
   }
 }
 

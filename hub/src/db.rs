@@ -3812,6 +3812,12 @@ impl Db {
                 let_waiters_in();
             }
         }
+        if !halted() {
+            let conn = self.conn();
+            pruned += conn
+                .prepare_cached("DELETE FROM push_sample WHERE ts < ?1")?
+                .execute([now.saturating_sub(7 * 86_400)])?;
+        }
         Ok(pruned)
     }
 
@@ -4480,14 +4486,30 @@ impl Db {
             node_ids.retain(|id| allowed.contains(id));
         }
 
-        let mut pinned_stmt = conn.prepare_cached(
-            "SELECT t.id, t.name, t.kind, t.chain, t.interval
-             FROM ping_task t
-             JOIN ping_node pn ON pn.task_id = t.id
-             WHERE pn.node_id = ?1 AND t.card_pin != 0
-             ORDER BY t.sort, t.id
-             LIMIT 1",
-        )?;
+        let visible_set: HashSet<i64> = node_ids.iter().copied().collect();
+        let mut pinned_by_node: HashMap<i64, (i64, String, String, String, i64)> = HashMap::new();
+        {
+            let mut pinned_stmt = conn.prepare_cached(
+                "SELECT pn.node_id, t.id, t.name, t.kind, t.chain, t.interval
+                 FROM ping_task t
+                 JOIN ping_node pn ON pn.task_id = t.id
+                 WHERE t.card_pin != 0
+                 ORDER BY t.sort, t.id",
+            )?;
+            let mut rows = pinned_stmt.query([])?;
+            while let Some(r) = rows.next()? {
+                let nid: i64 = r.get(0)?;
+                if visible_set.contains(&nid) {
+                    pinned_by_node.entry(nid).or_insert((
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ));
+                }
+            }
+        }
         let mut sample_stmt = conn.prepare_cached(
             "SELECT ts, latency FROM ping_record
              WHERE node_id = ?1 AND task_id = ?2
@@ -4497,12 +4519,7 @@ impl Db {
 
         let mut probes = serde_json::Map::new();
         for node_id in node_ids {
-            let task: Option<(i64, String, String, String, i64)> = pinned_stmt
-                .query_row([node_id], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
-                })
-                .optional()?;
-            let Some((task_id, name, kind, chain, interval)) = task else {
+            let Some((task_id, name, kind, chain, interval)) = pinned_by_node.remove(&node_id) else {
                 continue;
             };
             let mut samples: Vec<(i64, i64)> = sample_stmt
@@ -4517,7 +4534,8 @@ impl Db {
             } else {
                 (failed as f64 * 1000.0 / total as f64).round() / 10.0
             };
-            let latest_ms = samples.iter().rev().find(|(_, lat)| *lat >= 0).map(|(_, lat)| *lat);
+            // Reflect actual latest sample state: if the newest sample failed, latest_ms is None.
+            let latest_ms = samples.last().and_then(|&(_, lat)| (lat >= 0).then_some(lat));
             let bars: Vec<serde_json::Value> = samples
                 .iter()
                 .map(|&(ts, lat)| {
@@ -6751,10 +6769,18 @@ impl Db {
     pub fn public_push_monitors(
         &self,
         now: i64,
+        full: bool,
         allowed_groups: Option<&SessionMeta>,
     ) -> Result<Vec<serde_json::Value>> {
         let mut reader = self.reader();
         let conn = reader.transaction()?;
+        let public_nodes: HashSet<i64> = if full {
+            HashSet::new()
+        } else {
+            conn.prepare_cached("SELECT id FROM node WHERE public != 0")?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?
+        };
         let monitors: Vec<PushMonitorRow> = {
             let mut stmt = conn.prepare_cached(
                 "SELECT id, name, token_enc, group_name, interval_secs, grace_secs, last_push_at,
@@ -6776,7 +6802,9 @@ impl Db {
         )?;
         let mut hour_stmt = conn.prepare_cached(
             "SELECT ok, ping_ms FROM push_sample
-             WHERE monitor_id = ?1 AND ts >= ?2",
+             WHERE monitor_id = ?1 AND ts >= ?2
+             ORDER BY ts DESC
+             LIMIT 3600",
         )?;
         let since_1h = now.saturating_sub(3_600);
 
@@ -6799,24 +6827,13 @@ impl Db {
 
             let stale = m.last_push_at > 0
                 && now.saturating_sub(m.last_push_at) > m.interval_secs.saturating_add(m.grace_secs);
+            let visible_node_id = m.node_id.filter(|nid| full || public_nodes.contains(nid));
             let samples: Vec<serde_json::Value> = recent
-                .iter()
-                .map(|(ts, ok, ping_ms, msg)| {
-                    serde_json::json!({
-                        "ts": ts,
-                        "ok": ok,
-                        "ping_ms": ping_ms,
-                        "msg": msg,
-                    })
-                })
-                .collect();
-            let bars: Vec<serde_json::Value> = recent
                 .into_iter()
                 .map(|(ts, ok, ping_ms, msg)| {
                     serde_json::json!({
                         "ts": ts,
                         "ok": ok,
-                        "ms": ping_ms,
                         "ping_ms": ping_ms,
                         "msg": msg,
                     })
@@ -6827,7 +6844,7 @@ impl Db {
                 "id": m.id,
                 "name": m.name,
                 "group_name": m.group_name,
-                "node_id": m.node_id,
+                "node_id": visible_node_id,
                 "chain": m.chain,
                 "interval_secs": m.interval_secs,
                 "grace_secs": m.grace_secs,
@@ -6843,7 +6860,6 @@ impl Db {
                 "avg_ms_1h": avg_ms_1h,
                 "p99_ms_1h": p99_ms_1h,
                 "samples": samples,
-                "bars": bars,
             }));
         }
         Ok(out)
@@ -6851,7 +6867,8 @@ impl Db {
 
     /// Time-windowed history and latency/loss statistics for one push monitor.
     /// Returns `None` if missing or private when `allow_private` is `false`.
-    /// Never exposes `token` or `push_url`.
+    /// Never exposes `token` or `push_url`. Caps & downsamples large ranges to
+    /// protect memory on constrained hubs.
     pub fn push_monitor_history(
         &self,
         id: i64,
@@ -6859,6 +6876,9 @@ impl Db {
         now: i64,
         allow_private: bool,
     ) -> Result<Option<serde_json::Value>> {
+        const MAX_RAW_ROWS: i64 = 15_000;
+        const MAX_RETURNED_POINTS: usize = 720;
+
         let hours = hours.clamp(1, 168);
         let since = now.saturating_sub(hours * 3_600);
         let mut reader = self.reader();
@@ -6878,16 +6898,18 @@ impl Db {
         if !allow_private && !m.public {
             return Ok(None);
         }
-        let rows: Vec<(i64, bool, Option<i64>, String)> = conn
+        let mut rows: Vec<(i64, bool, Option<i64>, String)> = conn
             .prepare_cached(
                 "SELECT ts, ok, ping_ms, msg FROM push_sample
                  WHERE monitor_id = ?1 AND ts >= ?2
-                 ORDER BY ts ASC",
+                 ORDER BY ts DESC
+                 LIMIT ?3",
             )?
-            .query_map(params![id, since], |r| {
+            .query_map(params![id, since, MAX_RAW_ROWS], |r| {
                 Ok((r.get(0)?, r.get::<_, i64>(1)? != 0, r.get(2)?, r.get(3)?))
             })?
             .collect::<rusqlite::Result<_>>()?;
+        rows.reverse();
 
         let stat_pairs: Vec<(bool, Option<i64>)> = rows.iter().map(|&(_, ok, ms, _)| (ok, ms)).collect();
         let (fail_rate, avg_ms, p99_ms, min_ms, max_ms) = push_sample_stats(&stat_pairs);
@@ -6896,7 +6918,33 @@ impl Db {
             .rev()
             .find_map(|&(_, ok, ms, _)| if ok { ms.filter(|&v| v >= 0) } else { None });
         let count = rows.len();
-        let samples_json: Vec<serde_json::Value> = rows
+
+        // Downsample cleanly when raw samples exceed MAX_RETURNED_POINTS, preserving failure points.
+        let plotted: Vec<(i64, bool, Option<i64>, String)> = if rows.len() <= MAX_RETURNED_POINTS {
+            rows
+        } else {
+            let chunk_size = rows.len().div_ceil(MAX_RETURNED_POINTS).max(1);
+            rows.chunks(chunk_size)
+                .filter_map(|chunk| {
+                    if let Some(fail_pt) = chunk.iter().find(|p| !p.1) {
+                        return Some(fail_pt.clone());
+                    }
+                    let last = chunk.last()?;
+                    let mut sum = 0i64;
+                    let mut n = 0i64;
+                    for p in chunk {
+                        if let Some(v) = p.2.filter(|&v| v >= 0) {
+                            sum = sum.saturating_add(v);
+                            n += 1;
+                        }
+                    }
+                    let avg = (n > 0).then_some(sum / n);
+                    Some((last.0, true, avg, last.3.clone()))
+                })
+                .collect()
+        };
+
+        let samples_json: Vec<serde_json::Value> = plotted
             .into_iter()
             .map(|(ts, ok, ping_ms, msg)| {
                 serde_json::json!({
@@ -6909,13 +6957,24 @@ impl Db {
             .collect();
         let stale = m.last_push_at > 0
             && now.saturating_sub(m.last_push_at) > m.interval_secs.saturating_add(m.grace_secs);
+        let visible_node_id = if allow_private {
+            m.node_id
+        } else {
+            m.node_id.filter(|&nid| {
+                conn.prepare_cached("SELECT public FROM node WHERE id = ?1")
+                    .ok()
+                    .and_then(|mut s| s.query_row([nid], |r| r.get::<_, i64>(0)).optional().ok())
+                    .flatten()
+                    .is_some_and(|p| p != 0)
+            })
+        };
 
         Ok(Some(serde_json::json!({
             "monitor": {
                 "id": m.id,
                 "name": m.name,
                 "group_name": m.group_name,
-                "node_id": m.node_id,
+                "node_id": visible_node_id,
                 "chain": m.chain,
                 "public": m.public,
                 "interval_secs": m.interval_secs,
@@ -6943,12 +7002,22 @@ impl Db {
         })))
     }
 
-    pub fn set_push_monitor_down(&self, id: i64, down_since: i64, status: &str) -> Result<()> {
-        self.conn().execute(
-            "UPDATE push_monitor SET down_since = ?2, last_status = ?3 WHERE id = ?1",
-            params![id, down_since, status],
+    /// Optimistically marks a push monitor down only when its `last_push_at` has
+    /// not advanced since the sweep read it and `down_since` is still 0.
+    pub fn set_push_monitor_down(
+        &self,
+        id: i64,
+        expected_last_push_at: i64,
+        down_since: i64,
+        status: &str,
+    ) -> Result<bool> {
+        let changed = self.conn().execute(
+            "UPDATE push_monitor
+             SET down_since = ?3, last_status = ?4
+             WHERE id = ?1 AND last_push_at = ?2 AND down_since = 0",
+            params![id, expected_last_push_at, down_since, status],
         )?;
-        Ok(())
+        Ok(changed > 0)
     }
 
     pub fn delete_push_monitor(&self, id: i64) -> Result<bool> {
@@ -10942,14 +11011,14 @@ mod tests {
         }
 
         let now = base + 500;
-        let pub_list = db.public_push_monitors(now, None).unwrap();
+        let pub_list = db.public_push_monitors(now, false, None).unwrap();
         assert_eq!(pub_list.len(), 1, "only public=1 monitors appear in public list");
         let item = &pub_list[0];
         assert_eq!(item["id"], pub_id);
         assert_eq!(item["chain"], "GZ -> HK -> JP");
         assert_eq!(item["node_id"], node_id);
         assert_eq!(item["stale"], false);
-        assert_eq!(item["bars"].as_array().unwrap().len(), 9);
+        assert_eq!(item["samples"].as_array().unwrap().len(), 9);
         assert!(item.get("token").is_none(), "public list must never leak token");
         assert!(item.get("push_url").is_none(), "public list must never leak push_url");
         assert!(!item.to_string().contains(&pub_tok));
