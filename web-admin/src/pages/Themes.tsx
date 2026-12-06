@@ -30,6 +30,82 @@ type Theme = {
   preview: boolean
 }
 
+type PaletteMeta = {
+  id: string
+  name: string
+  swatch: readonly [string, string, string]
+}
+
+const DEFAULT_THEME_PALETTES: Record<string, readonly PaletteMeta[]> = {
+  bento: [
+    { id: "p1", name: "极光靛蓝", swatch: ["#f4f6fb", "#3b82f6", "#10b981"] },
+    { id: "p2", name: "奶油暖纸", swatch: ["#f7f3eb", "#d97745", "#5a8f69"] },
+    { id: "p3", name: "翡翠森屿", swatch: ["#eff7f3", "#059669", "#14b8a6"] },
+    { id: "p4", name: "曜石黑金", swatch: ["#0d0d10", "#d4af37", "#f5d77f"] },
+    { id: "p5", name: "樱花绯红", swatch: ["#fdf2f5", "#e11d48", "#fb7185"] },
+    { id: "p6", name: "暮光紫罗兰", swatch: ["#f5f3ff", "#7c3aed", "#a78bfa"] },
+  ],
+  nezha: [
+    { id: "p1", name: "经典海蓝", swatch: ["#f0f5fc", "#2563eb", "#38bdf8"] },
+    { id: "p2", name: "深海青碧", swatch: ["#eef8f9", "#0891b2", "#2dd4bf"] },
+    { id: "p3", name: "丹霞琥珀", swatch: ["#fdf6ee", "#d97706", "#f59e0b"] },
+    { id: "p4", name: "极夜石墨", swatch: ["#14161a", "#64748b", "#94a3b8"] },
+    { id: "p5", name: "翠竹清风", swatch: ["#f0f8f2", "#16a34a", "#4ade80"] },
+    { id: "p6", name: "玫瑰陶红", swatch: ["#fcf2f3", "#be123c", "#f43f5e"] },
+  ],
+  komari: [
+    { id: "p1", name: "灵动天青", swatch: ["#f0f9ff", "#0284c7", "#38bdf8"] },
+    { id: "p2", name: "薰衣草雾", swatch: ["#f6f3ff", "#8b5cf6", "#c084fc"] },
+    { id: "p3", name: "蜜桃珊瑚", swatch: ["#fff4f0", "#f97316", "#fb7185"] },
+    { id: "p4", name: "薄荷苏打", swatch: ["#ecfdf5", "#10b981", "#34d399"] },
+    { id: "p5", name: "星夜靛紫", swatch: ["#111322", "#6366f1", "#a855f7"] },
+    { id: "p6", name: "鎏金黑曜", swatch: ["#12100e", "#eab308", "#f59e0b"] },
+  ],
+  terminal: [
+    { id: "p1", name: "矩阵磷绿", swatch: ["#0d1512", "#22c55e", "#4ade80"] },
+    { id: "p2", name: "琥珀示波", swatch: ["#14110b", "#f59e0b", "#fbbf24"] },
+    { id: "p3", name: "赛博霓虹青", swatch: ["#0b1120", "#06b6d4", "#22d3ee"] },
+    { id: "p4", name: "告警赤红", swatch: ["#170d0e", "#ef4444", "#fb7185"] },
+    { id: "p5", name: "冰川冷白", swatch: ["#f1f5f9", "#0f172a", "#3b82f6"] },
+    { id: "p6", name: "德古拉紫", swatch: ["#15121f", "#a855f7", "#f472b6"] },
+  ],
+  glass: [
+    { id: "p1", name: "琉璃极光", swatch: ["#eef2ff", "#8b5cf6", "#06b6d4"] },
+    { id: "p2", name: "冰川晴空", swatch: ["#ecfeff", "#0ea5e9", "#60a5fa"] },
+    { id: "p3", name: "晚霞珊瑚", swatch: ["#fff1f2", "#f43f5e", "#fb923c"] },
+    { id: "p4", name: "幻彩紫晶", swatch: ["#faf5ff", "#a855f7", "#ec4899"] },
+    { id: "p5", name: "碧海晴波", swatch: ["#f0fdfa", "#14b8a6", "#38bdf8"] },
+    { id: "p6", name: "暗夜水银", swatch: ["#101318", "#94a3b8", "#e2e8f0"] },
+  ],
+  editorial: [
+    { id: "p1", name: "纯粹黑白", swatch: ["#fafafa", "#171717", "#525252"] },
+    { id: "p2", name: "瑞士国际红", swatch: ["#faf9f7", "#dc2626", "#171717"] },
+    { id: "p3", name: "克莱因蓝", swatch: ["#f7f9fc", "#1d4ed8", "#3b82f6"] },
+    { id: "p4", name: "橄榄纪事", swatch: ["#f8f9f5", "#4d7c0f", "#65a30d"] },
+    { id: "p5", name: "焦糖复古", swatch: ["#faf6f0", "#b45309", "#d97706"] },
+    { id: "p6", name: "午夜青灰", swatch: ["#f4f6f8", "#334155", "#0284c7"] },
+  ],
+}
+
+const NON_EMPTY_STRING_KEYS = new Set(["probe_placeholder_title", "probe_placeholder_label"])
+
+function PaletteOptionContent({ palette }: { palette: PaletteMeta }) {
+  return (
+    <span className="inline-flex items-center gap-2">
+      <span className="inline-flex shrink-0 items-center gap-0.5" aria-hidden="true">
+        {palette.swatch.map((color, idx) => (
+          <span
+            key={idx}
+            className="size-2.5 rounded-full border border-black/15 dark:border-white/20"
+            style={{ backgroundColor: color }}
+          />
+        ))}
+      </span>
+      <span>{`${palette.id} · ${palette.name}`}</span>
+    </span>
+  )
+}
+
 // 主题在 theme.json 里声明的设置。hub 只存与默认值不同的项，其余由主题用自己的默认值补上，
 // 所以主题作者日后改了某个默认值，没动过这一项的站点会跟着变。
 //
@@ -46,7 +122,15 @@ function ThemeSettings({ theme, saved, onClose }: {
   const large = fields.length > 6
   const paged = large && sections.length > 1
   const [current, setCurrent] = useState(0)
-  const [values, setValues] = useState(() => configValues(fields, saved))
+  const [values, setValues] = useState(() => {
+    const initial = configValues(fields, saved)
+    for (const f of fields) {
+      if (NON_EMPTY_STRING_KEYS.has(f.key) && typeof initial[f.key] === "string" && !(initial[f.key] as string).trim()) {
+        initial[f.key] = f.default
+      }
+    }
+    return initial
+  })
   // What the save builds on. Keys the form does not declare are kept, except
   // after 恢复默认: that also clears them, the only way from the panel to drop
   // a value, publicly readable, left by a field the theme has since removed.
@@ -59,6 +143,14 @@ function ThemeSettings({ theme, saved, onClose }: {
   const typed = (f: ConfigField) =>
     f.type !== "number" ? values[f.key] : values[f.key] === "" ? NaN : Number(values[f.key])
   const differs = (f: ConfigField) => typed(f) !== f.default
+  const hasLayoutField = fields.some((f) => f.key === "layout")
+  const hasSkinField = fields.some((f) => f.key === "skin")
+  const activeLayout =
+    typeof values.layout === "string" && values.layout in DEFAULT_THEME_PALETTES ? values.layout : "bento"
+  const paletteByValue =
+    theme.short === "default"
+      ? new Map(DEFAULT_THEME_PALETTES[activeLayout].map((palette) => [palette.id, palette]))
+      : null
 
   async function save(e: React.FormEvent) {
     e.preventDefault()
@@ -76,9 +168,23 @@ function ThemeSettings({ theme, saved, onClose }: {
     }
     setSaving(true)
     try {
+      const normalized = Object.fromEntries(
+        fields.map((f) => {
+          const val = typed(f)
+          if (NON_EMPTY_STRING_KEYS.has(f.key) && typeof val === "string") {
+            const trimmed = val.trim()
+            return [f.key, trimmed === "" ? f.default : trimmed]
+          }
+          return [f.key, val]
+        }),
+      )
+      const next = configOverrides(fields, base, normalized)
+      if (hasLayoutField && !hasSkinField) {
+        delete next.skin
+      }
       await api(`/themes/${theme.short}/config`, {
         method: "PUT",
-        body: JSON.stringify(configOverrides(fields, base, Object.fromEntries(fields.map((f) => [f.key, typed(f)])))),
+        body: JSON.stringify(next),
       })
       toast.success("主题设置已保存，公开页刷新后生效")
       onClose()
@@ -89,44 +195,75 @@ function ThemeSettings({ theme, saved, onClose }: {
     }
   }
 
-  const input = (field: ConfigField) =>
-    field.type === "boolean" ? (
+  const input = (field: ConfigField) => {
+    const fieldPaletteMap = field.key === "palette" ? paletteByValue : null
+    const selectedPalette = fieldPaletteMap ? fieldPaletteMap.get(String(values[field.key])) : undefined
+    return field.type === "boolean" ? (
       <OptionRow key={field.key} title={label(field)} hint={field.help} toggle>
         <Switch checked={values[field.key] as boolean} onCheckedChange={(v) => set(field.key, v)} />
       </OptionRow>
     ) : (
       <Field key={field.key} label={label(field)} hint={field.help} className={large && field.type === "text" ? "sm:col-span-2" : ""}>
         {field.type === "text" ? (
-          <textarea
-            rows={4}
-            className={`${TEXT_BOX} text-sm`}
-            value={values[field.key] as string}
-            onChange={(e) => set(field.key, e.target.value)}
-          />
+          field.key === "custom_css" ? (
+            <textarea
+              rows={8}
+              spellCheck={false}
+              className={`${TEXT_BOX} font-mono text-xs`}
+              placeholder={"/* 例如：自定义卡片圆角或字体\n.surface { border-radius: 14px; } */"}
+              value={values[field.key] as string}
+              onChange={(e) => set(field.key, e.target.value)}
+            />
+          ) : (
+            <textarea
+              rows={4}
+              className={`${TEXT_BOX} text-sm`}
+              value={values[field.key] as string}
+              onChange={(e) => set(field.key, e.target.value)}
+            />
+          )
         ) : field.type === "select" ? (
           <Select value={values[field.key] as string} onValueChange={(v) => set(field.key, v)}>
-            <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+            <SelectTrigger className="w-full">
+              {selectedPalette ? (
+                <SelectValue>
+                  <PaletteOptionContent palette={selectedPalette} />
+                </SelectValue>
+              ) : (
+                <SelectValue />
+              )}
+            </SelectTrigger>
             <SelectContent position="popper">
-              {field.options!.map((o) => (
-                <SelectItem key={o.value} value={o.value}>{o.label || o.value}</SelectItem>
-              ))}
+              {field.options!.map((o) => {
+                const paletteMeta = fieldPaletteMap?.get(o.value)
+                return (
+                  <SelectItem key={o.value} value={o.value}>
+                    {paletteMeta ? <PaletteOptionContent palette={paletteMeta} /> : (o.label || o.value)}
+                  </SelectItem>
+                )
+              })}
             </SelectContent>
           </Select>
         ) : field.type === "number" ? (
           <Input
             type="number"
             required
-            step="any"
+            step={typeof field.step === "number" && field.step > 0 ? field.step : "any"}
             min={field.min}
             max={field.max}
             value={String(values[field.key])}
             onChange={(e) => set(field.key, e.target.value)}
           />
         ) : (
-          <Input value={values[field.key] as string} onChange={(e) => set(field.key, e.target.value)} />
+          <Input
+            spellCheck={field.key === "wallpaper_url" ? false : undefined}
+            value={values[field.key] as string}
+            onChange={(e) => set(field.key, e.target.value)}
+          />
         )}
       </Field>
     )
+  }
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>

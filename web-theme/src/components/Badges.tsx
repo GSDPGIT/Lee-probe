@@ -492,10 +492,14 @@ export function BillingBadges({
   node,
   targetCurrency,
   compact = false,
+  showFreeBadge = false,
+  fullRow = false,
 }: {
   node: Node
   targetCurrency: TargetCurrency
   compact?: boolean
+  showFreeBadge?: boolean
+  fullRow?: boolean
 }) {
   useLiveRates()
   const days = expiresIn(node)
@@ -503,12 +507,62 @@ export function BillingBadges({
   const annualTarget = monthlyCost(node, targetCurrency) * 12
   const hasPrice = node.price > 0
   const billingTip = [
-    hasPrice ? `原价: ${money(node.price, node.currency)}/${cycleShort(node.billing_cycle)}` : "",
+    hasPrice ? `原价: ${money(node.price, node.currency)}/${cycleShort(node.billing_cycle)}` : "免费 / 未定价",
     annualTarget > 0 ? `折算年费: ${shortMoney(annualTarget, targetCurrency)}/年` : "",
     rem !== null && rem > 0 ? `剩余价值: ${shortMoney(rem, targetCurrency)}` : "",
   ]
     .filter(Boolean)
     .join(" · ")
+
+  const expiryEl =
+    days === null ? (
+      <span className="rounded bg-muted/50 px-1.5 py-0.5 text-muted-foreground" title="长期有效 / 永不到期">
+        {FOREVER}
+      </span>
+    ) : days < 0 ? (
+      <span className="rounded bg-danger/12 px-1.5 py-0.5 font-medium text-danger ring-1 ring-inset ring-danger/25">
+        已过期 {-days}天
+      </span>
+    ) : (
+      <span
+        className={cn(
+          "rounded px-1.5 py-0.5",
+          days <= 7
+            ? "bg-warn/14 font-medium text-warn ring-1 ring-inset ring-warn/30"
+            : "bg-muted/50 text-muted-foreground",
+        )}
+      >
+        {days === 0 ? "今日到期" : `${days}天`}
+      </span>
+    )
+
+  if (fullRow) {
+    return (
+      <div
+        className="tnum flex w-full items-center justify-between gap-1.5 text-[11px]"
+        title={billingTip || undefined}
+      >
+        <div className="flex min-w-0 flex-wrap items-center gap-1">
+          {hasPrice ? (
+            <span className="rounded bg-muted/75 px-1.5 py-0.5 text-muted-foreground">
+              {shortMoney(node.price, node.currency)}/{cycleShort(node.billing_cycle)}
+            </span>
+          ) : showFreeBadge ? (
+            <span className="rounded bg-muted/65 px-1.5 py-0.5 text-muted-foreground/85">免费</span>
+          ) : null}
+          {rem !== null && rem > 0 && (
+            <span
+              title={billingTip || `按当前周期剩余天数折算为 ${targetCurrency} 的剩余价值`}
+              className="rounded bg-online/10 px-1.5 py-0.5 font-medium text-online ring-1 ring-inset ring-online/20"
+            >
+              剩 {shortMoney(rem, targetCurrency)}
+            </span>
+          )}
+        </div>
+        <div className="shrink-0">{expiryEl}</div>
+      </div>
+    )
+  }
 
   return (
     <div className="tnum flex flex-wrap items-center justify-end gap-1 text-[11px]" title={billingTip || undefined}>
@@ -516,6 +570,9 @@ export function BillingBadges({
         <span className="rounded bg-muted/75 px-1.5 py-0.5 text-muted-foreground">
           {shortMoney(node.price, node.currency)}/{cycleShort(node.billing_cycle)}
         </span>
+      )}
+      {!compact && !hasPrice && showFreeBadge && (
+        <span className="rounded bg-muted/65 px-1.5 py-0.5 text-muted-foreground/85">免费</span>
       )}
       {rem !== null && rem > 0 && (
         <span
@@ -525,26 +582,7 @@ export function BillingBadges({
           剩 {shortMoney(rem, targetCurrency)}
         </span>
       )}
-      {days === null ? (
-        <span className="px-1 text-muted-foreground" title="长期有效 / 永不到期">
-          {FOREVER}
-        </span>
-      ) : days < 0 ? (
-        <span className="rounded bg-danger/12 px-1.5 py-0.5 font-medium text-danger ring-1 ring-inset ring-danger/25">
-          已过期 {-days}天
-        </span>
-      ) : (
-        <span
-          className={cn(
-            "rounded px-1.5 py-0.5",
-            days <= 7
-              ? "bg-warn/14 font-medium text-warn ring-1 ring-inset ring-warn/30"
-              : "text-muted-foreground",
-          )}
-        >
-          {days === 0 ? "今日到期" : `${days}天`}
-        </span>
-      )}
+      {expiryEl}
     </div>
   )
 }

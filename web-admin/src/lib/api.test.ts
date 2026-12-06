@@ -1,5 +1,6 @@
 /// <reference types="node" />
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import {
   api,
   ApiError,
@@ -28,6 +29,7 @@ import {
   deleteStatusSubscriber,
   deleteUser,
   exportGitops,
+  fetchFxRates,
   fits,
   gbOf,
   getVapidPublicKey,
@@ -37,7 +39,9 @@ import {
   ifaceSpec,
   importGitops,
   inGroup,
+  isDomesticOrHkNode,
   keepOrder,
+  LEGACY_SKIN_MAP,
   listDdnsRules,
   listDomainWatches,
   listPushMonitors,
@@ -67,7 +71,7 @@ import {
   updateUser,
   upload,
 } from "./api.ts"
-import { addMonths, bytes, clockSeconds, clockTime, cycleLabel, estimateMonthlySpend, hubZoneName, rate, utcOffset, zoneOffset } from "./format.ts"
+import { addMonths, bytes, clockSeconds, clockTime, cycleLabel, cycleMonths, estimateMonthlySpend, hubZoneName, rate, utcOffset, zoneOffset } from "./format.ts"
 import { encodeQr, qrSvgPath } from "./qr.ts"
 import { NOTIFY_BASE_RULES, NOTIFY_RESOURCE_RULES, normalizeNotifyPatch } from "./settings.ts"
 import { fromBase64Url, toBase64Url } from "./webauthn.ts"
@@ -367,8 +371,101 @@ assert.equal(cycleLabel("6m"), "6月")
     { price: 10, currency: "USD", billing_cycle: "monthly" },
     { price: 27.5, currency: "CNY", billing_cycle: "monthly" },
   ])
-  assert.equal(mixed.totalText, "≈ ¥100.00/月")
+  assert.equal(mixed.totalText, "≈ ¥99.90/月")
   assert.ok(mixed.breakdownText.includes("US$10.00") && mixed.breakdownText.includes("¥27.50"))
+  assert.ok(mixed.rateHint?.includes("参考汇率"))
+
+  // "RMB" normalizes to "CNY" so CNY+RMB fleets stay single-currency and mixed fleets convert cleanly.
+  const rmbMerged = estimateMonthlySpend([
+    { price: 30, currency: "RMB", billing_cycle: "monthly" },
+    { price: 120, currency: "CNY", billing_cycle: "yearly" },
+  ])
+  assert.equal(rmbMerged.totalText, "¥40.00/月")
+  assert.equal(rmbMerged.recurringCount, 2)
+  assert.equal(rmbMerged.rateHint, undefined)
+
+  const rmbMixed = estimateMonthlySpend([
+    { price: 10, currency: "USD", billing_cycle: "monthly" },
+    { price: 27.6, currency: "rmb", billing_cycle: "monthly" },
+  ])
+  assert.equal(rmbMixed.totalText, "≈ ¥100.00/月")
+  assert.ok(rmbMixed.breakdownText.includes("¥27.60"))
+
+  // rateSource: "fallback" must label 参考汇率 even when usdRates is provided; "cache"/"live" label 实时汇率.
+  const fallbackRated = estimateMonthlySpend(
+    [
+      { price: 10, currency: "USD", billing_cycle: "monthly" },
+      { price: 27.6, currency: "CNY", billing_cycle: "monthly" },
+    ],
+    "CNY",
+    { USD: 1, CNY: 7.24 },
+    "fallback",
+  )
+  assert.equal(fallbackRated.totalText, "≈ ¥100.00/月")
+  assert.equal(fallbackRated.rateHint, "参考汇率 1 USD ≈ ¥7.24")
+
+  const cacheRated = estimateMonthlySpend(
+    [
+      { price: 10, currency: "USD", billing_cycle: "monthly" },
+      { price: 30, currency: "CNY", billing_cycle: "monthly" },
+    ],
+    "CNY",
+    { USD: 1, CNY: 7.0 },
+    "cache",
+  )
+  assert.equal(cacheRated.totalText, "≈ ¥100.00/月")
+  assert.equal(cacheRated.rateHint, "实时汇率 1 USD ≈ ¥7.00")
+
+  // Unknown currency must NOT be multiplied by TO_CNY.USD (7.24x) and should be flagged cleanly.
+  const unknownCurrency = estimateMonthlySpend(
+    [
+      { price: 10, currency: "USD", billing_cycle: "monthly" },
+      { price: 100, currency: "XYZ", billing_cycle: "monthly" },
+    ],
+    "CNY",
+  )
+  assert.equal(unknownCurrency.totalText, "≈ ¥72.40/月")
+  assert.match(unknownCurrency.breakdownText, /XYZ\s+100\.00/)
+  assert.ok(unknownCurrency.breakdownText.includes("另含未换算币种"))
+
+  // cycleMonths("0m") must return NaN and NOT be miscounted as a one-off ("once") plan.
+  assert.ok(Number.isNaN(cycleMonths("0m")))
+  assert.equal(cycleMonths("once"), 0)
+  assert.equal(cycleMonths("6m"), 6)
+  const zeroMonth = estimateMonthlySpend([{ price: 50, currency: "CNY", billing_cycle: "0m" }])
+  assert.equal(zeroMonth.totalText, "免费")
+  assert.equal(zeroMonth.onceCount, 0)
+  assert.equal(zeroMonth.recurringCount, 0)
+
+  // Live USD-based FX rates match public page to the penny and clarify excluded `once` nodes.
+  const liveMixed = estimateMonthlySpend(
+    [
+      { price: 83.9, currency: "USD", billing_cycle: "yearly" },
+      { price: 2114.41, currency: "CNY", billing_cycle: "yearly" },
+      { price: 99, currency: "USD", billing_cycle: "once" },
+    ],
+    "CNY",
+    { USD: 1, CNY: 6.685924 },
+    "live",
+  )
+  assert.equal(liveMixed.totalText, "≈ ¥222.95/月")
+  assert.equal(liveMixed.recurringCount, 2)
+  assert.equal(liveMixed.onceCount, 1)
+  assert.ok(liveMixed.breakdownText.includes("US$6.99"))
+  assert.ok(liveMixed.breakdownText.includes("¥176.20"))
+  assert.ok(liveMixed.breakdownText.includes("1台买断不计月费"))
+  assert.equal(liveMixed.rateHint, "实时汇率 1 USD ≈ ¥6.69")
+
+  // Regional helper for Ping quick-select (`CN`/`HK`/`MO` vs overseas, with `country_pin` override).
+  for (const code of ["CN", "cn", " HK ", "MO"]) {
+    assert.equal(isDomesticOrHkNode({ country: code }), true, code)
+  }
+  for (const code of ["US", "JP", "SG", "TW", "KR", ""]) {
+    assert.equal(isDomesticOrHkNode({ country: code }), false, code || "(empty)")
+  }
+  assert.equal(isDomesticOrHkNode({ country: "US", country_pin: "HK" }), true)
+  assert.equal(isDomesticOrHkNode({ country: "CN", country_pin: "JP" }), false)
+  assert.equal(isDomesticOrHkNode({ country: "CN", country_pin: "   " }), true)
 }
 
 // Contract 2.5: multi-dimensional alert threshold validation & normalization.
@@ -398,9 +495,10 @@ assert.equal(cycleLabel("6m"), "6月")
   assert.ok(resBadCert.error?.includes("HTTPS 证书"))
 }
 
-// Contract 2.7: flagship theme.json config schema compatibility.
+// Contract 2.7: flagship theme.json config schema compatibility (all 6 types: title, select, boolean, number, string, text).
 {
   const themeSchema = [
+    { type: "title", label: "视觉与布局" },
     { key: "show_summary", type: "boolean", default: true },
     {
       key: "default_view",
@@ -415,17 +513,68 @@ assert.equal(cycleLabel("6m"), "6月")
       default: "CNY",
       options: [{ value: "CNY" }, { value: "USD" }, { value: "EUR" }, { value: "HKD" }, { value: "JPY" }, { value: "GBP" }],
     },
+    { key: "probe_strip_bars", type: "number", default: 24, min: 12, max: 60, step: 1 },
+    { type: "title", label: "外观与自定义" },
+    { key: "wallpaper_url", type: "string", default: "" },
+    { key: "probe_placeholder_title", type: "string", default: "OpenAI 响应" },
+    { key: "probe_placeholder_label", type: "string", default: "关闭" },
     { key: "notice", type: "text", default: "" },
+    { key: "custom_css", type: "text", default: "" },
   ]
+  const formEntries = configForm(themeSchema)
+  const sections = configSections(formEntries)
+  assert.equal(sections.length, 2)
+  assert.equal(sections[0].label, "视觉与布局")
+  assert.equal(sections[1].label, "外观与自定义")
   const fields = configFields(themeSchema)
-  assert.equal(fields.length, 5)
-  assert.deepEqual(configValues(fields, { default_view: "matrix", target_currency: "USD" }), {
+  assert.equal(fields.length, 10)
+  assert.deepEqual(configValues(fields, { default_view: "matrix", target_currency: "USD", custom_css: ".card{}" }), {
     show_summary: true,
     default_view: "matrix",
     show_billing: true,
     target_currency: "USD",
+    probe_strip_bars: 24,
+    wallpaper_url: "",
+    probe_placeholder_title: "OpenAI 响应",
+    probe_placeholder_label: "关闭",
     notice: "",
+    custom_css: ".card{}",
   })
+}
+
+// Real ../web-theme/theme.json contract: ZERO fields dropped, all 4 sections & 27 fields parsed,
+// and legacy `skin` migrates cleanly on load & is stripped on save.
+{
+  const realTheme = JSON.parse(
+    readFileSync(new URL("../../../web-theme/theme.json", import.meta.url), "utf8"),
+  ) as { config: unknown[] }
+  const realForm = configForm(realTheme.config)
+  assert.equal(realForm.length, realTheme.config.length, "configForm must drop ZERO entries from real web-theme/theme.json")
+  const realSections = configSections(realForm)
+  assert.equal(realSections.length, 4)
+  assert.deepEqual(
+    realSections.map((s) => s.label),
+    ["布局主题与配色", "探测微条与假卡片", "悬浮浮窗内容", "背景与自定义样式"],
+  )
+  const realFields = configFields(realTheme.config)
+  assert.equal(realFields.length, 27)
+  assert.equal(
+    realSections.reduce((sum, s) => sum + s.fields.length, 0),
+    27,
+  )
+
+  for (const [legacySkin, expected] of Object.entries(LEGACY_SKIN_MAP)) {
+    const migrated = configValues(realFields, { skin: legacySkin })
+    assert.equal(migrated.layout, expected.layout, `legacy skin ${legacySkin} layout`)
+    assert.equal(migrated.palette, expected.palette, `legacy skin ${legacySkin} palette`)
+  }
+  const explicitOverridesSkin = configValues(realFields, { skin: "cyber", layout: "glass" })
+  assert.equal(explicitOverridesSkin.layout, "glass")
+  assert.equal(explicitOverridesSkin.palette, "p1")
+
+  const defaults = Object.fromEntries(realFields.map((f) => [f.key, f.default]))
+  assert.deepEqual(configOverrides(realFields, { skin: "cyber" }, defaults), {})
+  assert.deepEqual(configOverrides(realFields, { skin: "cyber" }, { ...defaults, palette: "p2" }), { palette: "p2" })
 }
 
 // v3.0 & v4.0: Cross-platform command & Ed25519 zero-trust unit suites.
@@ -751,6 +900,17 @@ for (const sample of [
   assert.equal(backupRes.ok, true)
   assert.equal(backupRes.bytes, 4096)
   assert.equal(backupRes.target, "s3")
+
+  // Live FX rates fetcher: parses valid response and degrades cleanly to null on failure.
+  globalThis.fetch = async () =>
+    new Response(JSON.stringify({ base: "USD", rates: { USD: 1, CNY: 6.685924, EUR: 0.92 }, source: "live" }), {
+      headers: { "content-type": "application/json" },
+    })
+  const fxOk = await fetchFxRates()
+  assert.deepEqual(fxOk, { base: "USD", rates: { USD: 1, CNY: 6.685924, EUR: 0.92 }, source: "live" })
+
+  globalThis.fetch = async () => new Response("error", { status: 503 })
+  assert.equal(await fetchFxRates(), null)
 }
 
 console.log("batch API, stream keys, spend estimation, alert thresholds, WebAuthn, QR & v5.0 contract checks passed")

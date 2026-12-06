@@ -36,7 +36,7 @@ import { Label } from "@/components/ui/label"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { api, batchNodes, byName, groupsOf, inGroup, keepOrder, moveIdToRank, type Node, shortAddress, type Source, type UserRole } from "@/lib/api"
+import { api, batchNodes, byName, fetchFxRates, type FxRates, groupsOf, inGroup, keepOrder, moveIdToRank, type Node, shortAddress, type Source, type UserRole } from "@/lib/api"
 import { type CommandPlatform, uninstallCommand } from "@/lib/commands"
 import { bytes, cycleLabel, estimateMonthlySpend, FOREVER, money, rate, uptime } from "@/lib/format"
 import { useSettings } from "@/lib/settings"
@@ -608,6 +608,17 @@ export function Nodes({
   const [status, setStatus] = useState("all")
   const [grouping, setGrouping] = useState(false)
   const [sorting, setSorting] = useState(false)
+  const [fxRates, setFxRates] = useState<FxRates | null>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    fetchFxRates().then((data) => {
+      if (!cancelled && data) setFxRates(data)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   const reveal = useRef<{ id: number; group?: string } | null>(null)
   const drag = useDragOrder(nodes, "nodes", refresh)
@@ -687,7 +698,7 @@ export function Nodes({
       if (n.expires_in !== null && n.expires_in <= thresholds.expiryDays) expiringCount++
     }
 
-    const spend = estimateMonthlySpend(nodes)
+    const spend = estimateMonthlySpend(nodes, "CNY", fxRates?.rates, fxRates?.source)
     return {
       onlineCount,
       publicCount,
@@ -701,7 +712,7 @@ export function Nodes({
       expiringCount,
       spend,
     }
-  }, [nodes, nowSec, thresholds.warnAt, thresholds.expiryDays, thresholds.cpuWarn, thresholds.memWarn, thresholds.diskWarn])
+  }, [nodes, fxRates, nowSec, thresholds.warnAt, thresholds.expiryDays, thresholds.cpuWarn, thresholds.memWarn, thresholds.diskWarn])
 
   useEffect(() => {
     if (!reveal.current) return
@@ -959,12 +970,15 @@ export function Nodes({
           </div>
         </Card>
 
-        <Card className="gap-1.5 px-4 py-3.5">
+        <Card className="gap-1.5 px-4 py-3.5" title={summary.spend.rateHint}>
           <div className="flex items-center justify-between text-xs text-muted-foreground">
             <span>月度总支出估算</span>
             <Wallet className="size-3.5 opacity-70" />
           </div>
-          <div className="tnum truncate text-lg font-semibold tracking-tight" title={summary.spend.totalText}>
+          <div
+            className="tnum truncate text-lg font-semibold tracking-tight"
+            title={summary.spend.rateHint ? `${summary.spend.totalText}（${summary.spend.rateHint}）` : summary.spend.totalText}
+          >
             {summary.spend.totalText}
           </div>
           <div className="tnum truncate text-xs text-muted-foreground" title={summary.spend.breakdownText}>

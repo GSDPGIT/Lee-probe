@@ -140,7 +140,11 @@ const NAMED_CYCLES: Record<string, number> = { monthly: 1, quarterly: 3, semiann
 
 /** A billing cycle in months: 0 for one-off, NaN when unrecognized. */
 export function cycleMonths(cycle: string): number {
-  return cycle === "once" ? 0 : NAMED_CYCLES[cycle] ?? Number(/^(\d+)m$/.exec(cycle)?.[1])
+  if (cycle === "once") return 0
+  const named = NAMED_CYCLES[cycle]
+  if (typeof named === "number") return named
+  const m = Number(/^(\d+)m$/.exec(cycle)?.[1])
+  return m > 0 ? m : NaN
 }
 
 const CYCLE_LABELS: Record<string, string> = {
@@ -164,9 +168,9 @@ export function cycleLabel(cycle: string): string {
 // headline monthly estimate; single-currency fleets stay in their exact native currency.
 const TO_CNY: Record<string, number> = {
   CNY: 1,
-  USD: 7.25,
-  EUR: 7.85,
-  GBP: 9.15,
+  USD: 7.24,
+  EUR: 7.86,
+  GBP: 9.18,
   HKD: 0.93,
   JPY: 0.048,
   TWD: 0.225,
@@ -176,6 +180,7 @@ const TO_CNY: Record<string, number> = {
   KRW: 0.0052,
   CHF: 8.1,
   RUB: 0.075,
+  MYR: 1.62,
 }
 
 export type MonthlySpendSummary = {
@@ -183,11 +188,19 @@ export type MonthlySpendSummary = {
   breakdownText: string
   recurringCount: number
   onceCount: number
+  rateHint?: string
+}
+
+const normalizeCurrencyCode = (raw: string | undefined, fallback: string) => {
+  const code = (raw || fallback).trim().toUpperCase()
+  return code === "RMB" ? "CNY" : code
 }
 
 export function estimateMonthlySpend(
   nodes: { price: number; currency: string; billing_cycle: string }[],
   targetCurrency = "CNY",
+  usdRates?: Record<string, number> | null,
+  rateSource?: "live" | "cache" | "fallback",
 ): MonthlySpendSummary {
   const byCurrency = new Map<string, number>()
   let recurringCount = 0
@@ -200,14 +213,14 @@ export function estimateMonthlySpend(
       continue
     }
     if (!Number.isFinite(months) || months < 0) continue
-    const code = (n.currency || "USD").trim().toUpperCase()
+    const code = normalizeCurrencyCode(n.currency, "USD")
     byCurrency.set(code, (byCurrency.get(code) ?? 0) + n.price / months)
     recurringCount++
   }
   if (byCurrency.size === 0) {
     return {
       totalText: "免费",
-      breakdownText: onceCount > 0 ? `含 ${onceCount} 台一次性买断` : "未设置周期账单",
+      breakdownText: onceCount > 0 ? `含 ${onceCount} 台一次性买断（不计月费）` : "未设置周期账单",
       recurringCount: 0,
       onceCount,
     }
@@ -216,24 +229,73 @@ export function estimateMonthlySpend(
     const [[code, amount]] = [...byCurrency.entries()]
     return {
       totalText: `${money(amount, code)}/月`,
-      breakdownText: `${recurringCount} 台周期计费${onceCount > 0 ? ` · ${onceCount} 台买断` : ""}`,
+      breakdownText: `${recurringCount} 台周期计费${onceCount > 0 ? ` · ${onceCount}台买断不计月费` : ""}`,
       recurringCount,
       onceCount,
     }
   }
-  const target = targetCurrency.toUpperCase()
-  const targetRate = TO_CNY[target] ?? 1
-  let totalCny = 0
+  const target = normalizeCurrencyCode(targetCurrency, "CNY")
+  const targetCnyRate = TO_CNY[target]
+  const liveRateOf = (code: string): number | undefined => {
+    if (!usdRates) return undefined
+    const normalized = code === "RMB" ? "CNY" : code
+    const rate = usdRates[normalized] ?? (normalized === "USD" ? 1 : undefined)
+    return typeof rate === "number" && Number.isFinite(rate) && rate > 0 ? rate : undefined
+  }
+  const targetUsdRate = liveRateOf(target)
+  const isLiveSource =
+    rateSource === undefined ? Boolean(usdRates) : rateSource === "live" || rateSource === "cache"
+  let totalInTarget = 0
+  let convertedCount = 0
+  let usedUsdRates = false
+  let usedFallback = false
+  const unconverted: string[] = []
   const parts: string[] = []
   for (const [code, amount] of byCurrency) {
-    totalCny += amount * (TO_CNY[code] ?? TO_CNY.USD)
-    parts.push(money(amount, code))
+    const formatted = money(amount, code)
+    parts.push(formatted)
+    if (code === target) {
+      totalInTarget += amount
+      convertedCount++
+    } else {
+      const codeUsdRate = targetUsdRate !== undefined ? liveRateOf(code) : undefined
+      if (targetUsdRate !== undefined && codeUsdRate !== undefined) {
+        totalInTarget += amount * (targetUsdRate / codeUsdRate)
+        convertedCount++
+        usedUsdRates = true
+      } else if (targetCnyRate !== undefined && TO_CNY[code] !== undefined) {
+        totalInTarget += (amount * TO_CNY[code]) / targetCnyRate
+        convertedCount++
+        usedFallback = true
+      } else {
+        unconverted.push(formatted)
+      }
+    }
+  }
+  const breakdownSegments = [parts.join(" + ")]
+  if (unconverted.length > 0) breakdownSegments.push("另含未换算币种")
+  if (onceCount > 0) breakdownSegments.push(`${onceCount}台买断不计月费`)
+  const breakdownText = breakdownSegments.join(" · ")
+  let rateHint: string
+  if (usedUsdRates && targetUsdRate !== undefined) {
+    if (isLiveSource) {
+      const baseHint = target === "USD" ? "实时汇率" : `实时汇率 1 USD ≈ ${money(targetUsdRate, target)}`
+      rateHint = usedFallback ? `${baseHint}（部分币种使用参考汇率）` : baseHint
+    } else {
+      rateHint = target === "USD" ? "参考汇率" : `参考汇率 1 USD ≈ ${money(targetUsdRate, target)}`
+    }
+  } else {
+    rateHint =
+      target === "USD" || targetCnyRate === undefined
+        ? "参考汇率"
+        : `参考汇率 1 USD ≈ ${money(TO_CNY.USD / targetCnyRate, target)}`
   }
   return {
-    totalText: `≈ ${money(totalCny / targetRate, target)}/月`,
-    breakdownText: parts.join(" + "),
+    totalText: convertedCount > 0 ? `≈ ${money(totalInTarget, target)}/月` : `${parts.join(" + ")}/月`,
+    breakdownText,
     recurringCount,
     onceCount,
+    rateHint,
   }
 }
 

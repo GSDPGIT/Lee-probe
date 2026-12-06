@@ -1,5 +1,6 @@
 import { useState } from "preact/hooks"
 import type { FocusProbeItem, PublicPushMonitor } from "@/lib/api"
+import type { PlaceholderColor, ProbePlaceholderConfig } from "@/lib/config"
 import { cn } from "@/lib/cn"
 
 type StripBar = {
@@ -46,6 +47,54 @@ function barToneBg(bar: StripBar): string {
   if (!bar.ok) return "bg-danger"
   if (bar.ms === null) return "bg-online/80"
   return bar.ms < 200 ? "bg-online" : "bg-warn"
+}
+
+const PLACEHOLDER_COLOR_STYLES: Record<
+  PlaceholderColor,
+  { dot: string; text: string; bar: string; badge: string }
+> = {
+  red: {
+    dot: "bg-danger",
+    text: "text-danger",
+    bar: "bg-danger/85",
+    badge: "bg-danger/10 text-danger",
+  },
+  green: {
+    dot: "bg-online",
+    text: "text-online",
+    bar: "bg-online/85",
+    badge: "bg-online/10 text-online",
+  },
+  amber: {
+    dot: "bg-warn",
+    text: "text-warn",
+    bar: "bg-warn/85",
+    badge: "bg-warn/12 text-warn",
+  },
+  blue: {
+    dot: "bg-blue-500",
+    text: "text-blue-600 dark:text-blue-400",
+    bar: "bg-blue-500/85",
+    badge: "bg-blue-500/12 text-blue-600 dark:text-blue-400",
+  },
+  cyan: {
+    dot: "bg-cyan-500",
+    text: "text-cyan-600 dark:text-cyan-400",
+    bar: "bg-cyan-500/85",
+    badge: "bg-cyan-500/12 text-cyan-600 dark:text-cyan-400",
+  },
+  violet: {
+    dot: "bg-violet-500",
+    text: "text-violet-600 dark:text-violet-400",
+    bar: "bg-violet-500/85",
+    badge: "bg-violet-500/12 text-violet-600 dark:text-violet-400",
+  },
+  muted: {
+    dot: "bg-muted-foreground/60",
+    text: "text-muted-foreground",
+    bar: "bg-muted-foreground/35",
+    badge: "bg-muted text-muted-foreground",
+  },
 }
 
 function padBars(raw: StripBar[], slots: number): StripBar[] {
@@ -181,19 +230,72 @@ function SingleProbeStrip({ strip }: { strip: NormalizedStrip }) {
   )
 }
 
+function PlaceholderProbeStrip({
+  title,
+  label,
+  color,
+  slots,
+}: {
+  title: string
+  label: string
+  color: PlaceholderColor
+  slots: number
+}) {
+  const tone = PLACEHOLDER_COLOR_STYLES[color] ?? PLACEHOLDER_COLOR_STYLES.red
+  const safeTitle = title.trim() || "OpenAI 响应"
+  const safeLabel = label.trim() || "关闭"
+
+  return (
+    <div className="space-y-1" title={`${safeTitle} · ${safeLabel}`}>
+      <div className="tnum flex items-center justify-between gap-2 text-[10.5px]">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span className={cn("size-1.5 shrink-0 rounded-full", tone.dot)} />
+          <span className="truncate font-medium text-foreground/90">{safeTitle}</span>
+        </div>
+        <span className={cn("shrink-0 rounded px-1.5 py-px text-[9.5px] font-medium", tone.badge)}>
+          {safeLabel}
+        </span>
+      </div>
+
+      <div
+        className={cn("flex h-[18px] w-full items-end", slots >= 45 ? "gap-[1px]" : "gap-[2px]")}
+        aria-label={`${safeTitle} ${safeLabel}`}
+      >
+        {Array.from({ length: slots }, (_, idx) => (
+          <span key={idx} className="flex h-full flex-1 items-end">
+            <span
+              className={cn(
+                "h-[72%] w-full",
+                slots >= 45 ? "rounded-[1px]" : "rounded-[2px]",
+                tone.bar,
+              )}
+            />
+          </span>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 /**
- * Home card focus probe micro-bar strip (Item 1).
+ * Home card focus probe micro-bar strip (Item 1) + uniform placeholder strip ("假卡片").
  * Renders bound E2E push monitors first, then pinned ping probes, using a unified
  * customizable bar slot count (12–60, default 24) capped at 2 compact strips.
+ * When a node has neither pushMonitors nor focusProbes and `placeholder.probe_placeholder_enabled`
+ * is true, renders a clean uniform placeholder bar strip without failure tooltips.
  */
 export function FocusProbeStrip({
   pushMonitors,
   focusProbes,
   slots = 24,
+  placeholder,
+  className,
 }: {
   pushMonitors?: PublicPushMonitor[]
   focusProbes?: FocusProbeItem[]
   slots?: number
+  placeholder?: ProbePlaceholderConfig
+  className?: string
 }) {
   const barSlots = Math.min(60, Math.max(12, Math.round(Number.isFinite(slots) ? slots : 24)))
   const strips: NormalizedStrip[] = []
@@ -254,10 +356,22 @@ export function FocusProbeStrip({
     }
   }
 
-  if (strips.length === 0) return null
+  if (strips.length === 0) {
+    if (!placeholder?.probe_placeholder_enabled) return null
+    return (
+      <div className={className ?? "mt-3 border-t border-border/70 pt-2.5"}>
+        <PlaceholderProbeStrip
+          title={placeholder.probe_placeholder_title}
+          label={placeholder.probe_placeholder_label}
+          color={placeholder.probe_placeholder_color}
+          slots={barSlots}
+        />
+      </div>
+    )
+  }
 
   return (
-    <div className="mt-3 space-y-2 border-t border-border/70 pt-2.5">
+    <div className={cn("space-y-2", className ?? "mt-3 border-t border-border/70 pt-2.5")}>
       {strips.map((strip) => (
         <SingleProbeStrip key={strip.key} strip={strip} />
       ))}

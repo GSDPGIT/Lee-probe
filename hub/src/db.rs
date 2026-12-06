@@ -3214,24 +3214,7 @@ impl Db {
     ) -> Result<Traffic> {
         let at = at.with_timezone(&Utc);
         let conn = self.batched()?;
-        let (
-            prev_boot,
-            last_rx,
-            last_tx,
-            mut total_rx,
-            mut total_tx,
-            mut month_rx,
-            mut month_tx,
-            month_start,
-            mut day_rx,
-            mut day_tx,
-            day_start,
-            reset_day,
-            last_seen,
-            reset_time,
-            billing,
-            hub,
-        ) = conn
+        let row = conn
             .prepare_cached(
                 "SELECT t.boot_id, t.last_rx, t.last_tx, t.total_rx, t.total_tx, t.month_rx, t.month_tx,
                     t.month_start, t.day_rx, t.day_tx, t.day_start, n.traffic_reset_day, n.last_seen,
@@ -3258,7 +3241,70 @@ impl Db {
                     r.get::<_, String>(14)?,
                     r.get::<_, Option<String>>(15)?,
                 ))
-            })?;
+            })
+            .optional()?;
+        let (
+            prev_boot,
+            last_rx,
+            last_tx,
+            mut total_rx,
+            mut total_tx,
+            mut month_rx,
+            mut month_tx,
+            month_start,
+            mut day_rx,
+            mut day_tx,
+            day_start,
+            reset_day,
+            last_seen,
+            reset_time,
+            billing,
+            hub,
+        ) = match row {
+            Some(row) => row,
+            None => {
+                // Self-heal a missing `traffic` row for an existing node (e.g.,
+                // after an interrupted restore or manual SQL edit) without ever
+                // creating a row for a deleted or unknown `node_id`.
+                let (reset_day, last_seen, reset_time, billing, hub) = conn
+                    .prepare_cached(
+                        "SELECT n.traffic_reset_day, n.last_seen, n.traffic_reset_time,
+                            n.billing_timezone,
+                            (SELECT value FROM setting WHERE key='timezone')
+                         FROM node n WHERE n.id=?1",
+                    )?
+                    .query_row([node_id], |r| {
+                        Ok((
+                            r.get::<_, u32>(0)?,
+                            r.get::<_, i64>(1)?,
+                            r.get::<_, u32>(2)?,
+                            r.get::<_, String>(3)?,
+                            r.get::<_, Option<String>>(4)?,
+                        ))
+                    })?;
+                conn.prepare_cached("INSERT OR IGNORE INTO traffic (node_id) VALUES (?1)")?
+                    .execute([node_id])?;
+                warn!("node {node_id}: restored missing traffic row");
+                (
+                    String::new(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    String::new(),
+                    0,
+                    0,
+                    String::new(),
+                    reset_day,
+                    last_seen,
+                    reset_time,
+                    billing,
+                    hub,
+                )
+            }
+        };
         let hub = Zone::hub(hub.as_deref());
         let billing = Zone::billing(&billing, &hub);
 
@@ -3398,6 +3444,7 @@ impl Db {
         };
         let billing = Zone::billing(&billing, &hub);
         let period = period_start(billing_date(Utc::now(), reset_time, &billing), reset_day).to_string();
+        conn.execute("INSERT OR IGNORE INTO traffic (node_id) VALUES (?1)", [node_id])?;
         conn.execute(
             "UPDATE traffic SET total_rx=COALESCE(?2,total_rx), total_tx=COALESCE(?3,total_tx),
                  month_rx=COALESCE(?4,CASE WHEN month_start=?6 THEN month_rx ELSE 0 END),
@@ -9375,6 +9422,47 @@ mod tests {
         let t = db.accumulate(id, "boot-a", (500, 50), Local::now(), None).unwrap();
         assert_eq!((t.month_rx, t.month_tx), (800, 150), "and the next report adds to it");
         assert_eq!((t.total_rx, t.total_tx), (4_500, 2_050));
+    }
+
+    #[test]
+    fn accumulate_auto_heals_missing_traffic_row_for_existing_node() {
+        let db = db();
+        let id = node(&db, 1);
+        db.conn().execute("DELETE FROM traffic WHERE node_id = ?1", [id]).unwrap();
+        assert!(!db.all_traffic().contains_key(&id));
+
+        // First report after healing establishes the baseline with zero deltas.
+        let t = db.accumulate(id, "boot-a", (1_000, 500), Local::now(), None).unwrap();
+        assert_eq!((t.total_rx, t.total_tx, t.month_rx, t.month_tx, t.day_rx, t.day_tx), (0, 0, 0, 0, 0, 0));
+
+        // Subsequent reports under the same boot accumulate deltas normally.
+        let t = db.accumulate(id, "boot-a", (3_500, 1_200), Local::now(), None).unwrap();
+        assert_eq!(
+            (t.total_rx, t.total_tx, t.month_rx, t.month_tx, t.day_rx, t.day_tx),
+            (2_500, 700, 2_500, 700, 2_500, 700)
+        );
+        let stored = db.all_traffic().remove(&id).unwrap();
+        assert_eq!((stored.total_rx, stored.total_tx, stored.month_rx, stored.month_tx), (2_500, 700, 2_500, 700));
+
+        // Manual traffic corrections also heal a missing row for an existing node.
+        db.conn().execute("DELETE FROM traffic WHERE node_id = ?1", [id]).unwrap();
+        assert!(db
+            .set_traffic(id, &TrafficPatch { total_rx: Some(4_000), month_rx: Some(600), ..Default::default() })
+            .unwrap());
+        let patched = db.all_traffic().remove(&id).unwrap();
+        assert_eq!((patched.total_rx, patched.month_rx), (4_000, 600));
+
+        // Unknown / deleted nodes still fail and never get an orphan traffic row.
+        let missing = id + 9_999;
+        assert!(db.accumulate(missing, "boot-x", (100, 100), Local::now(), None).is_err());
+        assert!(!db
+            .set_traffic(missing, &TrafficPatch { total_rx: Some(1), ..Default::default() })
+            .unwrap());
+        let orphan: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM traffic WHERE node_id = ?1", [missing], |r| r.get(0))
+            .unwrap();
+        assert_eq!(orphan, 0);
     }
 
     #[test]

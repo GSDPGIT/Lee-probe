@@ -24,6 +24,7 @@ import {
   deletePushMonitor,
   type DomainWatch,
   inGroup,
+  isDomesticOrHkNode,
   listDomainWatches,
   listPushMonitors,
   type Node,
@@ -196,6 +197,14 @@ function PingForm({
 
   const chosen = new Set(form.nodes)
   const ticked = nodes.filter((n) => chosen.has(n.id)).map((n) => n.id)
+  const hasKnownCountry = (n: Pick<Node, "country" | "country_pin">) => !!(n.country_pin?.trim() || n.country?.trim())
+  const overseasIds = useMemo(
+    () => nodes.filter((n) => hasKnownCountry(n) && !isDomesticOrHkNode(n)).map((n) => n.id),
+    [nodes],
+  )
+  const domesticIds = useMemo(() => nodes.filter((n) => isDomesticOrHkNode(n)).map((n) => n.id), [nodes])
+  const unknownCount = useMemo(() => nodes.filter((n) => !hasKnownCountry(n)).length, [nodes])
+  const matchesIds = (ids: number[]) => ids.length === ticked.length && ids.every((id) => chosen.has(id))
 
   const pick = (list: Node[], on: boolean) =>
     setForm((f) => {
@@ -415,6 +424,64 @@ function PingForm({
                 <span className="tnum text-xs text-muted-foreground">
                   已选 {ticked.length} / {nodes.length}
                 </span>
+              </div>
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] font-medium text-muted-foreground">按区域快选：</span>
+                  <button
+                    type="button"
+                    disabled={!overseasIds.length}
+                    title="排除中国大陆 / 香港 / 澳门及尚未识别地区的节点"
+                    onClick={() => setForm((f) => ({ ...f, nodes: overseasIds }))}
+                    className={`rounded-md border px-2 py-1 text-[11px] transition-colors disabled:pointer-events-none disabled:opacity-50 ${
+                      overseasIds.length > 0 && matchesIds(overseasIds)
+                        ? "border-primary bg-primary/10 font-medium text-primary"
+                        : "border-border bg-muted/35 text-muted-foreground hover:bg-muted hover:text-foreground"
+                    }`}
+                  >
+                    仅海外节点 ({overseasIds.length})
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!domesticIds.length}
+                    onClick={() => setForm((f) => ({ ...f, nodes: domesticIds }))}
+                    className={`rounded-md border px-2 py-1 text-[11px] transition-colors disabled:pointer-events-none disabled:opacity-50 ${
+                      domesticIds.length > 0 && matchesIds(domesticIds)
+                        ? "border-primary bg-primary/10 font-medium text-primary"
+                        : "border-border bg-muted/35 text-muted-foreground hover:bg-muted hover:text-foreground"
+                    }`}
+                  >
+                    仅国内/港澳 ({domesticIds.length})
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!nodes.length}
+                    onClick={() => setForm((f) => ({ ...f, nodes: nodes.map((n) => n.id) }))}
+                    className={`rounded-md border px-2 py-1 text-[11px] transition-colors disabled:pointer-events-none disabled:opacity-50 ${
+                      nodes.length > 0 && ticked.length === nodes.length
+                        ? "border-primary bg-primary/10 font-medium text-primary"
+                        : "border-border bg-muted/35 text-muted-foreground hover:bg-muted hover:text-foreground"
+                    }`}
+                  >
+                    全选
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!ticked.length}
+                    onClick={() => setForm((f) => ({ ...f, nodes: [] }))}
+                    className="rounded-md border border-border bg-muted/35 px-2 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
+                  >
+                    清空
+                  </button>
+                </div>
+                {unknownCount > 0 && (
+                  <p className="text-[11px] text-near">
+                    另有 {unknownCount} 台尚未识别地区的节点未自动勾选，请手动确认
+                  </p>
+                )}
+                <p className="text-[11px] text-muted-foreground">
+                  未勾选探测的节点在前台卡片将自动显示主题中配置的占位微条（如「OpenAI 响应 · 关闭」），可在「外观 → 主题设置」自定义文案与颜色。
+                </p>
               </div>
               <NodePicker nodes={nodes} chosen={chosen} onPick={pick} />
               <OptionRow title="新节点自动加入" hint="以后添加的节点自动运行此探测任务" toggle>

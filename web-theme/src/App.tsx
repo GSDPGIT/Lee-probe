@@ -14,10 +14,20 @@ import {
   type PublicPushMonitor,
 } from "@/lib/api"
 import {
+  hasAnyHoverSection,
   isValidWallpaperUrl,
+  LAYOUT_IDS,
+  layoutPaletteToLegacySkin,
+  LAYOUTS,
+  LEGACY_SKIN_MAP,
   loadConfig,
+  PALETTE_IDS,
+  PALETTES_BY_LAYOUT,
+  sanitizeCustomCss,
   SKIN_IDS,
-  SKINS,
+  type HoverPanoramaConfig,
+  type LayoutId,
+  type PaletteId,
   type SkinId,
   type TargetCurrency,
   type ThemeConfig,
@@ -108,6 +118,8 @@ type StatusPageProps = {
 type HoverPanoramaProps = {
   node: Node
   anchorTop: boolean
+  hoverConfig: HoverPanoramaConfig
+  targetCurrency: TargetCurrency
   onEnter: () => void
   onLeave: () => void
   onClose: () => void
@@ -237,79 +249,164 @@ function useTriTheme() {
   return [pref, changeTheme] as const
 }
 
-const SKIN_KEYS: Record<
-  SkinId,
-  {
-    name: "skinAurora" | "skinCrystal" | "skinCyber" | "skinTerminal" | "skinBento" | "skinObsidian" | "skinLumina"
-    desc:
-      | "skinAuroraDesc"
-      | "skinCrystalDesc"
-      | "skinCyberDesc"
-      | "skinTerminalDesc"
-      | "skinBentoDesc"
-      | "skinObsidianDesc"
-      | "skinLuminaDesc"
-  }
-> = {
-  aurora: { name: "skinAurora", desc: "skinAuroraDesc" },
-  crystal: { name: "skinCrystal", desc: "skinCrystalDesc" },
-  cyber: { name: "skinCyber", desc: "skinCyberDesc" },
-  terminal: { name: "skinTerminal", desc: "skinTerminalDesc" },
-  bento: { name: "skinBento", desc: "skinBentoDesc" },
-  obsidian: { name: "skinObsidian", desc: "skinObsidianDesc" },
-  lumina: { name: "skinLumina", desc: "skinLuminaDesc" },
+function applyLayoutPaletteDom(layout: LayoutId, palette: PaletteId) {
+  document.documentElement.dataset.layout = layout
+  document.documentElement.dataset.palette = palette
+  document.documentElement.dataset.skin = layoutPaletteToLegacySkin(layout, palette)
 }
 
-function applySkinDom(skin: SkinId) {
-  if (skin === "aurora") delete document.documentElement.dataset.skin
-  else document.documentElement.dataset.skin = skin
-}
-
-function useSkin(siteDefault: SkinId) {
-  const [userSkin, setUserSkin] = useState<SkinId | null>(() => {
+function useLayoutPalette(siteLayout: LayoutId, sitePalette: PaletteId) {
+  const [userPref, setUserPref] = useState<{ layout?: LayoutId; palette?: PaletteId }>(() => {
     try {
-      const saved = localStorage.getItem("skin")
-      return saved && SKIN_IDS.has(saved) ? (saved as SkinId) : null
+      const savedLayout = localStorage.getItem("lp_layout")
+      const savedPalette = localStorage.getItem("lp_palette")
+      if (savedLayout && LAYOUT_IDS.has(savedLayout)) {
+        return {
+          layout: savedLayout as LayoutId,
+          palette: savedPalette && PALETTE_IDS.has(savedPalette) ? (savedPalette as PaletteId) : undefined,
+        }
+      }
+      if (savedPalette && PALETTE_IDS.has(savedPalette)) {
+        return { palette: savedPalette as PaletteId }
+      }
+      const legacySkin = localStorage.getItem("skin")
+      if (legacySkin && SKIN_IDS.has(legacySkin)) {
+        return LEGACY_SKIN_MAP[legacySkin as SkinId]
+      }
+      return {}
     } catch {
-      return null
+      return {}
     }
   })
 
-  const activeSkin: SkinId = userSkin ?? siteDefault
+  const activeLayout: LayoutId = userPref.layout ?? siteLayout
+  const activePalette: PaletteId = userPref.palette ?? sitePalette
+  const isCustom = userPref.layout !== undefined || userPref.palette !== undefined
 
   useEffect(() => {
-    applySkinDom(activeSkin)
-  }, [activeSkin])
+    applyLayoutPaletteDom(activeLayout, activePalette)
+  }, [activeLayout, activePalette])
 
-  const changeSkin = useCallback(
-    (next: SkinId | null) => {
-      const target = next ?? siteDefault
-      const apply = () => {
+  const withTransition = useCallback((fn: () => void) => {
+    const doc = document as Document & { startViewTransition?: (cb: () => void) => void }
+    if (typeof doc.startViewTransition === "function") doc.startViewTransition(fn)
+    else fn()
+  }, [])
+
+  const selectLayout = useCallback(
+    (nextLayout: LayoutId) => {
+      withTransition(() => {
         try {
-          if (next === null) localStorage.removeItem("skin")
-          else localStorage.setItem("skin", next)
+          localStorage.setItem("lp_layout", nextLayout)
+          if (userPref.palette) localStorage.setItem("lp_palette", userPref.palette)
+          localStorage.removeItem("skin")
         } catch {}
-        applySkinDom(target)
-        setUserSkin(next)
-      }
-      const doc = document as Document & { startViewTransition?: (cb: () => void) => void }
-      if (typeof doc.startViewTransition === "function") doc.startViewTransition(apply)
-      else apply()
+        applyLayoutPaletteDom(nextLayout, activePalette)
+        setUserPref((prev) => ({ ...prev, layout: nextLayout }))
+      })
     },
-    [siteDefault],
+    [activePalette, userPref.palette, withTransition],
   )
 
-  return { activeSkin, isCustom: userSkin !== null, changeSkin }
+  const selectPalette = useCallback(
+    (nextPalette: PaletteId) => {
+      withTransition(() => {
+        try {
+          if (userPref.layout) localStorage.setItem("lp_layout", userPref.layout)
+          localStorage.setItem("lp_palette", nextPalette)
+          localStorage.removeItem("skin")
+        } catch {}
+        applyLayoutPaletteDom(activeLayout, nextPalette)
+        setUserPref((prev) => ({ ...prev, palette: nextPalette }))
+      })
+    },
+    [activeLayout, userPref.layout, withTransition],
+  )
+
+  const resetAppearance = useCallback(() => {
+    withTransition(() => {
+      try {
+        localStorage.removeItem("lp_layout")
+        localStorage.removeItem("lp_palette")
+        localStorage.removeItem("skin")
+      } catch {}
+      applyLayoutPaletteDom(siteLayout, sitePalette)
+      setUserPref({})
+    })
+  }, [siteLayout, sitePalette, withTransition])
+
+  return { activeLayout, activePalette, isCustom, selectLayout, selectPalette, resetAppearance }
 }
 
-function SkinSwitcher({
-  activeSkin,
+/** Tiny wireframe glyph giving each of the 6 layouts an instant visual signature in the selector. */
+function LayoutMiniGlyph({ layout }: { layout: LayoutId }) {
+  switch (layout) {
+    case "nezha":
+      return (
+        <span className="flex h-4 w-5 shrink-0 flex-col justify-between rounded-[2px] border border-border border-l-2 border-l-brand bg-background/70 p-[2px]">
+          <span className="h-[2px] w-full rounded-full bg-brand/75" />
+          <span className="h-[2px] w-4/5 rounded-full bg-online/75" />
+          <span className="h-[2px] w-3/5 rounded-full bg-muted-foreground/50" />
+        </span>
+      )
+    case "komari":
+      return (
+        <span className="grid h-4 w-5 shrink-0 grid-cols-2 place-items-center gap-[2px] rounded-[4px] border border-border bg-background/70 p-[2px]">
+          <span className="size-[5px] rounded-full border-[1.5px] border-brand" />
+          <span className="size-[5px] rounded-full border-[1.5px] border-online" />
+          <span className="size-[5px] rounded-full border-[1.5px] border-warn" />
+          <span className="size-[5px] rounded-full border-[1.5px] border-brand/60" />
+        </span>
+      )
+    case "terminal":
+      return (
+        <span className="flex h-4 w-5 shrink-0 flex-col justify-between rounded-[2px] border border-brand/70 bg-background/80 p-[2px] font-mono text-[6px] leading-none text-brand">
+          <span>&gt;_</span>
+          <span className="h-[2px] w-full bg-brand/65" />
+        </span>
+      )
+    case "glass":
+      return (
+        <span className="flex h-4 w-5 shrink-0 flex-col justify-between rounded-[4px] border border-brand/40 bg-gradient-to-br from-brand/25 via-background/70 to-online/25 p-[2px]">
+          <span className="h-[3px] w-2.5 rounded-full bg-foreground/60" />
+          <span className="h-[1.5px] w-full rounded-full bg-gradient-to-r from-brand to-online" />
+        </span>
+      )
+    case "editorial":
+      return (
+        <span className="grid h-4 w-5 shrink-0 grid-cols-2 grid-rows-2 border border-foreground/45 bg-background/80">
+          <span className="border-r border-b border-foreground/30" />
+          <span className="border-b border-foreground/30 bg-brand/25" />
+          <span className="border-r border-foreground/30" />
+          <span />
+        </span>
+      )
+    default:
+      return (
+        <span className="grid h-4 w-5 shrink-0 grid-cols-2 gap-[2px] rounded-[3px] border border-border bg-background/70 p-[2px]">
+          <span className="rounded-[1px] bg-brand/75" />
+          <span className="rounded-[1px] bg-online/75" />
+          <span className="rounded-[1px] bg-muted-foreground/45" />
+          <span className="rounded-[1px] bg-brand/45" />
+        </span>
+      )
+  }
+}
+
+function LayoutPaletteSwitcher({
+  activeLayout,
+  activePalette,
   isCustom,
-  onSelect,
+  onSelectLayout,
+  onSelectPalette,
+  onReset,
 }: {
-  activeSkin: SkinId
+  activeLayout: LayoutId
+  activePalette: PaletteId
   isCustom: boolean
-  onSelect: (next: SkinId | null) => void
+  onSelectLayout: (next: LayoutId) => void
+  onSelectPalette: (next: PaletteId) => void
+  onReset: () => void
 }) {
   const { t } = useI18n()
   const [open, setOpen] = useState(false)
@@ -331,71 +428,114 @@ function SkinSwitcher({
     }
   }, [open])
 
-  const activeMeta = SKINS.find((s) => s.id === activeSkin) ?? SKINS[0]
+  const palettes = PALETTES_BY_LAYOUT[activeLayout]
+  const activePaletteMeta = palettes.find((p) => p.id === activePalette) ?? palettes[0]
+  const activeLayoutMeta = LAYOUTS.find((l) => l.id === activeLayout) ?? LAYOUTS[0]
 
   return (
     <div ref={boxRef} className="relative">
       <button
         type="button"
-        title={t("skinTitle")}
+        title={`${t("skinTitle")} · ${activeLayoutMeta.name} / ${activePaletteMeta.name}`}
         aria-label={t("skinTitle")}
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
         className="inline-flex h-8 items-center gap-1.5 rounded-lg border bg-card px-2 text-xs font-medium text-foreground shadow-2xs transition-colors hover:bg-accent"
       >
         <IconPalette className="size-3.5 text-brand" />
-        <span
-          className="size-2 rounded-full ring-1 ring-black/15 dark:ring-white/25"
-          style={{ background: activeMeta.swatch[1] }}
-        />
+        <span className="inline-flex items-center -space-x-1">
+          <span
+            className="size-2 rounded-full ring-1 ring-black/15 dark:ring-white/25"
+            style={{ background: activePaletteMeta.swatch[1] }}
+          />
+          <span
+            className="size-2 rounded-full ring-1 ring-black/15 dark:ring-white/25"
+            style={{ background: activePaletteMeta.swatch[2] }}
+          />
+        </span>
       </button>
 
       {open && (
         <div
-          role="menu"
-          className="surface absolute right-0 top-10 z-50 w-72 p-2.5 shadow-xl sm:w-[22rem]"
+          role="dialog"
+          aria-label="布局主题与配色选择"
+          className="surface fixed right-3 top-14 z-50 w-[min(24rem,calc(100vw-1.5rem))] space-y-3 p-3 shadow-xl sm:absolute sm:right-0 sm:top-10"
           style={{ backgroundColor: "var(--popover)" }}
         >
-          <div className="mb-2 flex items-center justify-between px-1">
-            <span className="text-xs font-semibold text-foreground">{t("skinTitle")}</span>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <span className="text-xs font-semibold text-foreground">布局主题与配色</span>
+              <span className="rounded bg-muted px-1.5 py-px text-[10px] font-medium text-muted-foreground">
+                6×6
+              </span>
+            </div>
             {isCustom && (
               <button
                 type="button"
-                onClick={() => {
-                  onSelect(null)
-                  setOpen(false)
-                }}
+                onClick={onReset}
                 className="text-[11px] font-medium text-brand hover:underline"
               >
                 {t("skinReset")}
               </button>
             )}
           </div>
-          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-            {SKINS.map((s) => {
-              const selected = activeSkin === s.id
-              const labels = SKIN_KEYS[s.id]
-              return (
-                <button
-                  key={s.id}
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={selected}
-                  onClick={() => {
-                    onSelect(s.id)
-                    setOpen(false)
-                  }}
-                  className={cn(
-                    "flex flex-col gap-1 rounded-lg border p-2 text-left transition-all",
-                    selected
-                      ? "border-brand bg-brand/10 ring-1 ring-brand/40"
-                      : "border-border/70 bg-card/60 hover:border-brand/40 hover:bg-accent/60",
-                  )}
-                >
-                  <div className="flex items-center justify-between gap-1.5">
-                    <span className="truncate text-xs font-semibold text-foreground">{t(labels.name)}</span>
+
+          {/* 6 Layout Themes (2x3 visual selector grid) */}
+          <div className="space-y-1.5">
+            <div className="text-[10.5px] font-medium text-muted-foreground">布局架构 (6 套独立结构)</div>
+            <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+              {LAYOUTS.map((l) => {
+                const selected = activeLayout === l.id
+                return (
+                  <button
+                    key={l.id}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => onSelectLayout(l.id)}
+                    title={`${l.name} · ${l.desc}`}
+                    className={cn(
+                      "flex flex-col gap-1 rounded-lg border p-2 text-left transition-all",
+                      selected
+                        ? "border-brand bg-brand/10 ring-1 ring-brand/40"
+                        : "border-border/70 bg-card/60 hover:border-brand/40 hover:bg-accent/60",
+                    )}
+                  >
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="truncate text-[11.5px] font-semibold text-foreground">{l.name}</span>
+                      <LayoutMiniGlyph layout={l.id} />
+                    </div>
+                    <span className="truncate text-[9.5px] text-muted-foreground">{l.enName}</span>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
+          {/* 6 Palettes for Active Layout (2x3 swatch grid) */}
+          <div className="space-y-1.5 border-t border-border/70 pt-2.5">
+            <div className="flex items-center justify-between gap-2 text-[10.5px] text-muted-foreground">
+              <span className="font-medium">{activeLayoutMeta.name} · 专属配色</span>
+              <span className="truncate text-[10px] text-foreground/80">{activePaletteMeta.name}</span>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+              {palettes.map((p) => {
+                const selected = activePalette === p.id
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => onSelectPalette(p.id)}
+                    className={cn(
+                      "flex items-center justify-between gap-1.5 rounded-lg border px-2 py-1.5 text-left transition-all",
+                      selected
+                        ? "border-brand bg-brand/10 ring-1 ring-brand/40"
+                        : "border-border/70 bg-card/60 hover:border-brand/40 hover:bg-accent/60",
+                    )}
+                  >
+                    <span className="truncate text-[11px] font-medium text-foreground">{p.name}</span>
                     <span className="inline-flex shrink-0 items-center -space-x-1">
-                      {s.swatch.map((hex, i) => (
+                      {p.swatch.map((hex, i) => (
                         <span
                           key={i}
                           className="size-2.5 rounded-full ring-1 ring-black/15 dark:ring-white/20"
@@ -403,11 +543,10 @@ function SkinSwitcher({
                         />
                       ))}
                     </span>
-                  </div>
-                  <span className="line-clamp-1 text-[10px] text-muted-foreground">{t(labels.desc)}</span>
-                </button>
-              )
-            })}
+                  </button>
+                )
+              })}
+            </div>
           </div>
         </div>
       )}
@@ -436,8 +575,35 @@ export function App() {
   const [me, setMe] = useState<MeResponse | null>(null)
   const [meErr, setMeErr] = useState("")
   const [config, setConfig] = useState<ThemeConfig | null>(null)
-  const { activeSkin, isCustom: isCustomSkin, changeSkin } = useSkin(config?.skin ?? "aurora")
+  const {
+    activeLayout,
+    activePalette,
+    isCustom: isCustomAppearance,
+    selectLayout,
+    selectPalette,
+    resetAppearance,
+  } = useLayoutPalette(config?.layout ?? "bento", config?.palette ?? "p1")
   const { nodes, incidents, error, closed, lastSyncedAt, syncDegraded, retryNow } = useNodes(!statusSlug)
+
+  // Inject sanitized admin custom CSS cleanly via `<style id="leeprobe-custom-css">`
+  useEffect(() => {
+    const id = "leeprobe-custom-css"
+    const css = sanitizeCustomCss(config?.custom_css ?? "")
+    let el = document.getElementById(id) as HTMLStyleElement | null
+    if (!css) {
+      el?.remove()
+      return
+    }
+    if (!el) {
+      el = document.createElement("style")
+      el.id = id
+      document.head.appendChild(el)
+    }
+    el.textContent = css
+    return () => {
+      document.getElementById(id)?.remove()
+    }
+  }, [config?.custom_css])
   const ratesMeta = useLiveRates()
   const [openId, navigate] = useNodeRoute()
   const [detailTab, setDetailTab] = useState<DetailTab>("all")
@@ -521,8 +687,11 @@ export function App() {
     setHoverPreview(null)
   }, [clearHoverTimers])
 
+  const hoverEnabled = config ? hasAnyHoverSection(config) : false
+
   const handleCardHoverEnter = useCallback(
     (node: Node, rect: DOMRect) => {
+      if (!hoverEnabled) return
       if (hoverCloseTimer.current !== null) {
         window.clearTimeout(hoverCloseTimer.current)
         hoverCloseTimer.current = null
@@ -534,7 +703,7 @@ export function App() {
         setHoverPreview({ nodeId: node.id, anchorTop })
       }, 360)
     },
-    [],
+    [hoverEnabled],
   )
 
   const handleCardHoverLeave = useCallback(() => {
@@ -594,10 +763,10 @@ export function App() {
   const activeView: ViewMode = userView ?? config?.default_view ?? "grid"
 
   useEffect(() => {
-    if (openId !== null || shareTarget !== undefined || activeView !== "grid") {
+    if (openId !== null || shareTarget !== undefined || activeView !== "grid" || !hoverEnabled) {
       closeHoverPreview()
     }
-  }, [openId, shareTarget, activeView, closeHoverPreview])
+  }, [openId, shareTarget, activeView, hoverEnabled, closeHoverPreview])
 
   useEffect(() => {
     if (activeView === "map") {
@@ -909,7 +1078,14 @@ export function App() {
             <div className="hidden sm:inline-flex">
               <LangSwitcher />
             </div>
-            <SkinSwitcher activeSkin={activeSkin} isCustom={isCustomSkin} onSelect={changeSkin} />
+            <LayoutPaletteSwitcher
+              activeLayout={activeLayout}
+              activePalette={activePalette}
+              isCustom={isCustomAppearance}
+              onSelectLayout={selectLayout}
+              onSelectPalette={selectPalette}
+              onReset={resetAppearance}
+            />
 
             {/* Tri-state Theme Switcher (Light / Dark / System) */}
             <div
@@ -1147,6 +1323,7 @@ export function App() {
               <Summary
                 nodes={groupNodes}
                 group={validGroup}
+                layout={activeLayout}
                 showBilling={config.show_billing}
                 targetCurrency={config.target_currency}
               />
@@ -1298,21 +1475,23 @@ export function App() {
                 </button>
               </div>
             ) : activeView === "grid" ? (
-              <div className="grid items-start gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+              <div className="grid items-stretch gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
                 {filteredNodes.map((n) => (
                   <NodeCard
                     key={n.id}
                     node={n}
+                    layout={activeLayout}
                     showBilling={config.show_billing}
                     targetCurrency={config.target_currency}
                     focusProbes={focusProbes[String(n.id)]}
                     pushMonitors={pushMonitorsByNode.get(n.id)}
                     probeStripBars={config.probe_strip_bars}
+                    probePlaceholder={config}
                     onOpen={openNode}
                     onShare={openShare}
                     onWarmDetail={warmDetail}
-                    onHoverEnter={handleCardHoverEnter}
-                    onHoverLeave={handleCardHoverLeave}
+                    onHoverEnter={hoverEnabled ? handleCardHoverEnter : undefined}
+                    onHoverLeave={hoverEnabled ? handleCardHoverLeave : undefined}
                   />
                 ))}
               </div>
@@ -1344,14 +1523,16 @@ export function App() {
         )}
       </main>
 
-      {/* Card Hover Quick-Look 1-Day Panorama Popover */}
-      {hoverPreview && HoverComp && openId === null && activeView === "grid" && (() => {
+      {/* Card Hover Quick-Look Customizable Panorama Popover */}
+      {hoverEnabled && hoverPreview && HoverComp && config && openId === null && activeView === "grid" && (() => {
         const targetNode = baseSorted.find((n) => n.id === hoverPreview.nodeId)
         if (!targetNode) return null
         return (
           <HoverComp
             node={targetNode}
             anchorTop={hoverPreview.anchorTop}
+            hoverConfig={config}
+            targetCurrency={config.target_currency}
             onEnter={handlePopoverEnter}
             onLeave={handleCardHoverLeave}
             onClose={closeHoverPreview}

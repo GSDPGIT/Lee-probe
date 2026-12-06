@@ -1,7 +1,7 @@
 import { memo } from "@/lib/memo"
 import { useEffect, useRef, useState } from "preact/hooks"
 import type { FocusProbeItem, Node, PublicPushMonitor } from "@/lib/api"
-import type { TargetCurrency } from "@/lib/config"
+import type { LayoutId, ProbePlaceholderConfig, TargetCurrency } from "@/lib/config"
 import {
   BillingBadges,
   CountryFlag,
@@ -29,6 +29,7 @@ import {
   percent,
   rate,
   trafficResetCountdown,
+  uptime,
 } from "@/lib/format"
 import { useI18n } from "@/lib/i18n"
 
@@ -39,13 +40,210 @@ function speedDotLevel(totalBytesPerSec: number): number {
   return Math.min(12, Math.max(1, lv))
 }
 
+function pctTextTone(pct: number | null): string {
+  if (pct === null) return "text-muted-foreground"
+  if (pct >= 90) return "text-danger"
+  if (pct >= 75) return "text-warn"
+  return "text-foreground"
+}
+
+function pctBarTone(pct: number | null): string {
+  if (pct === null) return "bg-muted-foreground/30"
+  if (pct >= 90) return "bg-danger"
+  if (pct >= 75) return "bg-warn"
+  return "bg-brand"
+}
+
+function ringStrokeColor(pct: number | null, fallbackVar: string): string {
+  if (pct === null) return "var(--bar-track)"
+  if (pct >= 90) return "var(--danger)"
+  if (pct >= 75) return "var(--warn)"
+  return fallbackVar
+}
+
+/** Crisp SVG circular ring gauge used by `komari` layout (4-column row). */
+function KomariRing({
+  label,
+  pct,
+  sub,
+  colorVar,
+  empty = "—",
+  tooltip,
+}: {
+  label: string
+  pct: number | null
+  sub: string
+  colorVar: string
+  empty?: string
+  tooltip?: string
+}) {
+  const clamped = pct === null ? 0 : Math.min(100, Math.max(0, pct))
+  const r = 17
+  const circ = 2 * Math.PI * r
+  const offset = circ * (1 - clamped / 100)
+
+  return (
+    <div className="flex min-w-0 flex-col items-center text-center" title={tooltip || `${label}: ${sub}`}>
+      <div className="relative grid size-[48px] place-items-center">
+        <svg viewBox="0 0 44 44" className="size-[48px] -rotate-90">
+          <circle cx="22" cy="22" r={r} fill="none" stroke="var(--bar-track)" stroke-width="3.6" />
+          <circle
+            cx="22"
+            cy="22"
+            r={r}
+            fill="none"
+            stroke={ringStrokeColor(pct, colorVar)}
+            stroke-opacity={clamped > 0 ? 1 : 0}
+            stroke-width="3.6"
+            stroke-linecap="round"
+            stroke-dasharray={circ}
+            stroke-dashoffset={offset}
+            className="transition-[stroke-dashoffset,stroke-opacity] duration-500 ease-out"
+          />
+        </svg>
+        <span className={cn("tnum absolute text-[10.5px] font-semibold leading-none", pctTextTone(pct))}>
+          {pct === null ? empty : `${Math.round(pct)}%`}
+        </span>
+      </div>
+      <span className="mt-1 text-[10px] font-semibold tracking-wide text-foreground/85">{label}</span>
+      <span className="tnum w-full truncate text-[9.5px] text-muted-foreground">{sub}</span>
+    </div>
+  )
+}
+
+/** Sleek slim single-line horizontal bar row used by `nezha` layout. */
+function NezhaMetricRow({
+  label,
+  pct,
+  detail,
+  empty = "—",
+  tooltip,
+}: {
+  label: string
+  pct: number | null
+  detail: string
+  empty?: string
+  tooltip?: string
+}) {
+  const clamped = pct === null ? 0 : Math.min(100, Math.max(0, pct))
+  return (
+    <div className="flex items-center gap-2 text-[11px]" title={tooltip || `${label}: ${detail}`}>
+      <span className="w-10 shrink-0 font-medium text-muted-foreground">{label}</span>
+      <div className="relative h-[5px] flex-1 overflow-hidden rounded-full bg-bar-track">
+        <div
+          className={cn(
+            "h-full w-full origin-left rounded-full transition-transform duration-300 ease-out will-change-transform",
+            pctBarTone(pct),
+          )}
+          style={{ transform: `scaleX(${clamped / 100})` }}
+        />
+      </div>
+      <span className={cn("tnum w-10 shrink-0 text-right font-semibold", pctTextTone(pct))}>
+        {pct === null ? empty : `${pct.toFixed(pct >= 100 ? 0 : 1)}%`}
+      </span>
+      <span className="tnum hidden w-[72px] shrink-0 truncate text-right text-[10px] text-muted-foreground sm:inline">
+        {detail}
+      </span>
+    </div>
+  )
+}
+
+/** Apple-style hero numeral + ultra-thin hairline gradient bar used by `glass` layout. */
+function GlassHeroMetric({
+  label,
+  badge,
+  pct,
+  foot,
+  empty = "—",
+  tooltip,
+}: {
+  label: string
+  badge?: string | null
+  pct: number | null
+  foot: string
+  empty?: string
+  tooltip?: string
+}) {
+  const clamped = pct === null ? 0 : Math.min(100, Math.max(0, pct))
+  return (
+    <div
+      className="min-w-0 rounded-xl border border-border/50 bg-background/35 px-3 py-2.5 backdrop-blur-xs"
+      title={tooltip}
+    >
+      <div className="flex items-center justify-between gap-1 text-[10.5px] text-muted-foreground">
+        <span className="truncate font-medium">{label}</span>
+        {badge && (
+          <span className="tnum shrink-0 rounded-full bg-warn/15 px-1.5 py-px text-[9.5px] font-medium text-warn">
+            {badge}
+          </span>
+        )}
+      </div>
+      <div className={cn("tnum mt-1 text-lg font-semibold leading-tight tracking-tight", pctTextTone(pct))}>
+        {pct === null ? empty : `${pct.toFixed(pct >= 100 ? 0 : 1)}%`}
+      </div>
+      <div className="mt-2 h-[3px] w-full overflow-hidden rounded-full bg-bar-track/90">
+        <div
+          className={cn(
+            "h-full w-full origin-left rounded-full transition-transform duration-300 ease-out will-change-transform",
+            pct !== null && pct >= 90
+              ? "bg-danger"
+              : pct !== null && pct >= 75
+                ? "bg-warn"
+                : "bg-gradient-to-r from-brand via-brand/85 to-online",
+          )}
+          style={{ transform: `scaleX(${clamped / 100})` }}
+        />
+      </div>
+      <div className="tnum mt-1.5 truncate text-[10px] text-muted-foreground">{foot}</div>
+    </div>
+  )
+}
+
+/** Swiss-grid hairline divided cell used by `editorial` layout. */
+function EditorialCell({
+  label,
+  pct,
+  foot,
+  empty = "—",
+  tooltip,
+  className,
+}: {
+  label: string
+  pct: number | null
+  foot: string
+  empty?: string
+  tooltip?: string
+  className?: string
+}) {
+  const clamped = pct === null ? 0 : Math.min(100, Math.max(0, pct))
+  return (
+    <div className={cn("min-w-0 px-3 py-2.5", className)} title={tooltip}>
+      <div className="flex items-baseline justify-between gap-1">
+        <span className="text-[9.5px] font-semibold uppercase tracking-widest text-muted-foreground">{label}</span>
+        <span className={cn("tnum text-[15px] font-semibold tracking-tight", pctTextTone(pct))}>
+          {pct === null ? empty : `${pct.toFixed(pct >= 100 ? 0 : 1)}%`}
+        </span>
+      </div>
+      <div className="mt-1.5 h-[2px] w-full overflow-hidden bg-bar-track">
+        <div
+          className={cn("h-full w-full origin-left transition-transform duration-300", pctBarTone(pct))}
+          style={{ transform: `scaleX(${clamped / 100})` }}
+        />
+      </div>
+      <div className="tnum mt-1 truncate text-[10px] text-muted-foreground">{foot}</div>
+    </div>
+  )
+}
+
 export function NodeCard({
   node,
+  layout = "bento",
   showBilling,
   targetCurrency,
   focusProbes,
   pushMonitors,
   probeStripBars,
+  probePlaceholder,
   onOpen,
   onShare,
   onWarmDetail,
@@ -53,11 +251,13 @@ export function NodeCard({
   onHoverLeave,
 }: {
   node: Node
+  layout?: LayoutId
   showBilling: boolean
   targetCurrency: TargetCurrency
   focusProbes?: FocusProbeItem[]
   pushMonitors?: PublicPushMonitor[]
   probeStripBars?: number
+  probePlaceholder?: ProbePlaceholderConfig
   onOpen: (id: number) => void
   onShare: (node: Node) => void
   onWarmDetail: () => void
@@ -82,14 +282,16 @@ export function NodeCard({
   if (near && shown !== node) setShown(node)
 
   return (
-    <div ref={ref} className="min-w-0">
-      <LiveBentoCard
+    <div ref={ref} className="flex min-w-0">
+      <LiveNodeCard
         node={shown}
+        layout={layout}
         showBilling={showBilling}
         targetCurrency={targetCurrency}
         focusProbes={focusProbes}
         pushMonitors={pushMonitors}
         probeStripBars={probeStripBars}
+        probePlaceholder={probePlaceholder}
         onOpen={onOpen}
         onShare={onShare}
         onWarmDetail={onWarmDetail}
@@ -100,13 +302,15 @@ export function NodeCard({
   )
 }
 
-const LiveBentoCard = memo(function LiveBentoCard({
+const LiveNodeCard = memo(function LiveNodeCard({
   node,
+  layout,
   showBilling,
   targetCurrency,
   focusProbes,
   pushMonitors,
   probeStripBars,
+  probePlaceholder,
   onOpen,
   onShare,
   onWarmDetail,
@@ -114,11 +318,13 @@ const LiveBentoCard = memo(function LiveBentoCard({
   onHoverLeave,
 }: {
   node: Node
+  layout: LayoutId
   showBilling: boolean
   targetCurrency: TargetCurrency
   focusProbes?: FocusProbeItem[]
   pushMonitors?: PublicPushMonitor[]
   probeStripBars?: number
+  probePlaceholder?: ProbePlaceholderConfig
   onOpen: (id: number) => void
   onShare: (node: Node) => void
   onWarmDetail: () => void
@@ -137,11 +343,662 @@ const LiveBentoCard = memo(function LiveBentoCard({
   const litDots = m ? speedDotLevel(m.net_rx + m.net_tx) : 0
   const todayTrafficTip = `今日 00:00 起: ↓ ${bytes(node.day_rx, undefined, base)} · ↑ ${bytes(node.day_tx, undefined, base)}\n累计总流量: ↓ ${bytes(node.total_rx, undefined, base)} · ↑ ${bytes(node.total_tx, undefined, base)}`
 
+  const cpuPct = m ? m.cpu : null
   const memUsedPct = m ? percent(m.mem_used, m.mem_total) : null
   const memCachedPct = m && m.mem_cached ? percent(m.mem_cached, m.mem_total) : null
+  const diskPct = m ? percent(m.disk_used, m.disk_total) : null
+  const trafficPct = node.traffic_limit > 0 ? percent(mUsed, node.traffic_limit) : null
+
   const memTooltip = m
     ? `已用 ${bytes(m.mem_used)}${m.mem_cached ? ` / 缓存 ${bytes(m.mem_cached)}` : ""} / 总计 ${bytes(m.mem_total)}`
     : undefined
+  const diskTooltip =
+    m && (m.disk_read || m.disk_write)
+      ? `实时读写: 读 ${rate(m.disk_read ?? 0)} · 写 ${rate(m.disk_write ?? 0)}`
+      : undefined
+  const trafficFoot =
+    node.traffic_limit > 0
+      ? pair(mUsed, node.traffic_limit, base)
+      : `${bytes(mUsed, undefined, base)} / ${FOREVER}`
+
+  const isEditorial = layout === "editorial"
+  const isTerminal = layout === "terminal"
+  const isNezha = layout === "nezha"
+  const isKomari = layout === "komari"
+  const isGlass = layout === "glass"
+
+  const nezhaRailClass = isNezha
+    ? cn(
+        "border-l-[3px]",
+        node.online
+          ? "border-l-online"
+          : inMaint
+            ? "border-l-maint"
+            : isDown
+              ? "border-l-danger"
+              : "border-l-muted-foreground/40",
+      )
+    : ""
+
+  const cardSurfaceClasses = cn(
+    "group surface surface-hover flex flex-1 min-w-0 cursor-pointer flex-col justify-between select-none",
+    isEditorial ? "rounded-[4px] p-0 overflow-hidden" : isTerminal ? "rounded-md p-3.5 font-mono" : isKomari || isGlass ? "rounded-2xl p-4" : "p-4",
+    nezhaRailClass,
+    isDown &&
+      (inMaint
+        ? "border-maint/35 bg-maint/[0.03] dark:border-maint/40 dark:bg-maint/[0.05]"
+        : "border-danger/35 bg-danger/[0.03] dark:border-danger/40 dark:bg-danger/[0.05]"),
+  )
+
+  const offlineOverlay = isDown && (
+    <div aria-hidden="true" className="pointer-events-none absolute inset-0 grid place-items-center">
+      {inMaint ? (
+        <div className="flex items-center gap-1.5 rounded-full border border-maint/35 bg-card/90 px-3.5 py-1.5 text-xs font-semibold text-maint shadow-sm backdrop-blur-xs">
+          <IconSettings className="size-3.5" />
+          {t("scheduledMaint")}
+        </div>
+      ) : (
+        <div className="flex items-center gap-1.5 rounded-full border border-danger/30 bg-card/90 px-3.5 py-1.5 text-xs font-semibold text-danger shadow-sm backdrop-blur-xs">
+          <IconServerOff className="size-3.5" />
+          {t("nodeOffline")}
+        </div>
+      )}
+    </div>
+  )
+
+  const shareBtn = (
+    <button
+      type="button"
+      title="生成小鸡体检 / 剩余价值出鸡卡 & 嵌入徽章"
+      onClick={(e) => {
+        e.stopPropagation()
+        onShare(node)
+      }}
+      className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground opacity-65 transition-all hover:bg-muted hover:text-brand hover:opacity-100"
+    >
+      <IconShare className="size-3.5" />
+    </button>
+  )
+
+  // Unified deterministic 2-row footer shared across ALL 6 layouts so cards align perfectly
+  const footerBlock = (
+    <div
+      className={cn(
+        "mt-auto flex flex-col",
+        isEditorial ? "border-t border-border" : "pt-0",
+      )}
+    >
+      <div
+        onPointerEnter={(e) => {
+          if (e.pointerType === "mouse") onHoverLeave?.()
+        }}
+      >
+        <FocusProbeStrip
+          pushMonitors={pushMonitors}
+          focusProbes={focusProbes}
+          slots={probeStripBars}
+          placeholder={probePlaceholder}
+          className={isEditorial ? "border-b border-border px-3.5 py-2.5" : undefined}
+        />
+      </div>
+
+      <div
+        className={cn(
+          "flex flex-col gap-2",
+          isEditorial ? "px-3.5 py-2.5" : "mt-3 border-t border-border/70 pt-2.5",
+        )}
+      >
+        <UptimeBars bars={node.uptime_bars} sla={node.sla_30d} online={node.online} spread />
+        {showBilling && <BillingBadges node={node} targetCurrency={targetCurrency} showFreeBadge fullRow />}
+      </div>
+    </div>
+  )
+
+  const renderHeader = () => {
+    if (isTerminal) {
+      const hudTag = node.online ? "[ONLINE]" : inMaint ? "[MAINT]" : isDep ? "[OFFLINE]" : "[INIT]"
+      const hudTone = node.online
+        ? "text-online"
+        : inMaint
+          ? "text-maint"
+          : isDep
+            ? "text-danger"
+            : "text-muted-foreground"
+      return (
+        <div className="space-y-2">
+          <div className="-mx-3.5 -mt-3.5 mb-2 flex items-center justify-between gap-2 border-b border-border/80 bg-muted/40 px-3 py-1.5 text-[10.5px]">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span className={cn("font-bold tracking-tight", hudTone)}>{hudTag}</span>
+              <span className="truncate text-muted-foreground">
+                {m ? `UP ${uptime(m.uptime)}` : node.country || "SYS"}
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              {node.virt && node.virt !== "none" && (
+                <span className="rounded-xs border border-border/80 bg-card px-1 text-[9.5px] uppercase text-muted-foreground">
+                  {node.virt}
+                </span>
+              )}
+              {shareBtn}
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <CountryFlag code={node.country} />
+            <h3 className="truncate text-[13.5px] font-bold tracking-tight text-foreground" title={node.name}>
+              <span className="mr-1 text-brand">&gt;</span>
+              {node.name}
+            </h3>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] text-muted-foreground">
+            {node.os ? (
+              <>
+                <OsIcon os={node.os} />
+                <span className="truncate">{distroShort(node.os)}</span>
+                {node.arch && <span className="opacity-75">[{node.arch}]</span>}
+                {m?.temp && <TempBadge temp={m.temp} />}
+                <WorkloadBadges node={node} compact />
+                <EdgeTelemetryPills node={node} compact />
+              </>
+            ) : (
+              <span>{t("waitingReport")}</span>
+            )}
+          </div>
+          <RemarkPills node={node} />
+          {m && <RouteUnlockPills routes={m.routes} unlocks={m.unlocks} compact />}
+        </div>
+      )
+    }
+
+    if (isEditorial) {
+      return (
+        <div className="border-b border-border px-3.5 py-3 space-y-2">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2">
+                <CountryFlag code={node.country} />
+                <h3 className="truncate text-[14px] font-semibold tracking-tight text-foreground" title={node.name}>
+                  {node.name}
+                </h3>
+              </div>
+              <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] uppercase tracking-wider text-muted-foreground">
+                {node.os ? (
+                  <>
+                    <span className="truncate">{distroShort(node.os)}</span>
+                    {node.virt && node.virt !== "none" && <span>· {node.virt}</span>}
+                    {node.arch && <span>· {node.arch}</span>}
+                    {m?.temp && <TempBadge temp={m.temp} />}
+                    <WorkloadBadges node={node} compact />
+                    <EdgeTelemetryPills node={node} compact />
+                  </>
+                ) : (
+                  <span>{t("waitingReport")}</span>
+                )}
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              {shareBtn}
+              <StatusBadge node={node} compact />
+            </div>
+          </div>
+          <RemarkPills node={node} />
+          {m && <RouteUnlockPills routes={m.routes} unlocks={m.unlocks} />}
+        </div>
+      )
+    }
+
+    // Standard high-craft header for bento / nezha / komari / glass
+    return (
+      <div className="space-y-2">
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2">
+              <CountryFlag code={node.country} />
+              <h3
+                className={cn(
+                  "truncate font-semibold tracking-tight text-foreground",
+                  isNezha ? "text-[13.5px]" : "text-[14px]",
+                )}
+                title={node.name}
+              >
+                {node.name}
+              </h3>
+            </div>
+            <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+              {node.os ? (
+                <>
+                  <OsIcon os={node.os} />
+                  <span className="truncate">{distroShort(node.os)}</span>
+                  {node.virt && node.virt !== "none" && (
+                    <span
+                      className={cn(
+                        "bg-muted px-1.5 py-px text-[10px] font-medium uppercase text-foreground/75",
+                        isKomari || isGlass ? "rounded-full" : "rounded",
+                      )}
+                    >
+                      {node.virt}
+                    </span>
+                  )}
+                  {node.arch && <span className="text-[10px] opacity-75">{node.arch}</span>}
+                  {m?.temp && <TempBadge temp={m.temp} />}
+                  <WorkloadBadges node={node} />
+                  <EdgeTelemetryPills node={node} />
+                </>
+              ) : (
+                <>
+                  <span>{t("waitingReport")}</span>
+                  <EdgeTelemetryPills node={node} />
+                </>
+              )}
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1">
+            {shareBtn}
+            <StatusBadge node={node} compact={isNezha} />
+          </div>
+        </div>
+
+        <RemarkPills node={node} />
+        {m && <RouteUnlockPills routes={m.routes} unlocks={m.unlocks} />}
+      </div>
+    )
+  }
+
+  const renderMetricsBody = () => {
+    if (!isDep) {
+      return (
+        <p className={cn("my-5 text-xs leading-relaxed text-muted-foreground", isEditorial && "px-3.5")}>
+          节点尚未完成首次连接，请在管理后台复制一键部署脚本接入。
+        </p>
+      )
+    }
+
+    // 2. NEZHA CLASSIC — 4 stacked sleek horizontal progress rows + compact speed bar
+    if (isNezha) {
+      return (
+        <div className="relative mt-3">
+          <div className={cn("space-y-2", isDown && "opacity-35 blur-[2px]")}>
+            <NezhaMetricRow
+              label="CPU"
+              pct={cpuPct}
+              detail={m ? `${node.cpu_cores}C · ${m.load[0].toFixed(2)}` : `${node.cpu_cores}C`}
+              tooltip={m ? `CPU ${node.cpu_cores}核 · 负载 ${m.load.map((v) => v.toFixed(2)).join(" ")}` : undefined}
+            />
+            <NezhaMetricRow
+              label={t("mem")}
+              pct={memUsedPct}
+              detail={m ? `${compactBytes(m.mem_used)}/${compactBytes(m.mem_total)}` : compactBytes(node.mem_total)}
+              tooltip={memTooltip}
+            />
+            <NezhaMetricRow
+              label={t("storage")}
+              pct={diskPct}
+              detail={m ? `${compactBytes(m.disk_used)}/${compactBytes(m.disk_total)}` : compactBytes(node.disk_total)}
+              tooltip={diskTooltip}
+            />
+            <NezhaMetricRow
+              label={t("monthTraffic")}
+              pct={trafficPct}
+              empty={FOREVER}
+              detail={
+                node.traffic_limit > 0
+                  ? `${compactBytes(mUsed, base)}/${compactBytes(node.traffic_limit, base)}`
+                  : `${compactBytes(mUsed, base)}/${FOREVER}`
+              }
+              tooltip={`${trafficFoot}${resetBadge ? ` · ${resetBadge}` : ""}`}
+            />
+
+            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/60 bg-muted/40 px-2.5 py-1.5 text-[11px]">
+              <div className="tnum flex items-center gap-2.5 font-medium text-foreground">
+                <span className="inline-flex items-center gap-0.5">
+                  <IconArrowDown className="size-3 text-online" />
+                  {m ? rate(m.net_rx) : "—"}
+                </span>
+                <span className="inline-flex items-center gap-0.5">
+                  <IconArrowUp className="size-3 text-brand" />
+                  {m ? rate(m.net_tx) : "—"}
+                </span>
+              </div>
+              <div className="tnum flex items-center gap-1.5 text-[10px] text-muted-foreground" title={todayTrafficTip}>
+                <span>↓{compactBytes(node.month_rx, base)}</span>
+                <span>↑{compactBytes(node.month_tx, base)}</span>
+              </div>
+            </div>
+          </div>
+          {offlineOverlay}
+        </div>
+      )
+    }
+
+    // 3. KOMARI RINGS — 4 crisp SVG circular ring gauges side-by-side + compact speed pills
+    if (isKomari) {
+      return (
+        <div className="relative mt-3.5">
+          <div className={cn(isDown && "opacity-35 blur-[2px]")}>
+            <div className="grid grid-cols-4 gap-1.5">
+              <KomariRing
+                label="CPU"
+                pct={cpuPct}
+                sub={`${node.cpu_cores}C`}
+                colorVar="var(--brand)"
+                tooltip={m ? `CPU ${cpuPct?.toFixed(1)}% · 负载 ${m.load.map((v) => v.toFixed(2)).join(" ")}` : undefined}
+              />
+              <KomariRing
+                label="MEM"
+                pct={memUsedPct}
+                sub={m ? compactBytes(m.mem_used) : compactBytes(node.mem_total)}
+                colorVar="oklch(0.62 0.20 300)"
+                tooltip={memTooltip}
+              />
+              <KomariRing
+                label="DISK"
+                pct={diskPct}
+                sub={m ? compactBytes(m.disk_used) : compactBytes(node.disk_total)}
+                colorVar="oklch(0.66 0.17 55)"
+                tooltip={diskTooltip}
+              />
+              <KomariRing
+                label="FLOW"
+                pct={trafficPct}
+                sub={compactBytes(mUsed, base)}
+                empty={FOREVER}
+                colorVar="var(--online)"
+                tooltip={`${trafficFoot}${resetBadge ? ` · ${resetBadge}` : ""}`}
+              />
+            </div>
+
+            <div className="mt-3.5 flex flex-wrap items-center justify-between gap-1.5">
+              <div className="tnum flex flex-wrap items-center gap-1.5 text-[11px] font-medium">
+                <span className="inline-flex items-center gap-1 rounded-full bg-online/10 px-2.5 py-0.5 text-online ring-1 ring-inset ring-online/20">
+                  <IconArrowDown className="size-3" />
+                  {m ? rate(m.net_rx) : "—"}
+                </span>
+                <span className="inline-flex items-center gap-1 rounded-full bg-brand/10 px-2.5 py-0.5 text-brand ring-1 ring-inset ring-brand/20">
+                  <IconArrowUp className="size-3" />
+                  {m ? rate(m.net_tx) : "—"}
+                </span>
+              </div>
+              <span
+                className="tnum rounded-full bg-muted/70 px-2 py-0.5 text-[10px] text-muted-foreground"
+                title={todayTrafficTip}
+              >
+                月 {compactBytes(node.month_rx + node.month_tx, base)}
+              </span>
+            </div>
+          </div>
+          {offlineOverlay}
+        </div>
+      )
+    }
+
+    // 4. TERMINAL NOC HUD — Segmented LED telemetry bars + RX/TX console strip
+    if (isTerminal) {
+      return (
+        <div className="relative mt-3">
+          <div className={cn(isDown && "opacity-35 blur-[2px]")}>
+            <div className="grid grid-cols-2 gap-x-3.5 gap-y-2.5">
+              <Meter
+                tone="cpu"
+                label={`CPU[${node.cpu_cores}C]`}
+                badge={m?.cpu_steal && m.cpu_steal >= 5 ? `ST:${Math.round(m.cpu_steal)}%` : null}
+                pct={cpuPct}
+                foot={m ? `LD ${m.load.map((v) => v.toFixed(2)).join("/")}` : "—"}
+              />
+              <Meter
+                tone="mem"
+                label="MEM"
+                pct={memUsedPct}
+                secondaryPct={memCachedPct}
+                foot={m ? pair(m.mem_used, m.mem_total) : bytes(node.mem_total)}
+                tooltip={memTooltip}
+              />
+              <Meter
+                tone="disk"
+                label="DSK"
+                pct={diskPct}
+                foot={m ? pair(m.disk_used, m.disk_total) : bytes(node.disk_total)}
+                tooltip={diskTooltip}
+              />
+              <Meter
+                tone="traffic"
+                label="FLW"
+                badge={resetBadge}
+                pct={trafficPct}
+                empty={FOREVER}
+                foot={trafficFoot}
+              />
+            </div>
+
+            <div className="tnum mt-3 rounded-xs border border-border/80 bg-muted/35 px-2.5 py-1.5 text-[10.5px]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-online">
+                  RX <strong className="font-semibold text-foreground">{m ? rate(m.net_rx) : "—"}</strong>
+                </span>
+                <span className="text-brand">
+                  TX <strong className="font-semibold text-foreground">{m ? rate(m.net_tx) : "—"}</strong>
+                </span>
+              </div>
+              <div className="mt-1 flex items-center justify-between gap-2 border-t border-border/50 pt-1 text-[10px] text-muted-foreground" title={todayTrafficTip}>
+                <span>MO ↓{compactBytes(node.month_rx, base)} ↑{compactBytes(node.month_tx, base)}</span>
+                <span>24H ↓{compactBytes(node.day_rx, base)} ↑{compactBytes(node.day_tx, base)}</span>
+              </div>
+            </div>
+          </div>
+          {offlineOverlay}
+        </div>
+      )
+    }
+
+    // 5. LIQUID GLASS — Large hero numerals + ultra-thin hairline gradient bars + frosted pills
+    if (isGlass) {
+      return (
+        <div className="relative mt-3.5">
+          <div className={cn(isDown && "opacity-35 blur-[2px]")}>
+            <div className="grid grid-cols-2 gap-2.5">
+              <GlassHeroMetric
+                label={`CPU · ${node.cpu_cores}${t("coresUnit")}`}
+                badge={m?.cpu_steal && m.cpu_steal >= 5 ? `Steal ${Math.round(m.cpu_steal)}%` : null}
+                pct={cpuPct}
+                foot={m ? `${t("loadLabel")} ${m.load[0].toFixed(2)}` : "—"}
+              />
+              <GlassHeroMetric
+                label={t("mem")}
+                pct={memUsedPct}
+                foot={m ? pair(m.mem_used, m.mem_total) : bytes(node.mem_total)}
+                tooltip={memTooltip}
+              />
+              <GlassHeroMetric
+                label={t("storage")}
+                pct={diskPct}
+                foot={m ? pair(m.disk_used, m.disk_total) : bytes(node.disk_total)}
+                tooltip={diskTooltip}
+              />
+              <GlassHeroMetric
+                label={t("monthTraffic")}
+                badge={resetBadge}
+                pct={trafficPct}
+                empty={FOREVER}
+                foot={trafficFoot}
+              />
+            </div>
+
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/50 bg-background/40 px-3 py-2 text-xs backdrop-blur-xs">
+              <div className="tnum flex items-center gap-3 font-medium text-foreground">
+                <span className="inline-flex items-center gap-1">
+                  <IconArrowDown className="size-3 text-online" />
+                  {m ? rate(m.net_rx) : "—"}
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <IconArrowUp className="size-3 text-brand" />
+                  {m ? rate(m.net_tx) : "—"}
+                </span>
+              </div>
+              <span className="tnum text-[10.5px] text-muted-foreground" title={todayTrafficTip}>
+                月 ↓{compactBytes(node.month_rx, base)} · ↑{compactBytes(node.month_tx, base)}
+              </span>
+            </div>
+          </div>
+          {offlineOverlay}
+        </div>
+      )
+    }
+
+    // 6. SWISS EDITORIAL — Zero shadow, 1px hairline divided Swiss-grid metric cells
+    if (isEditorial) {
+      return (
+        <div className="relative">
+          <div className={cn(isDown && "opacity-35 blur-[2px]")}>
+            <div className="grid grid-cols-2 border-b border-border">
+              <EditorialCell
+                label={`CPU · ${node.cpu_cores}C`}
+                pct={cpuPct}
+                foot={m ? `LOAD ${m.load.map((v) => v.toFixed(2)).join(" ")}` : "—"}
+                className="border-r border-b border-border"
+              />
+              <EditorialCell
+                label="MEM"
+                pct={memUsedPct}
+                foot={m ? pair(m.mem_used, m.mem_total) : bytes(node.mem_total)}
+                tooltip={memTooltip}
+                className="border-b border-border"
+              />
+              <EditorialCell
+                label="DISK"
+                pct={diskPct}
+                foot={m ? pair(m.disk_used, m.disk_total) : bytes(node.disk_total)}
+                tooltip={diskTooltip}
+                className="border-r border-border"
+              />
+              <EditorialCell
+                label="FLOW"
+                pct={trafficPct}
+                empty={FOREVER}
+                foot={trafficFoot}
+                tooltip={resetBadge ?? undefined}
+              />
+            </div>
+
+            <div className="tnum grid grid-cols-2 divide-x divide-border text-[11px]">
+              <div className="flex items-center justify-between gap-1.5 px-3 py-2 font-medium text-foreground">
+                <span className="inline-flex items-center gap-1 truncate">
+                  <IconArrowDown className="size-3 shrink-0 text-online" />
+                  <span className="truncate">{m ? rate(m.net_rx) : "—"}</span>
+                </span>
+                <span className="inline-flex items-center gap-1 truncate">
+                  <IconArrowUp className="size-3 shrink-0 text-brand" />
+                  <span className="truncate">{m ? rate(m.net_tx) : "—"}</span>
+                </span>
+              </div>
+              <div
+                className="flex items-center justify-between gap-1 px-3 py-2 text-[10px] text-muted-foreground"
+                title={todayTrafficTip}
+              >
+                <span>月 {compactBytes(node.month_rx + node.month_tx, base)}</span>
+                <span>今 {compactBytes(node.day_rx + node.day_tx, base)}</span>
+              </div>
+            </div>
+          </div>
+          {offlineOverlay}
+        </div>
+      )
+    }
+
+    // 1. BENTO GRID (Default Flagship) — 2×2 24-segment meter grid + 12-dot speed strip
+    return (
+      <div className="relative mt-3.5">
+        <div className={cn(isDown && "opacity-35 blur-[2px]")}>
+          <div className="grid grid-cols-2 gap-x-4 gap-y-3">
+            <Meter
+              tone="cpu"
+              label={`CPU · ${node.cpu_cores}${t("coresUnit")}`}
+              badge={m?.cpu_steal && m.cpu_steal >= 5 ? `Steal ${Math.round(m.cpu_steal)}%` : null}
+              pct={cpuPct}
+              foot={m ? `${t("loadLabel")} ${m.load.map((v) => v.toFixed(2)).join(" ")}` : "—"}
+            />
+            <Meter
+              tone="mem"
+              label={t("mem")}
+              pct={memUsedPct}
+              secondaryPct={memCachedPct}
+              foot={m ? pair(m.mem_used, m.mem_total) : bytes(node.mem_total)}
+              tooltip={memTooltip}
+            />
+            <Meter
+              tone="disk"
+              label={t("storage")}
+              pct={diskPct}
+              foot={m ? pair(m.disk_used, m.disk_total) : bytes(node.disk_total)}
+              tooltip={diskTooltip}
+            />
+            <Meter
+              tone="traffic"
+              label={t("monthTraffic")}
+              badge={resetBadge}
+              pct={trafficPct}
+              empty={FOREVER}
+              foot={trafficFoot}
+            />
+          </div>
+
+          <div className="mt-3.5 space-y-1.5 border-t border-border/70 pt-3 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <div className="tnum grid flex-1 grid-cols-2 gap-x-2">
+                <span className="inline-flex items-center gap-1 font-medium text-foreground">
+                  <IconArrowDown className="size-3 shrink-0 text-online" />
+                  <span className="truncate">{m ? rate(m.net_rx) : "—"}</span>
+                </span>
+                <span className="inline-flex items-center gap-1 font-medium text-foreground">
+                  <IconArrowUp className="size-3 shrink-0 text-brand" />
+                  <span className="truncate">{m ? rate(m.net_tx) : "—"}</span>
+                </span>
+              </div>
+              <span
+                aria-hidden="true"
+                className="inline-flex shrink-0 items-center gap-[2px]"
+                title="实时吞吐脉冲"
+              >
+                {Array.from({ length: 12 }, (_, idx) => (
+                  <span
+                    key={idx}
+                    className={cn(
+                      "size-[4px] rounded-full transition-colors",
+                      idx < litDots
+                        ? idx >= 9
+                          ? "bg-warn"
+                          : idx >= 5
+                            ? "bg-brand"
+                            : "bg-online"
+                        : "bg-muted-foreground/20",
+                    )}
+                  />
+                ))}
+              </span>
+            </div>
+
+            <div className="tnum flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[10.5px] text-muted-foreground">
+              <span
+                className="inline-flex items-center gap-1.5"
+                title={`当月流量: ↓ ${bytes(node.month_rx, undefined, base)} · ↑ ${bytes(node.month_tx, undefined, base)}`}
+              >
+                <span>
+                  <span className="opacity-65">月↓</span> {compactBytes(node.month_rx, base)}
+                </span>
+                <span>
+                  <span className="opacity-65">月↑</span> {compactBytes(node.month_tx, base)}
+                </span>
+              </span>
+              <span className="inline-flex items-center gap-1.5 text-muted-foreground/85" title={todayTrafficTip}>
+                <span className="opacity-65">今日</span>
+                <span>↓{compactBytes(node.day_rx, base)}</span>
+                <span>↑{compactBytes(node.day_tx, base)}</span>
+              </span>
+            </div>
+          </div>
+        </div>
+        {offlineOverlay}
+      </div>
+    )
+  }
 
   return (
     <article
@@ -161,207 +1018,13 @@ const LiveBentoCard = memo(function LiveBentoCard({
         onOpen(node.id)
       }}
       onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), onOpen(node.id))}
-      className={cn(
-        "group surface surface-hover flex min-w-0 cursor-pointer flex-col justify-between p-4 select-none",
-        isDown &&
-          (inMaint
-            ? "border-maint/35 bg-maint/[0.03] dark:border-maint/40 dark:bg-maint/[0.05]"
-            : "border-danger/35 bg-danger/[0.03] dark:border-danger/40 dark:bg-danger/[0.05]"),
-      )}
+      className={cardSurfaceClasses}
     >
-      {/* Header: Identity, OS, Virt, Temp, GPU/Containers & Status */}
-      <div className="space-y-2">
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2">
-              <CountryFlag code={node.country} />
-              <h3 className="truncate text-[14px] font-semibold tracking-tight text-foreground" title={node.name}>
-                {node.name}
-              </h3>
-            </div>
-            <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-              {node.os ? (
-                <>
-                  <OsIcon os={node.os} />
-                  <span className="truncate">{distroShort(node.os)}</span>
-                  {node.virt && node.virt !== "none" && (
-                    <span className="rounded bg-muted px-1.5 py-px text-[10px] font-medium uppercase text-foreground/75">
-                      {node.virt}
-                    </span>
-                  )}
-                  {node.arch && <span className="text-[10px] opacity-75">{node.arch}</span>}
-                  {m?.temp && <TempBadge temp={m.temp} />}
-                  <WorkloadBadges node={node} />
-                  <EdgeTelemetryPills node={node} />
-                </>
-              ) : (
-                <>
-                  <span>{t("waitingReport")}</span>
-                  <EdgeTelemetryPills node={node} />
-                </>
-              )}
-            </div>
-          </div>
-
-          <div className="flex shrink-0 items-center gap-1">
-            <button
-              type="button"
-              title="生成小鸡体检 / 剩余价值出鸡卡 & 嵌入徽章"
-              onClick={(e) => {
-                e.stopPropagation()
-                onShare(node)
-              }}
-              className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground opacity-65 transition-all hover:bg-muted hover:text-brand hover:opacity-100"
-            >
-              <IconShare className="size-3.5" />
-            </button>
-            <StatusBadge node={node} />
-          </div>
-        </div>
-
-        {/* Capsule tags split from `public_remark` & v4.0 Carrier Route / Streaming Unlock pills */}
-        <RemarkPills node={node} />
-        {m && <RouteUnlockPills routes={m.routes} unlocks={m.unlocks} />}
+      <div className="flex flex-1 flex-col">
+        {renderHeader()}
+        {renderMetricsBody()}
       </div>
-
-      {/* Metrics Body */}
-      {isDep ? (
-        <div className="relative mt-3.5">
-          <div className={cn(isDown && "opacity-35 blur-[2px]")}>
-            <div className="grid grid-cols-2 gap-x-4 gap-y-3">
-              <Meter
-                tone="cpu"
-                label={`CPU · ${node.cpu_cores}${t("coresUnit")}`}
-                badge={m?.cpu_steal && m.cpu_steal >= 5 ? `Steal ${Math.round(m.cpu_steal)}%` : null}
-                pct={m ? m.cpu : null}
-                foot={m ? `${t("loadLabel")} ${m.load.map((v) => v.toFixed(2)).join(" ")}` : "—"}
-              />
-              <Meter
-                tone="mem"
-                label={t("mem")}
-                pct={memUsedPct}
-                secondaryPct={memCachedPct}
-                foot={m ? pair(m.mem_used, m.mem_total) : bytes(node.mem_total)}
-                tooltip={memTooltip}
-              />
-              <Meter
-                tone="disk"
-                label={t("storage")}
-                pct={m ? percent(m.disk_used, m.disk_total) : null}
-                foot={m ? pair(m.disk_used, m.disk_total) : bytes(node.disk_total)}
-                tooltip={
-                  m && (m.disk_read || m.disk_write)
-                    ? `实时读写: 读 ${rate(m.disk_read ?? 0)} · 写 ${rate(m.disk_write ?? 0)}`
-                    : undefined
-                }
-              />
-              <Meter
-                tone="traffic"
-                label={t("monthTraffic")}
-                badge={resetBadge}
-                pct={node.traffic_limit > 0 ? percent(mUsed, node.traffic_limit) : null}
-                empty={FOREVER}
-                foot={
-                  node.traffic_limit > 0
-                    ? pair(mUsed, node.traffic_limit, base)
-                    : `${bytes(mUsed, undefined, base)} / ${FOREVER}`
-                }
-              />
-            </div>
-
-            {/* Throughput & Traffic Row (Live Speed + Lumina 12-Dot Strip + Monthly & Today Traffic) */}
-            <div className="mt-3.5 space-y-1.5 border-t border-border/70 pt-3 text-xs">
-              <div className="flex items-center justify-between gap-2">
-                <div className="tnum grid flex-1 grid-cols-2 gap-x-2">
-                  <span className="inline-flex items-center gap-1 font-medium text-foreground">
-                    <IconArrowDown className="size-3 shrink-0 text-online" />
-                    <span className="truncate">{m ? rate(m.net_rx) : "—"}</span>
-                  </span>
-                  <span className="inline-flex items-center gap-1 font-medium text-foreground">
-                    <IconArrowUp className="size-3 shrink-0 text-brand" />
-                    <span className="truncate">{m ? rate(m.net_tx) : "—"}</span>
-                  </span>
-                </div>
-                <span
-                  aria-hidden="true"
-                  className="lumina-dot-strip shrink-0 items-center gap-[2px]"
-                  title="实时吞吐脉冲"
-                >
-                  {Array.from({ length: 12 }, (_, idx) => (
-                    <span
-                      key={idx}
-                      className={cn(
-                        "size-[4px] rounded-full transition-colors",
-                        idx < litDots
-                          ? idx >= 9
-                            ? "bg-warn"
-                            : idx >= 5
-                              ? "bg-brand"
-                              : "bg-online"
-                          : "bg-muted-foreground/20",
-                      )}
-                    />
-                  ))}
-                </span>
-              </div>
-
-              <div className="tnum flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[10.5px] text-muted-foreground">
-                <span className="inline-flex items-center gap-1.5" title={`当月流量: ↓ ${bytes(node.month_rx, undefined, base)} · ↑ ${bytes(node.month_tx, undefined, base)}`}>
-                  <span>
-                    <span className="opacity-65">月↓</span> {compactBytes(node.month_rx, base)}
-                  </span>
-                  <span>
-                    <span className="opacity-65">月↑</span> {compactBytes(node.month_tx, base)}
-                  </span>
-                </span>
-                <span
-                  className="inline-flex items-center gap-1.5 text-muted-foreground/85"
-                  title={todayTrafficTip}
-                >
-                  <span className="opacity-65">今日</span>
-                  <span>↓{compactBytes(node.day_rx, base)}</span>
-                  <span>↑{compactBytes(node.day_tx, base)}</span>
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {isDown && (
-            <div aria-hidden="true" className="pointer-events-none absolute inset-0 grid place-items-center">
-              {inMaint ? (
-                <div className="flex items-center gap-1.5 rounded-full border border-maint/35 bg-card/90 px-3.5 py-1.5 text-xs font-semibold text-maint shadow-sm backdrop-blur-xs">
-                  <IconSettings className="size-3.5" />
-                  {t("scheduledMaint")}
-                </div>
-              ) : (
-                <div className="flex items-center gap-1.5 rounded-full border border-danger/30 bg-card/90 px-3.5 py-1.5 text-xs font-semibold text-danger shadow-sm backdrop-blur-xs">
-                  <IconServerOff className="size-3.5" />
-                  {t("nodeOffline")}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      ) : (
-        <p className="my-5 text-xs leading-relaxed text-muted-foreground">
-          节点尚未完成首次连接，请在管理后台复制一键部署脚本接入。
-        </p>
-      )}
-
-      {/* Optional Home Card Focus Probe Micro-bars (Item 1) — suppresses HoverPanorama while hovering individual bars */}
-      <div
-        onPointerEnter={(e) => {
-          if (e.pointerType === "mouse") onHoverLeave?.()
-        }}
-      >
-        <FocusProbeStrip pushMonitors={pushMonitors} focusProbes={focusProbes} slots={probeStripBars} />
-      </div>
-
-      {/* Footer: 30-day SLA Strip + Billing & Remaining Valuation */}
-      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-2.5">
-        <UptimeBars bars={node.uptime_bars} sla={node.sla_30d} online={node.online} />
-        {showBilling && <BillingBadges node={node} targetCurrency={targetCurrency} />}
-      </div>
+      {footerBlock}
     </article>
   )
 })

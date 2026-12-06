@@ -1,6 +1,6 @@
 import { useId } from "preact/hooks"
 import { speedHistory, type Node } from "@/lib/api"
-import type { TargetCurrency } from "@/lib/config"
+import type { LayoutId, TargetCurrency } from "@/lib/config"
 import {
   IconActivity,
   IconArrowDown,
@@ -57,11 +57,13 @@ function SparkArea({
 export function Summary({
   nodes,
   group,
+  layout = "bento",
   showBilling,
   targetCurrency,
 }: {
   nodes: Node[]
   group: string | null
+  layout?: LayoutId
   showBilling: boolean
   targetCurrency: TargetCurrency
 }) {
@@ -99,20 +101,42 @@ export function Summary({
   const circ = 2 * Math.PI * 15
   const dashOffset = circ * (1 - onlinePct / 100)
 
+  const isEditorial = layout === "editorial"
+  const isTerminal = layout === "terminal"
+  const isNezha = layout === "nezha"
+  const isRound = layout === "komari" || layout === "glass"
+
+  const cardClass = (accentRail?: string) =>
+    cn(
+      "flex flex-col justify-between p-3.5",
+      isEditorial
+        ? "editorial-grid-cell bg-card"
+        : cn(
+            "surface",
+            isRound && "rounded-2xl",
+            isTerminal && "rounded-md font-mono",
+            isNezha && cn("border-l-[3px]", accentRail || "border-l-brand"),
+          ),
+    )
+
   return (
     <section
       aria-label="全局状态汇总"
       className={cn(
-        "grid grid-cols-2 gap-3",
-        showBillingCard ? "lg:grid-cols-5" : "lg:grid-cols-4",
+        isEditorial
+          ? cn(
+              "grid grid-cols-2 gap-px overflow-hidden rounded-[4px] border border-border bg-border",
+              showBillingCard ? "lg:grid-cols-5" : "lg:grid-cols-4",
+            )
+          : cn("grid grid-cols-2 gap-3", showBillingCard ? "lg:grid-cols-5" : "lg:grid-cols-4"),
       )}
     >
       {/* 1. Online Rate & SLA */}
-      <div className="surface flex flex-col justify-between p-3.5">
+      <div className={cardClass("border-l-online")}>
         <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-          <span className="inline-flex items-center gap-1.5 font-medium">
-            <IconServer className="size-3.5 text-brand" />
-            {t("healthTitle")}
+          <span className={cn("inline-flex items-center gap-1.5 font-medium", isEditorial && "text-[10.5px] uppercase tracking-wider")}>
+            {!isEditorial && <IconServer className="size-3.5 text-brand" />}
+            {isTerminal ? "[HEALTH]" : t("healthTitle")}
           </span>
           {avgSla !== null && (
             <span className="tnum rounded-full bg-online/10 px-1.5 py-0.5 text-[10px] font-medium text-online">
@@ -146,11 +170,12 @@ export function Summary({
                 r="15"
                 fill="none"
                 stroke={onlinePct >= 95 ? "var(--online)" : onlinePct >= 70 ? "var(--warn)" : "var(--danger)"}
+                stroke-opacity={onlinePct > 0 ? 1 : 0}
                 stroke-width="3.2"
                 stroke-linecap="round"
                 stroke-dasharray={circ}
                 stroke-dashoffset={dashOffset}
-                className="transition-[stroke-dashoffset] duration-500"
+                className="transition-[stroke-dashoffset,stroke-opacity] duration-500"
               />
             </svg>
             <span className="tnum absolute text-[10px] font-semibold text-foreground">
@@ -161,11 +186,11 @@ export function Summary({
       </div>
 
       {/* 2. Real-time Fleet Bandwidth + Area Sparkline */}
-      <div className="surface flex flex-col justify-between p-3.5">
+      <div className={cardClass("border-l-brand")}>
         <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-          <span className="inline-flex items-center gap-1.5 font-medium">
-            <IconGauge className="size-3.5 text-online" />
-            {t("bandwidthTitle")}
+          <span className={cn("inline-flex items-center gap-1.5 font-medium", isEditorial && "text-[10.5px] uppercase tracking-wider")}>
+            {!isEditorial && <IconGauge className="size-3.5 text-online" />}
+            {isTerminal ? "[NET·IO]" : t("bandwidthTitle")}
           </span>
         </div>
         <div className="tnum mt-1.5 grid grid-cols-1 gap-0.5 text-xs font-semibold sm:grid-cols-2">
@@ -184,11 +209,11 @@ export function Summary({
       </div>
 
       {/* 3. Monthly & Cumulative Traffic */}
-      <div className="surface flex flex-col justify-between p-3.5">
+      <div className={cardClass("border-l-brand")}>
         <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-          <span className="inline-flex items-center gap-1.5 font-medium">
-            <IconActivity className="size-3.5 text-brand" />
-            {t("trafficTitle")}
+          <span className={cn("inline-flex items-center gap-1.5 font-medium", isEditorial && "text-[10.5px] uppercase tracking-wider")}>
+            {!isEditorial && <IconActivity className="size-3.5 text-brand" />}
+            {isTerminal ? "[TRAFFIC]" : t("trafficTitle")}
           </span>
           <span className="tnum text-[10px] text-muted-foreground">
             {t("todayPrefix")} {bytes(sum((n) => n.day_rx + n.day_tx))}
@@ -204,11 +229,11 @@ export function Summary({
       </div>
 
       {/* 4. Compute & Storage Pool */}
-      <div className="surface flex flex-col justify-between p-3.5">
+      <div className={cardClass("border-l-brand")}>
         <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-          <span className="inline-flex items-center gap-1.5 font-medium">
-            <IconCpu className="size-3.5 text-brand" />
-            {t("computeTitle")}
+          <span className={cn("inline-flex items-center gap-1.5 font-medium", isEditorial && "text-[10.5px] uppercase tracking-wider")}>
+            {!isEditorial && <IconCpu className="size-3.5 text-brand" />}
+            {isTerminal ? "[COMPUTE]" : t("computeTitle")}
           </span>
           <span className="tnum font-medium text-foreground">{totalCores} {t("coresUnit")}</span>
         </div>
@@ -252,11 +277,11 @@ export function Summary({
             : `1 USD = ${targetCurrency === "CNY" ? "¥" : `${targetCurrency} `}${usdRate.toFixed(4)} · ${ratesMeta.source === "live" && rateDate ? `${rateDate} 更新` : "内置参考汇率"}`
 
         return (
-          <div className="surface col-span-2 flex flex-col justify-between p-3.5 lg:col-span-1">
+          <div className={cn(cardClass("border-l-online"), "col-span-2 lg:col-span-1")}>
             <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-              <span className="inline-flex items-center gap-1.5 font-medium">
-                <IconWallet className="size-3.5 text-online" />
-                {t("billingTitle")}
+              <span className={cn("inline-flex items-center gap-1.5 font-medium", isEditorial && "text-[10.5px] uppercase tracking-wider")}>
+                {!isEditorial && <IconWallet className="size-3.5 text-online" />}
+                {isTerminal ? "[ASSETS]" : t("billingTitle")}
               </span>
               <span
                 title={fxTooltip}

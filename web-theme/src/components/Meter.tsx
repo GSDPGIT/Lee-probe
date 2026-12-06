@@ -99,10 +99,12 @@ export function UptimeBars({
   bars,
   sla,
   online,
+  spread = false,
 }: {
   bars?: number[] | null
   sla?: number | null
   online: boolean
+  spread?: boolean
 }) {
   const list =
     bars && bars.length === 30
@@ -111,7 +113,7 @@ export function UptimeBars({
 
   return (
     <div
-      className="inline-flex items-center gap-1.5"
+      className={cn(spread ? "flex w-full items-center justify-between gap-2" : "inline-flex items-center gap-1.5")}
       title={sla != null ? `近 30 天在线率 ${sla.toFixed(2)}%` : "近 30 天可用性状态"}
     >
       <div className="flex items-center gap-[1.5px]">
@@ -121,7 +123,7 @@ export function UptimeBars({
       </div>
       <span
         className={cn(
-          "tnum text-[11px] font-medium",
+          "tnum shrink-0 text-[11px] font-medium",
           sla == null ? "text-muted-foreground" : sla >= 99 ? "text-online" : sla >= 95 ? "text-warn" : "text-danger",
         )}
       >

@@ -12,7 +12,22 @@ import {
   type Incident,
   type Node,
 } from "./api"
-import { isValidWallpaperUrl, normalizeConfig } from "./config"
+import {
+  DEFAULT_CONFIG,
+  hasAnyHoverSection,
+  isValidWallpaperUrl,
+  LAYOUTS,
+  LEGACY_SKIN_MAP,
+  MAX_CUSTOM_CSS_LEN,
+  normalizeConfig,
+  PALETTES_BY_LAYOUT,
+  sanitizeCustomCss,
+  type LayoutId,
+  type PaletteId,
+  type PlaceholderColor,
+  type SkinId,
+} from "./config"
+import themeManifest from "../../theme.json"
 import { getLang, normalizeLang, setLang, t } from "./i18n"
 import { memo } from "./memo"
 import { carrierName, collectEdgePills, routePillClass, unlockShortLabel } from "../components/Badges"
@@ -231,16 +246,12 @@ describe("api safety, fleet status & theme config validation", () => {
       notice: "  系统升级维护中  ",
     })
     expect(cfg).toEqual({
-      skin: "aurora",
+      ...DEFAULT_CONFIG,
       show_summary: false,
       default_view: "matrix",
       show_billing: true,
       target_currency: "USD",
-      probe_strip_bars: 24,
       notice: "系统升级维护中",
-      wallpaper_url: "",
-      wallpaper_blur: 16,
-      card_opacity: 0.82,
     })
     const fallback = normalizeConfig({ default_view: "invalid", target_currency: "BTC", probe_strip_bars: 999 })
     expect(fallback.default_view).toBe("grid")
@@ -548,10 +559,13 @@ describe("v5.0 i18n dynamic dictionaries, wallpaper safety, progressive disclosu
 
   it("validates wallpaper_url strictly and clamps blur / card_opacity", () => {
     expect(isValidWallpaperUrl("")).toBe(false)
+    expect(isValidWallpaperUrl("https://")).toBe(false)
+    expect(isValidWallpaperUrl("https://a.com/a b.png")).toBe(false)
     expect(isValidWallpaperUrl("http://insecure.example/bg.jpg")).toBe(false)
     expect(isValidWallpaperUrl("//protocol-relative.example/bg.jpg")).toBe(false)
     expect(isValidWallpaperUrl('https://cdn.example/a.jpg")')).toBe(false)
     expect(isValidWallpaperUrl("https://images.example.com/aurora.webp")).toBe(true)
+    expect(isValidWallpaperUrl("/img.png")).toBe(true)
     expect(isValidWallpaperUrl("/wallpapers/aurora.jpg")).toBe(true)
 
     const wpCfg = normalizeConfig({
@@ -778,5 +792,199 @@ describe("v5.2.0 live FX, annual/daily billing, traffic reset countdown & chart 
     expect(clampZoomRange(500, 200, 100, 1000)).toEqual([200, 500])
     expect(clampZoomRange(50, 1500, 100, 1000)).toEqual([100, 1000])
     expect(clampZoomRange(300, 300, 100, 1000)).toBeNull()
+  })
+})
+
+describe("6x6 layout & palette engine, placeholder probe, customizable hover & safe custom_css", () => {
+  it("normalizes all 6 layouts x 6 palettes (36 non-repetitive combinations) and rejects invalid values", () => {
+    const layouts: LayoutId[] = ["bento", "nezha", "komari", "terminal", "glass", "editorial"]
+    const palettes: PaletteId[] = ["p1", "p2", "p3", "p4", "p5", "p6"]
+
+    expect(LAYOUTS.map((l) => l.id)).toEqual(layouts)
+
+    const allPaletteNames = new Set<string>()
+    for (const layout of layouts) {
+      const list = PALETTES_BY_LAYOUT[layout]
+      expect(list).toHaveLength(6)
+      for (const palette of palettes) {
+        const meta = list.find((p) => p.id === palette)
+        expect(meta).toBeDefined()
+        expect(meta!.swatch).toHaveLength(3)
+        allPaletteNames.add(meta!.name)
+
+        const cfg = normalizeConfig({ layout, palette })
+        expect(cfg.layout).toBe(layout)
+        expect(cfg.palette).toBe(palette)
+      }
+    }
+    // All 36 palette names across 6 layouts are distinct and non-repetitive
+    expect(allPaletteNames.size).toBe(36)
+
+    const fallback = normalizeConfig({ layout: "unknown", palette: "p99" })
+    expect(fallback.layout).toBe("bento")
+    expect(fallback.palette).toBe("p1")
+  })
+
+  it("migrates all 7 legacy skins gracefully when explicit layout is absent, and honors explicit layout override", () => {
+    const cases: [SkinId, LayoutId, PaletteId][] = [
+      ["aurora", "bento", "p1"],
+      ["crystal", "glass", "p1"],
+      ["cyber", "terminal", "p3"],
+      ["terminal", "terminal", "p1"],
+      ["bento", "bento", "p2"],
+      ["obsidian", "bento", "p4"],
+      ["lumina", "komari", "p1"],
+    ]
+    for (const [skin, expectedLayout, expectedPalette] of cases) {
+      expect(LEGACY_SKIN_MAP[skin]).toEqual({ layout: expectedLayout, palette: expectedPalette })
+      const cfg = normalizeConfig({ skin })
+      expect(cfg.layout).toBe(expectedLayout)
+      expect(cfg.palette).toBe(expectedPalette)
+      expect(cfg.skin).toBe(skin)
+    }
+
+    // Explicit layout + palette takes precedence over legacy skin
+    const overridden = normalizeConfig({ skin: "crystal", layout: "editorial", palette: "p2" })
+    expect(overridden.layout).toBe("editorial")
+    expect(overridden.palette).toBe("p2")
+  })
+
+  it("normalizes placeholder probe strip settings and validates color options", () => {
+    const def = normalizeConfig({})
+    expect(def.probe_placeholder_enabled).toBe(true)
+    expect(def.probe_placeholder_title).toBe("OpenAI 响应")
+    expect(def.probe_placeholder_label).toBe("关闭")
+    expect(def.probe_placeholder_color).toBe("red")
+
+    const validColors: PlaceholderColor[] = ["red", "green", "amber", "blue", "cyan", "violet", "muted"]
+    for (const color of validColors) {
+      expect(normalizeConfig({ probe_placeholder_color: color }).probe_placeholder_color).toBe(color)
+    }
+
+    const custom = normalizeConfig({
+      probe_placeholder_enabled: false,
+      probe_placeholder_title: "  自定义探测  ",
+      probe_placeholder_label: "  待启用  ",
+      probe_placeholder_color: "cyan",
+    })
+    expect(custom.probe_placeholder_enabled).toBe(false)
+    expect(custom.probe_placeholder_title).toBe("自定义探测")
+    expect(custom.probe_placeholder_label).toBe("待启用")
+    expect(custom.probe_placeholder_color).toBe("cyan")
+
+    const bad = normalizeConfig({
+      probe_placeholder_title: "   ",
+      probe_placeholder_label: "",
+      probe_placeholder_color: "neon-pink",
+    })
+    expect(bad.probe_placeholder_title).toBe("OpenAI 响应")
+    expect(bad.probe_placeholder_label).toBe("关闭")
+    expect(bad.probe_placeholder_color).toBe("red")
+  })
+
+  it("normalizes all 11 hover panorama toggles and computes hasAnyHoverSection accurately", () => {
+    const def = normalizeConfig({})
+    expect(def.hover_enabled).toBe(true)
+    expect(def.hover_show_latency).toBe(true)
+    expect(def.hover_show_routes).toBe(true)
+    expect(def.hover_show_unlocks).toBe(true)
+    expect(def.hover_show_resources).toBe(false)
+    expect(def.hover_show_hardware).toBe(false)
+    expect(def.hover_show_traffic).toBe(false)
+    expect(def.hover_show_containers).toBe(false)
+    expect(def.hover_show_alerts).toBe(false)
+    expect(def.hover_show_billing).toBe(false)
+    expect(def.hover_show_tags).toBe(false)
+    expect(hasAnyHoverSection(def)).toBe(true)
+
+    const allOn = normalizeConfig({
+      hover_enabled: true,
+      hover_show_latency: true,
+      hover_show_routes: true,
+      hover_show_unlocks: true,
+      hover_show_resources: true,
+      hover_show_hardware: true,
+      hover_show_traffic: true,
+      hover_show_containers: true,
+      hover_show_alerts: true,
+      hover_show_billing: true,
+      hover_show_tags: true,
+    })
+    expect(allOn.hover_show_resources).toBe(true)
+    expect(allOn.hover_show_hardware).toBe(true)
+    expect(allOn.hover_show_traffic).toBe(true)
+    expect(allOn.hover_show_containers).toBe(true)
+    expect(allOn.hover_show_alerts).toBe(true)
+    expect(allOn.hover_show_billing).toBe(true)
+    expect(allOn.hover_show_tags).toBe(true)
+    expect(hasAnyHoverSection(allOn)).toBe(true)
+
+    // Master toggle off -> disabled even when sections are on
+    expect(hasAnyHoverSection({ ...allOn, hover_enabled: false })).toBe(false)
+
+    // Master toggle on, but all 10 section toggles off -> disabled
+    const allSectionsOff = normalizeConfig({
+      hover_enabled: true,
+      hover_show_latency: false,
+      hover_show_routes: false,
+      hover_show_unlocks: false,
+    })
+    expect(hasAnyHoverSection(allSectionsOff)).toBe(false)
+  })
+
+  it("sanitizes custom_css strictly against tag breakout, @import, javascript:, expression, -moz-binding & behavior", () => {
+    // Preserves legitimate CSS rules & safe HTTPS / relative url() values
+    const safe = [
+      '.surface { border-radius: 14px; }',
+      'body { --brand: oklch(0.6 0.2 250); background: url("https://cdn.example.com/bg.webp"); }',
+      '.hero { background-image: url("/assets/bg.png"); }',
+    ].join("\n")
+    expect(sanitizeCustomCss(safe)).toBe(safe)
+
+    // Strips dangerous payloads including CSS-escaped at-rules, deep nested </style>, & disallowed url() schemes
+    const malicious = [
+      "@import url('https://evil.example/a.css');",
+      "@IMPORT 'http://evil.example/b.css'",
+      '@\\69mport url("https://evil.tld/a.css");',
+      '@i\\mport "https://evil.tld/a.css";',
+      '@\\63harset "UTF-7";',
+      "body { background: url(javascript:alert(1)); }",
+      ".a { background: url(http://evil.tld/x.png); }",
+      ".b { background: url(data:image/svg+xml,<svg/onload=alert(1)>); }",
+      ".c { background: url(//evil.tld/proto-relative.png); }",
+      ".x { width: expression(alert(1)); }",
+      ".y { -moz-binding: url('http://evil/xbl.xml#xss'); }",
+      ".z { behavior: url(xss.htc); }",
+      "</style><script>alert(1)</script><style>",
+      "</st</st</st</st</style>yle>yle>yle>yle>",
+      ".ok { opacity: 0.95; }",
+    ].join("\n")
+
+    const cleaned = sanitizeCustomCss(malicious)
+    expect(cleaned).not.toContain("<")
+    expect(cleaned.toLowerCase()).not.toContain("@import")
+    expect(cleaned.toLowerCase()).not.toContain("@\\69mport")
+    expect(cleaned.toLowerCase()).not.toContain("@i\\mport")
+    expect(cleaned.toLowerCase()).not.toContain("evil.tld")
+    expect(cleaned.toLowerCase()).not.toContain("http://")
+    expect(cleaned.toLowerCase()).not.toContain("data:")
+    expect(cleaned.toLowerCase()).not.toContain("</style")
+    expect(cleaned.toLowerCase()).not.toContain("javascript:")
+    expect(cleaned.toLowerCase()).not.toContain("expression(")
+    expect(cleaned.toLowerCase()).not.toContain("-moz-binding")
+    expect(cleaned.toLowerCase()).not.toContain("behavior:")
+    expect(cleaned).toContain(".ok { opacity: 0.95; }")
+
+    // Enforces 16,384-character cap
+    const huge = "a".repeat(MAX_CUSTOM_CSS_LEN + 2000)
+    expect(sanitizeCustomCss(huge).length).toBe(MAX_CUSTOM_CSS_LEN)
+    expect(normalizeConfig({ custom_css: malicious }).custom_css).toBe(cleaned)
+  })
+
+  it("organizes theme.json into 4 exact titled navigation sections", () => {
+    const titles = themeManifest.config
+      .filter((entry): entry is { type: string; label: string } => entry.type === "title")
+      .map((entry) => entry.label)
+    expect(titles).toEqual(["布局主题与配色", "探测微条与假卡片", "悬浮浮窗内容", "背景与自定义样式"])
   })
 })

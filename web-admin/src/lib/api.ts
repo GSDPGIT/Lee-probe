@@ -695,6 +695,15 @@ export function inGroup<T extends Pick<Node, "group">>(nodes: T[], filter: strin
   return nodes.filter((n) => (n.group ?? "") === group)
 }
 
+const DOMESTIC_OR_HK_CODES = new Set(["CN", "HK", "MO"])
+
+/** Whether a node sits in Mainland China, Hong Kong, or Macau (preferring manual `country_pin`). */
+export function isDomesticOrHkNode(node: Pick<Node, "country" | "country_pin">): boolean {
+  const raw = node.country_pin?.trim() ? node.country_pin : node.country
+  const code = (raw ?? "").trim().toUpperCase()
+  return DOMESTIC_OR_HK_CODES.has(code)
+}
+
 /** Form snapshots must never overwrite fields the user did not edit. */
 export function changes<T extends object>(initial: T, values: Partial<T>): Partial<T> {
   return Object.fromEntries(Object.entries(values).filter(([key, value]) => value !== initial[key as keyof T])) as Partial<T>
@@ -710,6 +719,7 @@ export type ConfigField = {
   options?: { value: string; label?: string }[]
   min?: number
   max?: number
+  step?: number
 }
 
 /** A heading between fields. It holds no value. */
@@ -786,9 +796,31 @@ export function configSections(form: (ConfigField | ConfigTitle)[]): { label: st
   return sections
 }
 
+/** Legacy `skin` -> `{ layout, palette }` migration map for the built-in `default` theme. */
+export const LEGACY_SKIN_MAP: Record<string, { layout: string; palette: string }> = {
+  aurora: { layout: "bento", palette: "p1" },
+  crystal: { layout: "glass", palette: "p1" },
+  cyber: { layout: "terminal", palette: "p3" },
+  terminal: { layout: "terminal", palette: "p1" },
+  bento: { layout: "bento", palette: "p2" },
+  obsidian: { layout: "bento", palette: "p4" },
+  lumina: { layout: "komari", palette: "p1" },
+}
+
 /** The value each field shows: the saved one while the field can still hold it, else the default. */
 export function configValues(fields: ConfigField[], saved: Record<string, unknown>): Record<string, unknown> {
-  return Object.fromEntries(fields.map((f) => [f.key, fits(f, saved[f.key]) ? saved[f.key] : f.default]))
+  const values = Object.fromEntries(fields.map((f) => [f.key, fits(f, saved[f.key]) ? saved[f.key] : f.default]))
+  const layoutField = fields.find((f) => f.key === "layout")
+  const paletteField = fields.find((f) => f.key === "palette")
+  const hasSkinField = fields.some((f) => f.key === "skin")
+  if (layoutField && paletteField && !hasSkinField && !fits(layoutField, saved.layout) && typeof saved.skin === "string") {
+    const mapped = LEGACY_SKIN_MAP[saved.skin]
+    if (mapped) {
+      if (fits(layoutField, mapped.layout)) values.layout = mapped.layout
+      if (!fits(paletteField, saved.palette) && fits(paletteField, mapped.palette)) values.palette = mapped.palette
+    }
+  }
+  return values
 }
 
 /**
@@ -806,6 +838,9 @@ export function configOverrides(
   for (const field of fields) {
     if (values[field.key] === field.default) delete next[field.key]
     else next[field.key] = values[field.key]
+  }
+  if (fields.some((f) => f.key === "layout") && !fields.some((f) => f.key === "skin")) {
+    delete next.skin
   }
   return next
 }
@@ -1028,6 +1063,35 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   })
   if (!res.ok) throw await failure(res)
   return res.status === 204 ? (undefined as T) : json<T>(res)
+}
+
+export type FxRates = {
+  base: "USD"
+  rates: Record<string, number>
+  source: "live" | "cache" | "fallback"
+}
+
+/** Fetches USD-based FX rates from `GET /api/rates`, returning `null` cleanly on failure. */
+export async function fetchFxRates(): Promise<FxRates | null> {
+  try {
+    const raw = await api<Record<string, unknown>>("/rates")
+    if (!raw || typeof raw !== "object") return null
+    const rawRates = raw.rates && typeof raw.rates === "object" ? (raw.rates as Record<string, unknown>) : null
+    if (!rawRates) return null
+    const rates: Record<string, number> = {}
+    for (const [k, v] of Object.entries(rawRates)) {
+      const code = k.trim().toUpperCase()
+      const num = typeof v === "number" ? v : typeof v === "string" ? Number(v) : NaN
+      if (code && Number.isFinite(num) && num > 0) rates[code] = num
+    }
+    if (Object.keys(rates).length === 0) return null
+    if (!rates.USD) rates.USD = 1
+    const source: FxRates["source"] =
+      raw.source === "live" || raw.source === "cache" || raw.source === "fallback" ? raw.source : "live"
+    return { base: "USD", rates, source }
+  } catch {
+    return null
+  }
 }
 
 export type PathProbeTarget = { id: string; download: boolean }
