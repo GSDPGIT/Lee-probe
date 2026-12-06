@@ -897,7 +897,7 @@ pub fn apply_gitops_config(app: &Shared, cfg: GitOpsConfig) -> Result<serde_json
             let input = PushMonitorInput {
                 name: name.clone(),
                 group_name: pm.group_name.trim().to_owned(),
-                interval_secs: pm.interval_secs.clamp(15, 86_400),
+                interval_secs: pm.interval_secs.clamp(15, 30 * 86_400),
                 grace_secs: pm.grace_secs.clamp(5, 86_400),
                 notify: pm.notify,
                 public: pm.public,
@@ -1041,6 +1041,7 @@ pub async fn import_gitops(
     };
     match apply_gitops_config(&app, cfg) {
         Ok(applied) => Json(serde_json::json!({ "ok": true, "applied": applied })).into_response(),
+        Err(e) if e.downcast_ref::<rusqlite::Error>().is_some() => err(e),
         Err(e) => answer(StatusCode::BAD_REQUEST, e.to_string()),
     }
 }

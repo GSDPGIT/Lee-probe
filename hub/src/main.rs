@@ -121,6 +121,8 @@ pub struct App {
     pub releases: Mutex<Releases>,
     /// Cached FX rates (USD base) for `/api/rates`.
     pub fx_rates: Mutex<FxRatesCache>,
+    /// Singleflight mutex so cold-start bursts coalesce into one upstream FX fetch.
+    pub fx_fetch_lock: tokio::sync::Mutex<()>,
     /// GitHub sign-in callbacks refused before GitHub named an account, one kind
     /// throughout: anyone can send those, and a kind of their choosing each time
     /// would warn each time. A rejection of a real sign-in among them may go to
@@ -150,6 +152,8 @@ impl App {
         let (live_tick, _) = tokio::sync::watch::channel(0u64);
         let http = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(15))
+            .https_only(true)
+            .dns_resolver(Arc::new(egress::PublicDns))
             .redirect(reqwest::redirect::Policy::custom(|attempt| {
                 let prev = attempt.previous().last().unwrap_or_else(|| attempt.url());
                 match allow_redirect(prev, attempt.url(), attempt.previous().len()) {
@@ -182,6 +186,7 @@ impl App {
             notes,
             releases: Mutex::default(),
             fx_rates: Mutex::default(),
+            fx_fetch_lock: tokio::sync::Mutex::new(()),
             github_callbacks: recurring::Recurring::new("checking a GitHub sign-in callback"),
         }
     }
@@ -352,8 +357,13 @@ fn release_url(app: &App, asset: &str) -> String {
 /// set. Shared by the agent relay and the theme updater: a hub that cannot reach
 /// github.com for one cannot reach it for the other.
 pub fn proxied(app: &App, url: String) -> String {
-    match app.db.get("github_proxy").filter(|v| !v.trim().is_empty()) {
-        Some(proxy) => format!("{}/{url}", proxy.trim().trim_end_matches('/')),
+    match app
+        .db
+        .get("github_proxy")
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty() && egress::public_https_url(v).is_some())
+    {
+        Some(proxy) => format!("{}/{url}", proxy.trim_end_matches('/')),
         None => url,
     }
 }
@@ -2039,6 +2049,11 @@ mod tests {
         // the row.
         app.db.set("github_proxy", "").unwrap();
         assert_eq!(release_url(&app, asset), direct);
+        // Non-public or non-https proxies stored in DB are ignored as defense-in-depth.
+        for bad in ["https://127.0.0.1/", "https://169.254.169.254/", "http://ghfast.top/"] {
+            app.db.set("github_proxy", bad).unwrap();
+            assert_eq!(release_url(&app, asset), direct, "{bad:?}");
+        }
     }
 
     #[test]

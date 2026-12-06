@@ -58,6 +58,7 @@ import {
   remainingValue,
   shortMoney,
   uptime,
+  useLiveRates,
 } from "@/lib/format"
 import { percentile, windows } from "@/lib/chartMath"
 import { useI18n } from "@/lib/i18n"
@@ -166,6 +167,7 @@ export function NodeDetail({
   onShare: (node: Node) => void
 }) {
   const { t } = useI18n()
+  useLiveRates()
   const m = node.online ? node.metrics : null
   const base = baseOf(node)
   const mUsed = monthUsage(node)

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "preact/hooks"
+import { useEffect, useId, useMemo, useRef, useState } from "preact/hooks"
 import type { Node } from "@/lib/api"
 import { CountryFlag, EdgeTelemetryPills, StatusBadge, WorkloadBadges } from "@/components/Badges"
 import { IconArrowDown, IconArrowUp, IconChevronRight, IconGlobe, IconShare, IconX } from "@/components/Icons"
@@ -177,6 +177,9 @@ export function WorldMap({
   onShare: (node: Node) => void
   onWarmDetail: () => void
 }) {
+  const uid = useId()
+  const dotsPatternId = `map-dots-${uid}`
+  const arcGradId = `arc-pulse-${uid}`
   const [selectedCode, setSelectedCode] = useState<string | null>(null)
 
   const clusters = useMemo<CountryCluster[]>(() => {
@@ -394,10 +397,10 @@ export function WorldMap({
           />
           <svg viewBox={`0 0 ${W} ${H}`} className="relative z-20 block h-auto w-full select-none">
             <defs>
-              <pattern id="map-dots" width="8" height="8" patternUnits="userSpaceOnUse">
+              <pattern id={dotsPatternId} width="8" height="8" patternUnits="userSpaceOnUse">
                 <circle cx="2" cy="2" r="1" fill="currentColor" fill-opacity="0.22" />
               </pattern>
-              <linearGradient id="arc-pulse-grad" x1="0" y1="0" x2={W} y2="0" gradientUnits="userSpaceOnUse">
+              <linearGradient id={arcGradId} x1="0" y1="0" x2={W} y2="0" gradientUnits="userSpaceOnUse">
                 <stop offset="0%" stop-color="var(--brand)" stop-opacity="0.85" />
                 <stop offset="50%" stop-color="var(--online)" stop-opacity="0.95" />
                 <stop offset="100%" stop-color="var(--brand)" stop-opacity="0.85" />
@@ -447,7 +450,7 @@ export function WorldMap({
                     stroke="var(--border)"
                     stroke-width="1.1"
                   />
-                  <path d={d} fill="url(#map-dots)" />
+                  <path d={d} fill={`url(#${dotsPatternId})`} />
                 </g>
               ))}
             </g>
@@ -468,7 +471,7 @@ export function WorldMap({
                     <path
                       d={arc.d}
                       fill="none"
-                      stroke="url(#arc-pulse-grad)"
+                      stroke={`url(#${arcGradId})`}
                       stroke-width={arc.highlight ? "2.2" : "1.6"}
                       stroke-linecap="round"
                       stroke-dasharray="8 28"

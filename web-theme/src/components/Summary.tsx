@@ -1,3 +1,4 @@
+import { useId } from "preact/hooks"
 import { speedHistory, type Node } from "@/lib/api"
 import type { TargetCurrency } from "@/lib/config"
 import {
@@ -18,6 +19,7 @@ function SparkArea({
 }: {
   history: { rx: number; tx: number }[]
 }) {
+  const gradId = `spark-rx-${useId()}`
   const pts = history.length >= 2 ? history : [{ rx: 0, tx: 0 }, ...history]
   const top = Math.max(...pts.flatMap((p) => [p.rx, p.tx]), 1024)
   const w = 120
@@ -40,12 +42,12 @@ function SparkArea({
   return (
     <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" className="h-8 w-full overflow-hidden" aria-hidden="true">
       <defs>
-        <linearGradient id="spark-rx-grad" x1="0" y1="0" x2="0" y2={h} gradientUnits="userSpaceOnUse">
+        <linearGradient id={gradId} x1="0" y1="0" x2="0" y2={h} gradientUnits="userSpaceOnUse">
           <stop offset="0%" stop-color="var(--online)" stop-opacity="0.32" />
           <stop offset="100%" stop-color="var(--online)" stop-opacity="0" />
         </linearGradient>
       </defs>
-      <path d={rxArea} fill="url(#spark-rx-grad)" />
+      <path d={rxArea} fill={`url(#${gradId})`} />
       <path d={txLine} fill="none" stroke="var(--brand)" stroke-width={1.3} stroke-opacity={0.75} vector-effect="non-scaling-stroke" />
       <path d={rxLine} fill="none" stroke="var(--online)" stroke-width={1.6} vector-effect="non-scaling-stroke" />
     </svg>

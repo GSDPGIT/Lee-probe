@@ -7,7 +7,7 @@ use std::time::Duration;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::{Client, Url};
 
-struct PublicDns;
+pub(crate) struct PublicDns;
 
 impl Resolve for PublicDns {
     fn resolve(&self, name: Name) -> Resolving {

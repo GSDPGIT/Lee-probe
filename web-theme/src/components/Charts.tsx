@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "preact/hooks"
+import { useEffect, useId, useMemo, useRef, useState } from "preact/hooks"
 import type { ComponentChildren } from "preact"
 import type { MetricPoint, PingPoint, ProbeMeta, PushMonitorSample } from "@/lib/api"
 import { IconRefresh } from "@/components/Icons"
@@ -349,6 +349,7 @@ export function ResourceCharts({
   onConnectGapsChange?: (v: boolean) => void
   showControls?: boolean
 }) {
+  const uid = useId()
   const [measureRef, panelW] = useElementWidth(compact ? 380 : 520)
   const [localSyncTs, setLocalSyncTs] = useState<number | null>(null)
   const [activeChart, setActiveChart] = useState<string | null>(null)
@@ -611,13 +612,13 @@ export function ResourceCharts({
           onDblClick={() => setZoomRange(null)}
         >
           <defs>
-            <linearGradient id="grad-cpu" x1="0" y1={PAD.t} x2="0" y2={baseY} gradientUnits="userSpaceOnUse">
+            <linearGradient id={`grad-cpu-${uid}`} x1="0" y1={PAD.t} x2="0" y2={baseY} gradientUnits="userSpaceOnUse">
               <stop offset="0%" stop-color="oklch(0.62 0.19 258)" stop-opacity="0.28" />
               <stop offset="100%" stop-color="oklch(0.62 0.19 258)" stop-opacity="0" />
             </linearGradient>
           </defs>
           {cpuGeo.band && <path d={cpuGeo.band} fill="oklch(0.62 0.19 258 / 0.14)" />}
-          {cpuGeo.main.area && <path d={cpuGeo.main.area} fill="url(#grad-cpu)" />}
+          {cpuGeo.main.area && <path d={cpuGeo.main.area} fill={`url(#grad-cpu-${uid})`} />}
           {cpuGeo.main.line && <path d={cpuGeo.main.line} fill="none" stroke="oklch(0.62 0.19 258)" stroke-width={1.65} />}
           {cpuGeo.steal.line && (
             <path d={cpuGeo.steal.line} fill="none" stroke="oklch(0.72 0.17 65)" stroke-width={1.4} stroke-dasharray="3 3" />
@@ -662,12 +663,12 @@ export function ResourceCharts({
           onDblClick={() => setZoomRange(null)}
         >
           <defs>
-            <linearGradient id="grad-mem" x1="0" y1={PAD.t} x2="0" y2={baseY} gradientUnits="userSpaceOnUse">
+            <linearGradient id={`grad-mem-${uid}`} x1="0" y1={PAD.t} x2="0" y2={baseY} gradientUnits="userSpaceOnUse">
               <stop offset="0%" stop-color="oklch(0.64 0.19 295)" stop-opacity="0.28" />
               <stop offset="100%" stop-color="oklch(0.64 0.19 295)" stop-opacity="0" />
             </linearGradient>
           </defs>
-          {memGeo.main.area && <path d={memGeo.main.area} fill="url(#grad-mem)" />}
+          {memGeo.main.area && <path d={memGeo.main.area} fill={`url(#grad-mem-${uid})`} />}
           {memGeo.main.line && <path d={memGeo.main.line} fill="none" stroke="oklch(0.64 0.19 295)" stroke-width={1.65} />}
           {memGeo.swap.line && (
             <path d={memGeo.swap.line} fill="none" stroke="oklch(0.68 0.14 210)" stroke-width={1.3} stroke-dasharray="3 3" />
@@ -728,19 +729,19 @@ export function ResourceCharts({
           onDblClick={() => setZoomRange(null)}
         >
           <defs>
-            <linearGradient id="grad-rx" x1="0" y1={PAD.t} x2="0" y2={baseY} gradientUnits="userSpaceOnUse">
+            <linearGradient id={`grad-rx-${uid}`} x1="0" y1={PAD.t} x2="0" y2={baseY} gradientUnits="userSpaceOnUse">
               <stop offset="0%" stop-color="oklch(0.68 0.17 160)" stop-opacity="0.22" />
               <stop offset="100%" stop-color="oklch(0.68 0.17 160)" stop-opacity="0" />
             </linearGradient>
-            <linearGradient id="grad-tx" x1="0" y1={PAD.t} x2="0" y2={baseY} gradientUnits="userSpaceOnUse">
+            <linearGradient id={`grad-tx-${uid}`} x1="0" y1={PAD.t} x2="0" y2={baseY} gradientUnits="userSpaceOnUse">
               <stop offset="0%" stop-color="oklch(0.62 0.19 255)" stop-opacity="0.20" />
               <stop offset="100%" stop-color="oklch(0.62 0.19 255)" stop-opacity="0" />
             </linearGradient>
           </defs>
           {netGeo.rxBand && <path d={netGeo.rxBand} fill="oklch(0.68 0.17 160 / 0.14)" stroke="oklch(0.68 0.17 160 / 0.45)" stroke-width={0.8} stroke-dasharray="2 2" />}
           {netGeo.txBand && <path d={netGeo.txBand} fill="oklch(0.62 0.19 255 / 0.14)" stroke="oklch(0.62 0.19 255 / 0.45)" stroke-width={0.8} stroke-dasharray="2 2" />}
-          {netGeo.rx.area && <path d={netGeo.rx.area} fill="url(#grad-rx)" />}
-          {netGeo.tx.area && <path d={netGeo.tx.area} fill="url(#grad-tx)" />}
+          {netGeo.rx.area && <path d={netGeo.rx.area} fill={`url(#grad-rx-${uid})`} />}
+          {netGeo.tx.area && <path d={netGeo.tx.area} fill={`url(#grad-tx-${uid})`} />}
           {netGeo.rx.line && <path d={netGeo.rx.line} fill="none" stroke="oklch(0.68 0.17 160)" stroke-width={1.65} />}
           {netGeo.tx.line && <path d={netGeo.tx.line} fill="none" stroke="oklch(0.62 0.19 255)" stroke-width={1.5} />}
           {activeRow && syncX !== null && (
@@ -819,14 +820,14 @@ export function ResourceCharts({
           onDblClick={() => setZoomRange(null)}
         >
           <defs>
-            <linearGradient id="grad-disk" x1="0" y1={PAD.t} x2="0" y2={baseY} gradientUnits="userSpaceOnUse">
+            <linearGradient id={`grad-disk-${uid}`} x1="0" y1={PAD.t} x2="0" y2={baseY} gradientUnits="userSpaceOnUse">
               <stop offset="0%" stop-color="oklch(0.66 0.16 205)" stop-opacity="0.26" />
               <stop offset="100%" stop-color="oklch(0.66 0.16 205)" stop-opacity="0" />
             </linearGradient>
           </defs>
           {diskGeo.mode === "io" ? (
             <>
-              {diskGeo.read.area && <path d={diskGeo.read.area} fill="url(#grad-disk)" />}
+              {diskGeo.read.area && <path d={diskGeo.read.area} fill={`url(#grad-disk-${uid})`} />}
               {diskGeo.read.line && <path d={diskGeo.read.line} fill="none" stroke="oklch(0.68 0.15 205)" stroke-width={1.6} />}
               {diskGeo.write.line && <path d={diskGeo.write.line} fill="none" stroke="oklch(0.70 0.17 55)" stroke-width={1.5} />}
               {activeRow && syncX !== null && (
@@ -838,7 +839,7 @@ export function ResourceCharts({
             </>
           ) : (
             <>
-              {diskGeo.used.area && <path d={diskGeo.used.area} fill="url(#grad-disk)" />}
+              {diskGeo.used.area && <path d={diskGeo.used.area} fill={`url(#grad-disk-${uid})`} />}
               {diskGeo.used.line && <path d={diskGeo.used.line} fill="none" stroke="oklch(0.66 0.16 205)" stroke-width={1.65} />}
               {activeRow && syncX !== null && (
                 <circle cx={syncX} cy={yLinear(activeRow.disk_used, axes.disk.top)} r={3.5} fill="oklch(0.66 0.16 205)" stroke="var(--card)" stroke-width={1.5} />
@@ -877,6 +878,7 @@ export function ExtendedResourceCharts({
   onZoomRangeChange?: (range: [number, number] | null) => void
   connectGaps?: boolean
 }) {
+  const uid = useId()
   const [measureRef, panelW] = useElementWidth(380)
   const [localSyncTs, setLocalSyncTs] = useState<number | null>(null)
   const [activeChart, setActiveChart] = useState<string | null>(null)
@@ -1053,12 +1055,12 @@ export function ExtendedResourceCharts({
         onDblClick={() => setZoomRange(null)}
       >
         <defs>
-          <linearGradient id="grad-tcp" x1="0" y1={PAD.t} x2="0" y2={baseY} gradientUnits="userSpaceOnUse">
+          <linearGradient id={`grad-tcp-${uid}`} x1="0" y1={PAD.t} x2="0" y2={baseY} gradientUnits="userSpaceOnUse">
             <stop offset="0%" stop-color="oklch(0.60 0.20 255)" stop-opacity="0.22" />
             <stop offset="100%" stop-color="oklch(0.60 0.20 255)" stop-opacity="0" />
           </linearGradient>
         </defs>
-        {connGeo.tcp.area && <path d={connGeo.tcp.area} fill="url(#grad-tcp)" />}
+        {connGeo.tcp.area && <path d={connGeo.tcp.area} fill={`url(#grad-tcp-${uid})`} />}
         {connGeo.tcp.line && <path d={connGeo.tcp.line} fill="none" stroke="oklch(0.60 0.20 255)" stroke-width={1.6} />}
         {connGeo.udp.line && <path d={connGeo.udp.line} fill="none" stroke="oklch(0.62 0.21 300)" stroke-width={1.45} />}
         {activeRow && syncX !== null && (
@@ -1102,12 +1104,12 @@ export function ExtendedResourceCharts({
         onDblClick={() => setZoomRange(null)}
       >
         <defs>
-          <linearGradient id="grad-procs" x1="0" y1={PAD.t} x2="0" y2={baseY} gradientUnits="userSpaceOnUse">
+          <linearGradient id={`grad-procs-${uid}`} x1="0" y1={PAD.t} x2="0" y2={baseY} gradientUnits="userSpaceOnUse">
             <stop offset="0%" stop-color="oklch(0.65 0.17 156)" stop-opacity="0.24" />
             <stop offset="100%" stop-color="oklch(0.65 0.17 156)" stop-opacity="0" />
           </linearGradient>
         </defs>
-        {procsGeo.area && <path d={procsGeo.area} fill="url(#grad-procs)" />}
+        {procsGeo.area && <path d={procsGeo.area} fill={`url(#grad-procs-${uid})`} />}
         {procsGeo.line && <path d={procsGeo.line} fill="none" stroke="oklch(0.65 0.17 156)" stroke-width={1.6} />}
         {activeRow && syncX !== null && activeRow.procs !== undefined && (
           <circle cx={syncX} cy={yLinear(activeRow.procs, axes.procs.top)} r={3.2} fill="oklch(0.65 0.17 156)" stroke="var(--card)" stroke-width={1.5} />
@@ -1204,12 +1206,12 @@ export function ExtendedResourceCharts({
         onDblClick={() => setZoomRange(null)}
       >
         <defs>
-          <linearGradient id="grad-ext3" x1="0" y1={PAD.t} x2="0" y2={baseY} gradientUnits="userSpaceOnUse">
+          <linearGradient id={`grad-ext3-${uid}`} x1="0" y1={PAD.t} x2="0" y2={baseY} gradientUnits="userSpaceOnUse">
             <stop offset="0%" stop-color={effectivePanel3 === "temp" ? "oklch(0.65 0.20 25)" : "oklch(0.70 0.18 52)"} stop-opacity="0.24" />
             <stop offset="100%" stop-color={effectivePanel3 === "temp" ? "oklch(0.65 0.20 25)" : "oklch(0.70 0.18 52)"} stop-opacity="0" />
           </linearGradient>
         </defs>
-        {thirdGeo.primary.area && <path d={thirdGeo.primary.area} fill="url(#grad-ext3)" />}
+        {thirdGeo.primary.area && <path d={thirdGeo.primary.area} fill={`url(#grad-ext3-${uid})`} />}
         {thirdGeo.primary.line && (
           <path
             d={thirdGeo.primary.line}
@@ -1434,6 +1436,7 @@ export function LatencyChart({
   headerExtra?: ComponentChildren
   onRefresh?: () => void
 }) {
+  const uid = useId()
   const [boxRef, width] = useElementWidth(compact ? 640 : 760)
   const [smooth, setSmooth] = useState(true)
   const [connectGaps, setConnectGaps] = useState(false)
@@ -1918,7 +1921,7 @@ export function LatencyChart({
                 {geometries.map((s) => (
                   <linearGradient
                     key={s.id}
-                    id={`grad-probe-${s.id}`}
+                    id={`grad-probe-${uid}-${s.id}`}
                     x1="0"
                     y1={PAD.t}
                     x2="0"
@@ -2004,7 +2007,7 @@ export function LatencyChart({
                     }}
                   >
                     {s.band && <path d={s.band} fill={s.color} fill-opacity={0.15} />}
-                    {highlighted && s.geo.area && <path d={s.geo.area} fill={`url(#grad-probe-${s.id})`} />}
+                    {highlighted && s.geo.area && <path d={s.geo.area} fill={`url(#grad-probe-${uid}-${s.id})`} />}
                     {s.geo.line && (
                       <path
                         d={s.geo.line}
@@ -2148,6 +2151,7 @@ export function E2EChart({
   name: string
   color?: string
 }) {
+  const uid = useId()
   const [boxRef, width] = useElementWidth(720)
   const [smooth, setSmooth] = useState(true)
   const [connectGaps, setConnectGaps] = useState(false)
@@ -2355,7 +2359,7 @@ export function E2EChart({
           onDblClick={() => setZoomRange(null)}
         >
           <defs>
-            <linearGradient id="grad-e2e" x1="0" y1={PAD.t} x2="0" y2={baseY} gradientUnits="userSpaceOnUse">
+            <linearGradient id={`grad-e2e-${uid}`} x1="0" y1={PAD.t} x2="0" y2={baseY} gradientUnits="userSpaceOnUse">
               <stop offset="0%" stop-color={color} stop-opacity="0.26" />
               <stop offset="100%" stop-color={color} stop-opacity="0" />
             </linearGradient>
@@ -2390,7 +2394,7 @@ export function E2EChart({
             )
           })}
 
-          {geo.area && <path d={geo.area} fill="url(#grad-e2e)" />}
+          {geo.area && <path d={geo.area} fill={`url(#grad-e2e-${uid})`} />}
           {geo.line && (
             <path d={geo.line} fill="none" stroke={color} stroke-width={1.85} stroke-linecap="round" stroke-linejoin="round" />
           )}

@@ -38,6 +38,7 @@ import {
   shortUptime,
   sinceSeen,
   uptime,
+  useLiveRates,
 } from "@/lib/format"
 import { useI18n } from "@/lib/i18n"
 
@@ -59,6 +60,7 @@ export function ServerTable({
   onWarmDetail: () => void
 }) {
   const { t } = useI18n()
+  const ratesMeta = useLiveRates()
   const [sortBy, setSortBy] = useState<SortField>("default")
   const [desc, setDesc] = useState(true)
 
@@ -103,7 +105,7 @@ export function ServerTable({
       if (sortBy === "name") return a.name.localeCompare(b.name, "zh-CN") * (desc ? -1 : 1)
       return (val(a) - val(b)) * dir
     })
-  }, [nodes, sortBy, desc, targetCurrency])
+  }, [nodes, sortBy, desc, targetCurrency, ratesMeta.updatedAt])
 
   const SortHeader = ({ field, label, className }: { field: SortField; label: string; className?: string }) => (
     <th

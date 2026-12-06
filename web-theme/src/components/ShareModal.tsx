@@ -21,6 +21,7 @@ import {
   remainingValue,
   shortMoney,
   splitRemarks,
+  useLiveRates,
 } from "@/lib/format"
 
 const CURRENCY_CHOICES: TargetCurrency[] = ["CNY", "USD", "HKD", "EUR", "GBP", "JPY"]
@@ -65,6 +66,7 @@ export function ShareModal({
   defaultCurrency: TargetCurrency
   onClose: () => void
 }) {
+  const ratesMeta = useLiveRates()
   const [tab, setTab] = useState<"poster" | "badge">(node ? "poster" : "badge")
   const [currency, setCurrency] = useState<TargetCurrency>(defaultCurrency)
   const [badgeTheme, setBadgeTheme] = useState<"dark" | "light">("dark")
@@ -563,7 +565,7 @@ export function ShareModal({
     return () => {
       cancelled = true
     }
-  }, [node, tab, currency, probes, siteName])
+  }, [node, tab, currency, probes, siteName, ratesMeta.updatedAt])
 
   const copyText = async (key: string, val: string) => {
     try {

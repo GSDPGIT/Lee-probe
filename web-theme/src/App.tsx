@@ -49,7 +49,7 @@ import { LinkHealthStrip } from "@/components/LinkHealthStrip"
 import { NodeCard } from "@/components/NodeCard"
 import { Summary } from "@/components/Summary"
 import { cn } from "@/lib/cn"
-import { expiresIn, fetchLiveRates, monthUsage, percent, remainingValue } from "@/lib/format"
+import { expiresIn, fetchLiveRates, monthUsage, percent, remainingValue, useLiveRates } from "@/lib/format"
 import { useI18n } from "@/lib/i18n"
 
 type ThemePref = "light" | "dark" | "system"
@@ -438,6 +438,7 @@ export function App() {
   const [config, setConfig] = useState<ThemeConfig | null>(null)
   const { activeSkin, isCustom: isCustomSkin, changeSkin } = useSkin(config?.skin ?? "aurora")
   const { nodes, incidents, error, closed, lastSyncedAt, syncDegraded, retryNow } = useNodes(!statusSlug)
+  const ratesMeta = useLiveRates()
   const [openId, navigate] = useNodeRoute()
   const [detailTab, setDetailTab] = useState<DetailTab>("all")
   const [focusProbes, setFocusProbes] = useState<FocusProbesMap>({})
@@ -753,7 +754,7 @@ export function App() {
       const effectiveDir = sortBy === "expiry" ? -dir : dir
       return (score(a) - score(b)) * effectiveDir
     })
-  }, [groupNodes, query, statusFilter, sortBy, sortAsc, targetCurrency])
+  }, [groupNodes, query, statusFilter, sortBy, sortAsc, targetCurrency, ratesMeta.updatedAt])
 
   const activeIncidents = useMemo(() => incidents.filter(isIncidentActive), [incidents])
   const activeIncKey = useMemo(

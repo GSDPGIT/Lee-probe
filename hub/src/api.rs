@@ -1124,19 +1124,31 @@ pub async fn fx_rates(State(app): State<Shared>, headers: HeaderMap) -> Response
         return cors_public(answer(StatusCode::UNAUTHORIZED, "需要登录后查看"));
     }
     let now = Utc::now().timestamp();
-    {
+    let read_cached = |now: i64| -> Option<Response> {
         let guard = app.fx_rates.lock().unwrap_or_else(|e| e.into_inner());
         if !guard.rates.is_empty()
             && ((guard.source == "live" && now.saturating_sub(guard.fetched_at) < FX_TTL_SECS)
                 || (guard.source != "live" && now < guard.next_retry_at))
         {
-            return cors_public(Json(json!({
+            return Some(cors_public(Json(json!({
                 "base": "USD",
                 "updated_at": guard.fetched_at,
                 "source": guard.source,
                 "rates": guard.rates,
-            })));
+            }))));
         }
+        None
+    };
+
+    if let Some(hit) = read_cached(now) {
+        return hit;
+    }
+
+    // Coalesce concurrent cold-start / expiry refreshes behind a singleflight lock.
+    let _inflight = app.fx_fetch_lock.lock().await;
+    let now = Utc::now().timestamp();
+    if let Some(hit) = read_cached(now) {
+        return hit;
     }
 
     if let Some(saved) = app.db.get("fx_rates_json").and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
@@ -1161,6 +1173,7 @@ pub async fn fx_rates(State(app): State<Shared>, headers: HeaderMap) -> Response
         }
     }
 
+    const FX_MAX_BODY_BYTES: usize = 64 * 1024;
     let fetched = if cfg!(test) {
         None
     } else {
@@ -1171,8 +1184,32 @@ pub async fn fx_rates(State(app): State<Shared>, headers: HeaderMap) -> Response
             .send()
             .await
         {
-            Ok(resp) if resp.status().is_success() => {
-                resp.json::<Value>().await.ok().and_then(|v| extract_fx_rates(v.get("rates")))
+            Ok(mut resp) if resp.status().is_success() => {
+                let mut body = Vec::new();
+                let mut ok = resp.content_length().is_none_or(|n| n as usize <= FX_MAX_BODY_BYTES);
+                while ok {
+                    match resp.chunk().await {
+                        Ok(Some(chunk)) => {
+                            if body.len().saturating_add(chunk.len()) > FX_MAX_BODY_BYTES {
+                                ok = false;
+                                break;
+                            }
+                            body.extend_from_slice(&chunk);
+                        }
+                        Ok(None) => break,
+                        Err(_) => {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                if ok {
+                    serde_json::from_slice::<Value>(&body)
+                        .ok()
+                        .and_then(|v| extract_fx_rates(v.get("rates")))
+                } else {
+                    None
+                }
             }
             _ => None,
         }
@@ -4573,8 +4610,10 @@ fn setting_error(app: &App, key: &str, value: &Value) -> Option<String> {
         // here; over http:// anyone on the path between the hub and the mirror
         // chooses that binary, while the node still sees a valid TLS connection to
         // the hub.
-        "github_proxy" if !(value.is_empty() || value.starts_with("https://")) => {
-            Some("GitHub 代理必须以 https:// 开头：agent 程序经它下载，再安装到每个节点".into())
+        "github_proxy"
+            if !(value.trim().is_empty() || crate::egress::public_https_url(value.trim()).is_some()) =>
+        {
+            Some("GitHub 代理必须是合法的公网 https:// 地址：agent 程序经它下载，再安装到每个节点".into())
         }
         "site_url" if !valid_site_url_setting(value) => {
             Some("站点公网地址要填 http:// 或 https:// 加域名/端口，不能带路径或参数".into())
@@ -6710,7 +6749,12 @@ mod tests {
                 }
                 drop(last);
                 for _ in 0..500 {
-                    if !app.db.session_valid(&sha256("backed-up")) {
+                    // `origin_cdn_only = "off"` runs after the backup copy and
+                    // scratch-file removal finish, so waiting for both avoids a
+                    // 1 ms race between session purge and post-restore cleanup.
+                    if !app.db.session_valid(&sha256("backed-up"))
+                        && app.db.get("origin_cdn_only").as_deref() == Some("off")
+                    {
                         break;
                     }
                     tokio::time::sleep(std::time::Duration::from_millis(10)).await;
