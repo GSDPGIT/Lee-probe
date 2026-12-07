@@ -97,6 +97,14 @@ const PLACEHOLDER_COLOR_STYLES: Record<
   },
 }
 
+function uniformBarWidthClass(slots: number): string {
+  if (slots <= 16) return "w-[8px] max-w-[calc(100%-2px)] rounded-[2px]"
+  if (slots <= 24) return "w-[6px] max-w-[calc(100%-2px)] rounded-[2px]"
+  if (slots <= 32) return "w-[5px] max-w-[calc(100%-1.5px)] rounded-[2px]"
+  if (slots <= 44) return "w-[4px] max-w-[calc(100%-1px)] rounded-[1.5px]"
+  return "w-[3px] max-w-[calc(100%-1px)] rounded-[1px]"
+}
+
 function padBars(raw: StripBar[], slots: number): StripBar[] {
   const sliced = raw.slice(-slots)
   if (sliced.length >= slots) return sliced
@@ -192,9 +200,9 @@ function SingleProbeStrip({ strip }: { strip: NormalizedStrip }) {
         </span>
       </div>
 
-      {/* Unified micro-bar strip: customizable slot count (12-60, default 24) shared across E2E & pinned probes */}
+      {/* Unified micro-bar strip: fixed integer pixel width per bar eliminates browser subpixel thick/thin jitter */}
       <div
-        className={cn("flex h-[18px] w-full items-end", strip.slots >= 45 ? "gap-[1px]" : "gap-[2px]")}
+        className="flex h-[18px] w-full items-end"
         aria-label={`${strip.title} 探测状态条`}
       >
         {strip.bars.map((bar, idx) => {
@@ -211,13 +219,13 @@ function SingleProbeStrip({ strip }: { strip: NormalizedStrip }) {
             <span
               key={idx}
               onPointerEnter={() => !isEmpty && setHoveredIdx(idx)}
-              className="flex h-full flex-1 items-end"
+              className="flex h-full flex-1 items-end justify-center"
             >
               <span
                 style={{ height: `${hPct}%` }}
                 className={cn(
-                  "w-full transition-opacity duration-100",
-                  strip.slots >= 45 ? "rounded-[1px]" : "rounded-[2px]",
+                  "shrink-0 transition-opacity duration-100",
+                  uniformBarWidthClass(strip.slots),
                   barToneBg(bar),
                   active ? "opacity-100 ring-1 ring-foreground/45" : isEmpty ? "opacity-55" : "opacity-85 hover:opacity-100",
                 )}
@@ -258,15 +266,15 @@ function PlaceholderProbeStrip({
       </div>
 
       <div
-        className={cn("flex h-[18px] w-full items-end", slots >= 45 ? "gap-[1px]" : "gap-[2px]")}
+        className="flex h-[18px] w-full items-end"
         aria-label={`${safeTitle} ${safeLabel}`}
       >
         {Array.from({ length: slots }, (_, idx) => (
-          <span key={idx} className="flex h-full flex-1 items-end">
+          <span key={idx} className="flex h-full flex-1 items-end justify-center">
             <span
               className={cn(
-                "h-[72%] w-full",
-                slots >= 45 ? "rounded-[1px]" : "rounded-[2px]",
+                "h-[72%] shrink-0",
+                uniformBarWidthClass(slots),
                 tone.bar,
               )}
             />
@@ -356,25 +364,24 @@ export function FocusProbeStrip({
     }
   }
 
-  if (strips.length === 0) {
-    if (!placeholder?.probe_placeholder_enabled) return null
-    return (
-      <div className={className ?? "mt-3 border-t border-border/70 pt-2.5"}>
-        <PlaceholderProbeStrip
-          title={placeholder.probe_placeholder_title}
-          label={placeholder.probe_placeholder_label}
-          color={placeholder.probe_placeholder_color}
-          slots={barSlots}
-        />
-      </div>
-    )
-  }
+  const hasNodeProbe = Boolean(focusProbes && focusProbes.length > 0)
+  const showPlaceholder = !hasNodeProbe && Boolean(placeholder?.probe_placeholder_enabled) && strips.length < 2
+
+  if (strips.length === 0 && !showPlaceholder) return null
 
   return (
     <div className={cn("space-y-2", className ?? "mt-3 border-t border-border/70 pt-2.5")}>
       {strips.map((strip) => (
         <SingleProbeStrip key={strip.key} strip={strip} />
       ))}
+      {showPlaceholder && placeholder && (
+        <PlaceholderProbeStrip
+          title={placeholder.probe_placeholder_title}
+          label={placeholder.probe_placeholder_label}
+          color={placeholder.probe_placeholder_color}
+          slots={barSlots}
+        />
+      )}
     </div>
   )
 }

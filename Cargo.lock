@@ -558,7 +558,7 @@ checksum = "899def5c37c4fd7b2664648c28120ecec138e4d395b459e5ca34f9cce2dd77fd"
 dependencies = [
  "cfg-if",
  "libc",
- "r-efi 5.3.0",
+ "r-efi 5.3.1",
  "wasip2",
 ]
 
@@ -995,7 +995,7 @@ dependencies = [
 
 [[package]]
 name = "monitor-agent"
-version = "5.3.0"
+version = "5.3.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1017,7 +1017,7 @@ dependencies = [
 
 [[package]]
 name = "monitor-hub"
-version = "5.3.0"
+version = "5.3.1"
 dependencies = [
  "anyhow",
  "argon2",
@@ -1056,7 +1056,7 @@ dependencies = [
 
 [[package]]
 name = "net-policy"
-version = "5.3.0"
+version = "5.3.1"
 
 [[package]]
 name = "nu-ansi-term"
@@ -1205,7 +1205,7 @@ dependencies = [
 
 [[package]]
 name = "r-efi"
-version = "5.3.0"
+version = "5.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "69cdb34c158ceb288df11e18b4bd39de994f6657d83847bdffdbd7f346754b0f"
 
