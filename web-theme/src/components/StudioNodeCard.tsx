@@ -3716,6 +3716,211 @@ export const StudioNodeCard = memo(function StudioNodeCard({
     )
   }
 
+  // #1010 apple-pro-1col (Apple Pro narrow 1-col horizontal studio strip with 3 vertical mini-bar gauges)
+  if (skin.arch === "apple-pro-1col") {
+    const vBar = (label: string, val: number | null, color: string) => (
+      <div className="flex flex-col items-center gap-1">
+        <div
+          className="flex h-[38px] w-[7px] items-end overflow-hidden rounded-full"
+          style={{ backgroundColor: skin.trackBg }}
+        >
+          <div
+            className="w-full rounded-full"
+            style={{ height: `${Math.max(16, Math.round(val ?? 0))}%`, backgroundColor: color }}
+          />
+        </div>
+        <span className="tnum text-[8.2px] font-semibold" style={{ color: skin.muted }}>
+          {label}
+        </span>
+      </div>
+    )
+    return (
+      <article
+        {...interactiveProps}
+        style={{
+          ...cardStyle,
+          borderRadius: "20px",
+          boxShadow: `${cardStyle.boxShadow ?? ""}, inset 0 1px 0 rgba(255,255,255,0.12)`,
+        }}
+        className="group relative grid flex-1 min-w-0 cursor-pointer grid-cols-1 items-center gap-4 px-5 py-3.5 select-none transition-transform duration-150 hover:-translate-y-0.5 md:grid-cols-[195px_104px_1fr_126px]"
+      >
+        <div className="flex min-w-0 items-center gap-2.5">
+          <span
+            className="tnum shrink-0 rounded-md px-1.5 py-0.5 text-[9px] font-bold tracking-wider"
+            style={{ backgroundColor: skin.subBg, border: `1px solid ${skin.rowBorder}`, color: skin.fg }}
+          >
+            {isoCode}
+          </span>
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <h3 className="truncate text-[14.5px] font-bold tracking-tight" style={{ color: skin.fg }}>
+                {node.name}
+              </h3>
+              {shareBtn}
+            </div>
+            <div className="tnum truncate text-[9.2px]" style={{ color: skin.muted }}>
+              {node.cpu_cores}C · {uptimeText}
+            </div>
+          </div>
+        </div>
+        <div
+          className={cn(
+            "flex items-center justify-center gap-3.5 px-2.5 md:border-x",
+            isDown && "opacity-35 blur-[2px]",
+          )}
+          style={{ borderColor: skin.rowBorder }}
+        >
+          {vBar("C", cpuPct, skin.okHex)}
+          {vBar("M", memUsedPct, skin.accent)}
+          {vBar("D", diskPct, `rgb(${skin.barBotRgb})`)}
+        </div>
+        <div className={cn("min-w-0", isDown && "opacity-35 blur-[2px]")}>
+          {renderTripleTelemetry()}
+        </div>
+        <div className="flex flex-col items-end justify-center text-right">
+          <span
+            className="tnum text-[25px] font-semibold leading-none tracking-tight"
+            style={{
+              backgroundImage: `linear-gradient(135deg, ${skin.fg} 0%, rgb(${skin.barBotRgb}) 100%)`,
+              WebkitBackgroundClip: "text",
+              backgroundClip: "text",
+              color: "transparent",
+            }}
+          >
+            {remainPct !== null ? `${remainPct}%` : "—"}
+          </span>
+          <div className="tnum mt-1 text-[9.2px] font-bold" style={{ color: statusColor }}>
+            {uptimeText}
+          </div>
+        </div>
+        {offlineOverlay}
+      </article>
+    )
+  }
+
+  // #1024 volvo-thor-blade (Volvo Thor's Hammer luminous T-blade horizontal divider)
+  if (skin.arch === "volvo-thor-blade") {
+    return (
+      <article
+        {...interactiveProps}
+        style={{
+          ...cardStyle,
+          borderRadius: "18px",
+          boxShadow: `${cardStyle.boxShadow ?? ""}, inset 0 1px 0 rgba(255,255,255,0.11)`,
+        }}
+        className="group relative flex flex-1 min-w-0 cursor-pointer flex-col gap-3 p-[18px] select-none transition-transform duration-150 hover:-translate-y-0.5"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <h3 className="truncate text-[15px] font-bold tracking-tight" style={{ color: skin.fg }}>
+                {node.name}
+              </h3>
+              {shareBtn}
+            </div>
+            <div className="tnum mt-0.5 text-[9.2px]" style={{ color: skin.muted }}>
+              {isoCode} · {node.cpu_cores}C · {uptimeText}
+            </div>
+          </div>
+          <span
+            className="tnum text-[23px] font-bold leading-none tracking-tight"
+            style={{
+              backgroundImage: `linear-gradient(135deg, ${skin.fg} 0%, ${skin.accent} 100%)`,
+              WebkitBackgroundClip: "text",
+              backgroundClip: "text",
+              color: "transparent",
+            }}
+          >
+            {remainPct !== null ? `${remainPct}%` : "—"}
+          </span>
+        </div>
+        <div className={cn("flex items-center gap-2", isDown && "opacity-35 blur-[2px]")}>
+          <span
+            className="size-2 shrink-0 rounded-l-[2px]"
+            style={{
+              borderLeft: `2px solid ${skin.accent}`,
+              borderTop: `2px solid ${skin.accent}`,
+              borderBottom: `2px solid ${skin.accent}`,
+            }}
+          />
+          <div
+            className="h-[2px] flex-1"
+            style={{
+              background: `linear-gradient(90deg, ${skin.accent}, rgb(${skin.barBotRgb}) 60%, transparent)`,
+              boxShadow: `0 0 8px rgba(${skin.barTopRgb},0.45)`,
+            }}
+          />
+          <span className="tnum shrink-0 text-[9.2px]" style={{ color: skin.muted }}>
+            C {cpuPct !== null ? `${Math.round(cpuPct)}%` : "—"} · M{" "}
+            {memUsedPct !== null ? `${Math.round(memUsedPct)}%` : "—"} · D{" "}
+            {diskPct !== null ? `${Math.round(diskPct)}%` : "—"}
+          </span>
+        </div>
+        <RemarkPills node={node} />
+        {routeUnlockBlock}
+        <div className={cn("min-w-0", isDown && "opacity-35 blur-[2px]")}>{renderTripleTelemetry()}</div>
+        {quietAtelierFoot}
+        {offlineOverlay}
+      </article>
+    )
+  }
+
+  // #1083 muji-4col-table (MUJI 4-column one-screen ultra-clean hairline ledger table)
+  if (skin.arch === "muji-4col-table") {
+    return (
+      <article
+        {...interactiveProps}
+        style={{ ...cardStyle, borderRadius: "12px" }}
+        className="group relative flex flex-1 min-w-0 cursor-pointer flex-col gap-2.5 p-3.5 select-none transition-transform duration-150 hover:-translate-y-0.5"
+      >
+        <div className="flex items-baseline justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <h3 className="truncate text-[13.5px] font-bold" style={{ color: skin.fg }}>
+              {node.name}
+            </h3>
+            {shareBtn}
+          </div>
+          <span
+            className="tnum shrink-0 text-[16px] font-bold leading-none"
+            style={{
+              backgroundImage: `linear-gradient(135deg, ${skin.fg} 0%, rgb(${skin.barBotRgb}) 100%)`,
+              WebkitBackgroundClip: "text",
+              backgroundClip: "text",
+              color: "transparent",
+            }}
+          >
+            {remainPct !== null ? `${remainPct}%` : "—"}
+          </span>
+        </div>
+        <div
+          className={cn(
+            "tnum grid grid-cols-3 border-y py-1.5 text-center text-[9.2px]",
+            isDown && "opacity-35 blur-[2px]",
+          )}
+          style={{ borderColor: skin.rowBorder }}
+        >
+          <div>
+            <span style={{ color: skin.muted }}>C </span>
+            <strong style={{ color: skin.fg }}>{cpuPct !== null ? `${Math.round(cpuPct)}%` : "—"}</strong>
+          </div>
+          <div className="border-l" style={{ borderColor: skin.rowBorder }}>
+            <span style={{ color: skin.muted }}>M </span>
+            <strong style={{ color: skin.fg }}>{memUsedPct !== null ? `${Math.round(memUsedPct)}%` : "—"}</strong>
+          </div>
+          <div className="border-l" style={{ borderColor: skin.rowBorder }}>
+            <span style={{ color: skin.muted }}>D </span>
+            <strong style={{ color: skin.fg }}>{diskPct !== null ? `${Math.round(diskPct)}%` : "—"}</strong>
+          </div>
+        </div>
+        <RemarkPills node={node} />
+        {routeUnlockBlock}
+        <div className={cn("min-w-0", isDown && "opacity-35 blur-[2px]")}>{renderTripleTelemetry()}</div>
+        {quietAtelierFoot}
+        {offlineOverlay}
+      </article>
+    )
+  }
+
   // ===== 7. capsule-rings (#06, #47) & 8. capsule-bars (#39, #43) =====
   const isRings = skin.arch === "capsule-rings"
   return (

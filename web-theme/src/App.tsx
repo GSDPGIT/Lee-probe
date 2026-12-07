@@ -490,20 +490,17 @@ function LayoutPaletteSwitcher({
   const { t } = useI18n()
   const [open, setOpen] = useState(false)
   const [tab, setTab] = useState<"studio" | "classic">(() => (isStudioSkin(activeLayout) ? "studio" : "studio"))
+  const [toneFilter, setToneFilter] = useState<"all" | "dark" | "light">("all")
+  const [skinQuery, setSkinQuery] = useState("")
   const boxRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     if (!open) return
-    const onDown = (e: MouseEvent) => {
-      if (boxRef.current && !boxRef.current.contains(e.target as globalThis.Node)) setOpen(false)
-    }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") setOpen(false)
     }
-    document.addEventListener("mousedown", onDown)
     document.addEventListener("keydown", onKey)
     return () => {
-      document.removeEventListener("mousedown", onDown)
       document.removeEventListener("keydown", onKey)
     }
   }, [open])
@@ -517,6 +514,23 @@ function LayoutPaletteSwitcher({
   const btnTitle = activeStudio
     ? `${t("skinTitle")} · ${activeStudio.name}`
     : `${t("skinTitle")} · ${activeLayoutMeta.name} / ${activePaletteMeta.name}`
+
+  const filteredStudios = useMemo(() => {
+    const q = skinQuery.trim().toLowerCase()
+    return STUDIO_SKINS.filter((s) => {
+      if (toneFilter === "dark" && !s.dark) return false
+      if (toneFilter === "light" && s.dark) return false
+      if (!q) return true
+      return `${s.num} ${s.name} ${s.shortName} ${s.group} ${s.desc}`.toLowerCase().includes(q)
+    })
+  }, [toneFilter, skinQuery])
+
+  const stepStudio = (dir: number) => {
+    const list = filteredStudios.length > 0 ? filteredStudios : STUDIO_SKINS
+    const idx = list.findIndex((s) => s.id === activeLayout)
+    const next = list[(idx + dir + list.length) % list.length]
+    if (next) onSelectLayout(next.id)
+  }
 
   return (
     <div ref={boxRef} className="relative">
@@ -541,166 +555,267 @@ function LayoutPaletteSwitcher({
         </span>
       </button>
 
-      {open && (
-        <div
-          role="dialog"
-          aria-label="布局主题与配色选择"
-          className="surface fixed right-3 top-14 z-50 w-[min(27rem,calc(100vw-1.5rem))] space-y-3 p-3 shadow-xl sm:absolute sm:right-0 sm:top-10"
+      {/* Fixed right-edge floating handle for instant access to all 56 curated skins */}
+      {!open && (
+        <button
+          type="button"
+          onClick={() => setOpen(true)}
+          title="展开右侧全部 56 套精选皮肤"
+          aria-label="展开右侧全部 56 套精选皮肤"
+          className="fixed right-0 top-1/2 z-40 flex -translate-y-1/2 flex-col items-center gap-1.5 rounded-l-xl border border-r-0 border-border/80 bg-card/95 px-2 py-3 text-[11px] font-semibold text-foreground shadow-lg backdrop-blur-md transition-all hover:bg-accent hover:pr-2.5"
           style={{ backgroundColor: "var(--popover)" }}
         >
-          <div className="flex items-center justify-between gap-2">
-            <div className="inline-flex items-center gap-1 rounded-lg border border-border/70 bg-muted/50 p-0.5 text-[11px]">
+          <IconPalette className="size-3.5 text-brand" />
+          <span className="[writing-mode:vertical-rl] tracking-wider">皮肤</span>
+          <span className="tnum rounded-full bg-brand/15 px-1.5 py-0.5 text-[9.5px] font-bold text-brand">
+            {STUDIO_SKINS.length}
+          </span>
+        </button>
+      )}
+
+      {open && (
+        <aside
+          role="dialog"
+          aria-label="右侧全量精选皮肤切换栏"
+          className="fixed bottom-0 right-0 top-0 z-50 flex w-[min(22rem,92vw)] flex-col border-l border-border/80 shadow-2xl backdrop-blur-xl"
+          style={{ backgroundColor: "var(--popover)" }}
+        >
+          <div className="flex items-center justify-between gap-2 border-b border-border/70 px-3.5 py-3">
+            <div className="flex min-w-0 items-center gap-2">
+              <IconPalette className="size-4 shrink-0 text-brand" />
+              <div className="min-w-0">
+                <div className="truncate text-xs font-bold text-foreground">
+                  已选皮肤库 · {STUDIO_SKINS.length} 套
+                </div>
+                <div className="truncate text-[10px] text-muted-foreground">
+                  {activeStudio ? `${activeStudio.num} ${activeStudio.shortName}` : `${activeLayoutMeta.name} · 经典`}
+                </div>
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              {tab === "studio" && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => stepStudio(-1)}
+                    title="上一套皮肤"
+                    className="inline-flex h-6 items-center justify-center rounded-md border border-border/70 bg-card/70 px-1.5 text-[11px] text-foreground hover:bg-accent"
+                  >
+                    ←
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => stepStudio(1)}
+                    title="下一套皮肤"
+                    className="inline-flex h-6 items-center justify-center rounded-md border border-border/70 bg-card/70 px-1.5 text-[11px] text-foreground hover:bg-accent"
+                  >
+                    →
+                  </button>
+                </>
+              )}
               <button
                 type="button"
-                onClick={() => setTab("studio")}
-                className={cn(
-                  "rounded-md px-2.5 py-1 font-semibold transition-colors",
-                  tab === "studio" ? "bg-card text-foreground shadow-2xs" : "text-muted-foreground hover:text-foreground",
-                )}
+                onClick={() => setOpen(false)}
+                aria-label="收起皮肤栏"
+                className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
               >
-                精选 53 套
-              </button>
-              <button
-                type="button"
-                onClick={() => setTab("classic")}
-                className={cn(
-                  "rounded-md px-2.5 py-1 font-semibold transition-colors",
-                  tab === "classic" ? "bg-card text-foreground shadow-2xs" : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                经典 7×6
+                <IconX className="size-3.5" />
               </button>
             </div>
-            {isCustom && (
-              <button
-                type="button"
-                onClick={onReset}
-                className="text-[11px] font-medium text-brand hover:underline"
-              >
-                {t("skinReset")}
-              </button>
+          </div>
+
+          <div className="space-y-2 border-b border-border/70 px-3 py-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="inline-flex items-center gap-1 rounded-lg border border-border/70 bg-muted/50 p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setTab("studio")}
+                  className={cn(
+                    "rounded-md px-2.5 py-1 font-semibold transition-colors",
+                    tab === "studio" ? "bg-card text-foreground shadow-2xs" : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  精选 {STUDIO_SKINS.length} 套
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTab("classic")}
+                  className={cn(
+                    "rounded-md px-2.5 py-1 font-semibold transition-colors",
+                    tab === "classic" ? "bg-card text-foreground shadow-2xs" : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  经典 7×6
+                </button>
+              </div>
+              {isCustom && (
+                <button
+                  type="button"
+                  onClick={onReset}
+                  className="text-[11px] font-medium text-brand hover:underline"
+                >
+                  {t("skinReset")}
+                </button>
+              )}
+            </div>
+
+            {tab === "studio" && (
+              <div className="space-y-1.5">
+                <input
+                  type="text"
+                  value={skinQuery}
+                  onInput={(e) => setSkinQuery((e.target as HTMLInputElement).value)}
+                  placeholder="搜索编号或风格（如 1010 / 雷神 / 登机牌）…"
+                  className="w-full rounded-lg border border-border/70 bg-card/70 px-2.5 py-1.5 text-[11px] text-foreground outline-none placeholder:text-muted-foreground focus:border-brand"
+                />
+                <div className="flex items-center gap-1 text-[10px]">
+                  {(
+                    [
+                      ["all", `全部 (${STUDIO_SKINS.length})`],
+                      ["dark", `深色 (${STUDIO_SKINS.filter((s) => s.dark).length})`],
+                      ["light", `浅色 (${STUDIO_SKINS.filter((s) => !s.dark).length})`],
+                    ] as const
+                  ).map(([k, lbl]) => (
+                    <button
+                      key={k}
+                      type="button"
+                      onClick={() => setToneFilter(k)}
+                      className={cn(
+                        "rounded-full border px-2 py-0.5 font-medium transition-colors",
+                        toneFilter === k
+                          ? "border-brand bg-brand/15 text-brand"
+                          : "border-border/70 bg-card/50 text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+              </div>
             )}
           </div>
 
-          {tab === "studio" ? (
-            <div className="max-h-[24rem] space-y-1.5 overflow-y-auto pr-0.5">
-              <div className="flex items-center justify-between text-[10.5px] text-muted-foreground">
-                <span>53 套精选保留皮肤（#06 默认）</span>
-                {activeStudio && <span className="truncate font-semibold text-foreground">{activeStudio.num}</span>}
-              </div>
-              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                {STUDIO_SKINS.map((s) => {
-                  const selected = activeLayout === s.id
-                  return (
-                    <button
-                      key={s.id}
-                      type="button"
-                      aria-pressed={selected}
-                      onClick={() => onSelectLayout(s.id)}
-                      title={`${s.name} · ${s.desc}`}
-                      className={cn(
-                        "flex items-center gap-2 rounded-lg border px-2 py-1.5 text-left transition-all",
-                        selected
-                          ? "border-brand bg-brand/10 ring-1 ring-brand/40"
-                          : "border-border/70 bg-card/60 hover:border-brand/40 hover:bg-accent/60",
-                      )}
-                    >
-                      <span
-                        className="flex size-7 shrink-0 items-end justify-center gap-[2px] rounded-md border border-white/15 p-1"
-                        style={{ backgroundColor: s.swatch[0] }}
-                      >
-                        <span className="h-[42%] w-[2.5px] rounded-full opacity-45" style={{ backgroundColor: s.swatch[1] }} />
-                        <span className="h-[72%] w-[2.5px] rounded-full opacity-80" style={{ backgroundColor: s.swatch[1] }} />
-                        <span className="h-full w-[2.5px] rounded-full" style={{ backgroundColor: s.swatch[2] }} />
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="flex items-center gap-1">
-                          <span className="tnum text-[9.5px] font-bold text-brand">{s.num}</span>
-                          <span className="truncate text-[11px] font-semibold text-foreground">{s.shortName}</span>
-                        </span>
-                        <span className="block truncate text-[9.5px] text-muted-foreground">
-                          {s.dark ? "深色" : "浅色"} · {s.desc}
-                        </span>
-                      </span>
-                    </button>
-                  )
-                })}
-              </div>
-            </div>
-          ) : (
-            <>
+          <div className="flex-1 overflow-y-auto px-3 py-2.5">
+            {tab === "studio" ? (
               <div className="space-y-1.5">
-                <div className="text-[10.5px] font-medium text-muted-foreground">经典布局架构 (7 套)</div>
-                <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
-                  {LAYOUTS.map((l) => {
-                    const selected = activeLayout === l.id
+                <div className="flex items-center justify-between text-[10px] text-muted-foreground">
+                  <span>{STUDIO_SKINS.length} 套精选保留皮肤（#06 默认）</span>
+                  <span>显示 {filteredStudios.length} 套</span>
+                </div>
+                <div className="grid grid-cols-1 gap-1.5">
+                  {filteredStudios.map((s) => {
+                    const selected = activeLayout === s.id
                     return (
                       <button
-                        key={l.id}
+                        key={s.id}
                         type="button"
                         aria-pressed={selected}
-                        onClick={() => onSelectLayout(l.id)}
-                        title={`${l.name} · ${l.desc}`}
+                        onClick={() => onSelectLayout(s.id)}
+                        title={`${s.name} · ${s.desc}`}
                         className={cn(
-                          "flex flex-col gap-1 rounded-lg border p-2 text-left transition-all",
+                          "flex items-center gap-2.5 rounded-lg border px-2.5 py-2 text-left transition-all",
                           selected
                             ? "border-brand bg-brand/10 ring-1 ring-brand/40"
                             : "border-border/70 bg-card/60 hover:border-brand/40 hover:bg-accent/60",
                         )}
                       >
-                        <div className="flex items-center justify-between gap-1.5">
-                          <span className="truncate text-[11.5px] font-semibold text-foreground">{l.name}</span>
-                          <LayoutMiniGlyph layout={l.id} />
-                        </div>
-                        <span className="truncate text-[9.5px] text-muted-foreground">{l.enName}</span>
-                      </button>
-                    )
-                  })}
-                </div>
-              </div>
-
-              <div className="space-y-1.5 border-t border-border/70 pt-2.5">
-                <div className="flex items-center justify-between gap-2 text-[10.5px] text-muted-foreground">
-                  <span className="font-medium">{activeLayoutMeta.name} · 专属配色</span>
-                  <span className="truncate text-[10px] text-foreground/80">{activePaletteMeta.name}</span>
-                </div>
-                <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
-                  {palettes.map((p) => {
-                    const selected = !activeStudio && activePalette === p.id
-                    return (
-                      <button
-                        key={p.id}
-                        type="button"
-                        aria-pressed={selected}
-                        onClick={() => {
-                          if (activeStudio) onSelectLayout(legacyLayout)
-                          onSelectPalette(p.id)
-                        }}
-                        className={cn(
-                          "flex items-center justify-between gap-1.5 rounded-lg border px-2 py-1.5 text-left transition-all",
-                          selected
-                            ? "border-brand bg-brand/10 ring-1 ring-brand/40"
-                            : "border-border/70 bg-card/60 hover:border-brand/40 hover:bg-accent/60",
-                        )}
-                      >
-                        <span className="truncate text-[11px] font-medium text-foreground">{p.name}</span>
-                        <span className="inline-flex shrink-0 items-center -space-x-1">
-                          {p.swatch.map((hex, i) => (
-                            <span
-                              key={i}
-                              className="size-2.5 rounded-full ring-1 ring-black/15 dark:ring-white/20"
-                              style={{ background: hex }}
-                            />
-                          ))}
+                        <span
+                          className="flex size-7 shrink-0 items-end justify-center gap-[2px] rounded-md border border-white/15 p-1"
+                          style={{ backgroundColor: s.swatch[0] }}
+                        >
+                          <span className="h-[42%] w-[2.5px] rounded-full opacity-45" style={{ backgroundColor: s.swatch[1] }} />
+                          <span className="h-[72%] w-[2.5px] rounded-full opacity-80" style={{ backgroundColor: s.swatch[1] }} />
+                          <span className="h-full w-[2.5px] rounded-full" style={{ backgroundColor: s.swatch[2] }} />
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="flex items-center gap-1.5">
+                            <span className="tnum text-[10px] font-bold text-brand">{s.num}</span>
+                            <span className="truncate text-[11.5px] font-semibold text-foreground">{s.shortName}</span>
+                          </span>
+                          <span className="block truncate text-[9.5px] text-muted-foreground">
+                            {s.dark ? "深色" : "浅色"} · {s.desc}
+                          </span>
                         </span>
                       </button>
                     )
                   })}
                 </div>
               </div>
-            </>
-          )}
-        </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="space-y-1.5">
+                  <div className="text-[10.5px] font-medium text-muted-foreground">经典布局架构 (7 套)</div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {LAYOUTS.map((l) => {
+                      const selected = activeLayout === l.id
+                      return (
+                        <button
+                          key={l.id}
+                          type="button"
+                          aria-pressed={selected}
+                          onClick={() => onSelectLayout(l.id)}
+                          title={`${l.name} · ${l.desc}`}
+                          className={cn(
+                            "flex flex-col gap-1 rounded-lg border p-2 text-left transition-all",
+                            selected
+                              ? "border-brand bg-brand/10 ring-1 ring-brand/40"
+                              : "border-border/70 bg-card/60 hover:border-brand/40 hover:bg-accent/60",
+                          )}
+                        >
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="truncate text-[11.5px] font-semibold text-foreground">{l.name}</span>
+                            <LayoutMiniGlyph layout={l.id} />
+                          </div>
+                          <span className="truncate text-[9.5px] text-muted-foreground">{l.enName}</span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5 border-t border-border/70 pt-2.5">
+                  <div className="flex items-center justify-between gap-2 text-[10.5px] text-muted-foreground">
+                    <span className="font-medium">{activeLayoutMeta.name} · 专属配色</span>
+                    <span className="truncate text-[10px] text-foreground/80">{activePaletteMeta.name}</span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {palettes.map((p) => {
+                      const selected = !activeStudio && activePalette === p.id
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          aria-pressed={selected}
+                          onClick={() => {
+                            if (activeStudio) onSelectLayout(legacyLayout)
+                            onSelectPalette(p.id)
+                          }}
+                          className={cn(
+                            "flex items-center justify-between gap-1.5 rounded-lg border px-2 py-1.5 text-left transition-all",
+                            selected
+                              ? "border-brand bg-brand/10 ring-1 ring-brand/40"
+                              : "border-border/70 bg-card/60 hover:border-brand/40 hover:bg-accent/60",
+                          )}
+                        >
+                          <span className="truncate text-[11px] font-medium text-foreground">{p.name}</span>
+                          <span className="inline-flex shrink-0 items-center -space-x-1">
+                            {p.swatch.map((hex, i) => (
+                              <span
+                                key={i}
+                                className="size-2.5 rounded-full ring-1 ring-black/15 dark:ring-white/20"
+                                style={{ background: hex }}
+                              />
+                            ))}
+                          </span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        </aside>
       )}
     </div>
   )
