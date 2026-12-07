@@ -558,7 +558,7 @@ function LayoutPaletteSwitcher({
                   tab === "studio" ? "bg-card text-foreground shadow-2xs" : "text-muted-foreground hover:text-foreground",
                 )}
               >
-                精选 8 套
+                精选 10 套
               </button>
               <button
                 type="button"
@@ -585,7 +585,7 @@ function LayoutPaletteSwitcher({
           {tab === "studio" ? (
             <div className="max-h-[24rem] space-y-1.5 overflow-y-auto pr-0.5">
               <div className="flex items-center justify-between text-[10.5px] text-muted-foreground">
-                <span>8 套精选保留皮肤（#06 默认）</span>
+                <span>10 套精选保留皮肤（#06 默认）</span>
                 {activeStudio && <span className="truncate font-semibold text-foreground">{activeStudio.num}</span>}
               </div>
               <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
@@ -1635,9 +1635,11 @@ export function App() {
                     ? "grid-cols-1 gap-3"
                     : activeStudio.gridMode === "grid-2"
                       ? "grid-cols-1 gap-4 lg:grid-cols-2"
-                      : isHairline
-                        ? "grid-cols-1 gap-px overflow-hidden rounded-xl border sm:grid-cols-2 xl:grid-cols-3"
-                        : "grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-3"
+                      : activeStudio.gridMode === "grid-4"
+                        ? "grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
+                        : isHairline
+                          ? "grid-cols-1 gap-px overflow-hidden rounded-xl border sm:grid-cols-2 xl:grid-cols-3"
+                          : "grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-3"
                   : activeLayout === "quitaview"
                     ? "gap-4 sm:grid-cols-2 xl:grid-cols-3"
                     : "gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"

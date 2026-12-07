@@ -1,4 +1,14 @@
-export type StudioSkinId = "s06" | "s43" | "s29" | "s52" | "s94" | "s97" | "s129" | "s159"
+export type StudioSkinId =
+  | "s06"
+  | "s43"
+  | "s29"
+  | "s52"
+  | "s94"
+  | "s97"
+  | "s129"
+  | "s159"
+  | "s201"
+  | "s256"
 
 export type StudioArch =
   | "blade-wide"
@@ -10,9 +20,11 @@ export type StudioArch =
   | "noc-rail"
   | "terminal-hud"
   | "braun-dial"
+  | "soft-arc"
+  | "compact-4col"
 
 export type StudioTelMode = "m1" | "m2" | "m4" | "m5" | "m7"
-export type StudioGridMode = "grid-1" | "grid-2" | "grid-3" | "grid-hairline"
+export type StudioGridMode = "grid-1" | "grid-2" | "grid-3" | "grid-4" | "grid-hairline"
 
 export type StudioSkinDef = {
   id: StudioSkinId
@@ -348,6 +360,80 @@ export const STUDIO_SKINS: readonly StudioSkinDef[] = [
     slaHex: "#c4d0df",
     slaRgb: "196,208,223",
     swatch: ["#131820", "#c4d0df", "#66c29b"],
+  },
+  {
+    id: "s201",
+    num: "#201",
+    name: "#201 暖炭无框弧表·柔白曲线",
+    shortName: "暖炭无框弧表·曲线",
+    group: "护眼弧表",
+    desc: "3列暖炭无框四弧表 · 柔和贝塞尔曲线监测",
+    arch: "soft-arc",
+    telMode: "m5",
+    gridMode: "grid-3",
+    dark: true,
+    sharp: false,
+    glass: false,
+    pillNav: false,
+    pageBg: "#1a1917",
+    bgCss: "#1a1917",
+    cardBg: "#22211e",
+    cardSolid: "#22211e",
+    subBg: "#2b2926",
+    border: "rgba(235,228,215,0.10)",
+    rowBorder: "rgba(235,228,215,0.075)",
+    trackBg: "rgba(235,228,215,0.10)",
+    topHighlight: null,
+    fg: "#e6dfd2",
+    muted: "#9a9387",
+    accent: "#d6ccb8",
+    barTopRgb: "214,204,184",
+    barBotRgb: "148,142,130",
+    glowRgb: null,
+    okHex: "#7dbb92",
+    okRgb: "125,187,146",
+    offHex: "#d17e7e",
+    offRgb: "209,126,126",
+    slaHex: "#7dbb92",
+    slaRgb: "125,187,146",
+    swatch: ["#22211e", "#d6ccb8", "#7dbb92"],
+  },
+  {
+    id: "s256",
+    num: "#256",
+    name: "#256 冰川浅色·4列一屏全览",
+    shortName: "冰川浅色·4列全览",
+    group: "一屏全览",
+    desc: "4列高净度浅色微卡 · 12 节点一屏尽收眼底",
+    arch: "compact-4col",
+    telMode: "m5",
+    gridMode: "grid-4",
+    dark: false,
+    sharp: false,
+    glass: false,
+    pillNav: false,
+    pageBg: "#f2f5fa",
+    bgCss: "linear-gradient(180deg, #f2f5fa 0%, #edf2f8 100%)",
+    cardBg: "#ffffff",
+    cardSolid: "#ffffff",
+    subBg: "#f4f7fb",
+    border: "rgba(15,23,42,0.08)",
+    rowBorder: "rgba(15,23,42,0.07)",
+    trackBg: "#e2e8f0",
+    topHighlight: null,
+    fg: "#0f172a",
+    muted: "#64748b",
+    accent: "#0284c7",
+    barTopRgb: "2,132,199",
+    barBotRgb: "56,189,248",
+    glowRgb: null,
+    okHex: "#059669",
+    okRgb: "5,150,105",
+    offHex: "#e11d48",
+    offRgb: "225,29,72",
+    slaHex: "#059669",
+    slaRgb: "5,150,105",
+    swatch: ["#f2f5fa", "#0284c7", "#059669"],
   },
 ] as const
 
