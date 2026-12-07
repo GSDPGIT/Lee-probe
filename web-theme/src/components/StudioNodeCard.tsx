@@ -354,6 +354,55 @@ function StudioRing({
   )
 }
 
+function StudioHalfArc({
+  pctVal,
+  size = 56,
+  track,
+  fill,
+  fg,
+  label,
+}: {
+  pctVal: number | null
+  size?: number
+  track: string
+  fill: string
+  fg: string
+  label: string
+}) {
+  const v = pctVal === null ? 0 : Math.min(100, Math.max(0, Math.round(pctVal)))
+  const r = size * 0.4
+  const c = Math.PI * r
+  const off = c * (1 - v / 100)
+  return (
+    <div className="flex flex-col items-center">
+      <svg width={size} height={size * 0.58} viewBox={`0 0 ${size} ${size * 0.58}`} aria-hidden="true">
+        <path
+          d={`M ${size * 0.1} ${size * 0.5} A ${r} ${r} 0 0 1 ${size * 0.9} ${size * 0.5}`}
+          fill="none"
+          stroke={track}
+          strokeWidth="4.2"
+          strokeLinecap="round"
+        />
+        <path
+          d={`M ${size * 0.1} ${size * 0.5} A ${r} ${r} 0 0 1 ${size * 0.9} ${size * 0.5}`}
+          fill="none"
+          stroke={fill}
+          strokeWidth="4.2"
+          strokeLinecap="round"
+          strokeDasharray={c.toFixed(1)}
+          strokeDashoffset={off.toFixed(1)}
+        />
+      </svg>
+      <span className="tnum -mt-2.5 text-[11px] font-bold" style={{ color: fg }}>
+        {pctVal === null ? "—" : `${v}%`}
+      </span>
+      <span className="text-[9.5px] opacity-65" style={{ color: fg }}>
+        {label}
+      </span>
+    </div>
+  )
+}
+
 function asciiProgress(val: number | null): string {
   const v = val === null ? 0 : Math.min(100, Math.max(0, Math.round(val)))
   const filled = Math.max(v > 0 ? 1 : 0, Math.round(v / 10))
@@ -1197,6 +1246,64 @@ export const StudioNodeCard = memo(function StudioNodeCard({
           {renderTripleTelemetry()}
         </div>
 
+        {billingRow}
+        {offlineOverlay}
+      </article>
+    )
+  }
+
+  // ===== 6b. braun-dial (#129) =====
+  if (skin.arch === "braun-dial") {
+    return (
+      <article
+        {...interactiveProps}
+        style={cardStyle}
+        className="group relative flex flex-1 min-w-0 cursor-pointer flex-col gap-2.5 p-4 select-none transition-transform duration-150 hover:-translate-y-0.5"
+      >
+        <div
+          className="flex items-center justify-between gap-2 pb-2"
+          style={{ borderBottom: `1px solid ${skin.rowBorder}` }}
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <CountryFlag code={node.country} />
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <h3 className="truncate text-[14px] font-bold" style={{ color: skin.fg }}>
+                  {node.name}
+                </h3>
+                {m?.temp && <TempBadge temp={m.temp} />}
+              </div>
+              <div className="tnum text-[10px]" style={{ color: skin.muted }}>
+                {node.os ? distroShort(node.os) : "等待上报"} · {node.cpu_cores}C
+              </div>
+            </div>
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            {shareBtn}
+            <span className="tnum text-[10px] font-semibold" style={{ color: statusColor }}>
+              ● {uptimeText}
+            </span>
+          </div>
+        </div>
+        <RemarkPills node={node} />
+        {routeUnlockBlock}
+
+        <div
+          className={cn("grid grid-cols-4 gap-1.5 rounded-[11px] px-1 py-2", isDown && "opacity-35 blur-[2px]")}
+          style={{ backgroundColor: skin.subBg }}
+        >
+          <StudioHalfArc pctVal={cpuPct} track={skin.trackBg} fill={skin.okHex} fg={skin.fg} label="CPU" />
+          <StudioHalfArc pctVal={memUsedPct} track={skin.trackBg} fill={skin.accent} fg={skin.fg} label="MEM" />
+          <StudioHalfArc pctVal={diskPct} track={skin.trackBg} fill="#a8a29e" fg={skin.fg} label="DSK" />
+          <StudioHalfArc pctVal={remainPct} track={skin.trackBg} fill={skin.accent} fg={skin.fg} label="REM" />
+        </div>
+
+        <div className="tnum flex items-center justify-between text-[10.5px]" style={{ color: skin.muted }}>
+          <span>↓ {m ? rate(m.net_rx) : "—"} · ↑ {m ? rate(m.net_tx) : "—"}</span>
+          <span>月 {compactBytes(mUsed, base)}</span>
+        </div>
+
+        <div className={cn(isDown && "opacity-35 blur-[2px]")}>{renderTripleTelemetry()}</div>
         {billingRow}
         {offlineOverlay}
       </article>

@@ -1,4 +1,4 @@
-export type StudioSkinId = "s06" | "s29" | "s43" | "s52" | "s94" | "s97"
+export type StudioSkinId = "s06" | "s43" | "s29" | "s52" | "s94" | "s97" | "s129" | "s159"
 
 export type StudioArch =
   | "blade-wide"
@@ -9,6 +9,7 @@ export type StudioArch =
   | "sonar-dual"
   | "noc-rail"
   | "terminal-hud"
+  | "braun-dial"
 
 export type StudioTelMode = "m1" | "m2" | "m4" | "m5" | "m7"
 export type StudioGridMode = "grid-1" | "grid-2" | "grid-3" | "grid-hairline"
@@ -273,6 +274,80 @@ export const STUDIO_SKINS: readonly StudioSkinDef[] = [
     slaHex: "#cbd5e1",
     slaRgb: "203,213,225",
     swatch: ["#080a0d", "#e2e8f0", "#64748b"],
+  },
+  {
+    id: "s129",
+    num: "#129",
+    name: "#129 深炭铭牌·暖白光刃弧表",
+    shortName: "深炭铭牌·暖白弧表",
+    group: "工业精密",
+    desc: "3列柔和暖炭 · 四联半弧精度表盘 + 暖白细刃",
+    arch: "braun-dial",
+    telMode: "m2",
+    gridMode: "grid-3",
+    dark: true,
+    sharp: false,
+    glass: false,
+    pillNav: false,
+    pageBg: "#121211",
+    bgCss: "#121211",
+    cardBg: "#1a1a18",
+    cardSolid: "#1a1a18",
+    subBg: "#232320",
+    border: "rgba(250,245,235,0.10)",
+    rowBorder: "rgba(250,245,235,0.075)",
+    trackBg: "rgba(250,245,235,0.10)",
+    topHighlight: null,
+    fg: "#ede7dc",
+    muted: "#969288",
+    accent: "#dfd6c5",
+    barTopRgb: "232,224,208",
+    barBotRgb: "140,134,120",
+    glowRgb: null,
+    okHex: "#6ec48c",
+    okRgb: "110,196,140",
+    offHex: "#d97b7b",
+    offRgb: "217,123,123",
+    slaHex: "#cfc6b4",
+    slaRgb: "207,198,180",
+    swatch: ["#1a1a18", "#e8e0d0", "#6ec48c"],
+  },
+  {
+    id: "s159",
+    num: "#159",
+    name: "#159 深石板灰·极简折线网格",
+    shortName: "深石板灰·折线网格",
+    group: "极简精密",
+    desc: "无缝 1px 深石板灰网格 · 柔和银灰平滑折线",
+    arch: "linear-cell",
+    telMode: "m5",
+    gridMode: "grid-hairline",
+    dark: true,
+    sharp: false,
+    glass: false,
+    pillNav: false,
+    pageBg: "#0e1217",
+    bgCss: "#0e1217",
+    cardBg: "#131820",
+    cardSolid: "#131820",
+    subBg: "#1b222d",
+    border: "rgba(203,213,225,0.10)",
+    rowBorder: "rgba(203,213,225,0.075)",
+    trackBg: "rgba(203,213,225,0.10)",
+    topHighlight: null,
+    fg: "#dbe3ee",
+    muted: "#8494a8",
+    accent: "#c4d0df",
+    barTopRgb: "196,208,223",
+    barBotRgb: "100,116,139",
+    glowRgb: null,
+    okHex: "#66c29b",
+    okRgb: "102,194,155",
+    offHex: "#d97b84",
+    offRgb: "217,123,132",
+    slaHex: "#c4d0df",
+    slaRgb: "196,208,223",
+    swatch: ["#131820", "#c4d0df", "#66c29b"],
   },
 ] as const
 
