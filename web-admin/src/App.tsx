@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react"
-import { ExternalLink, LogOut, Monitor, Moon, Sun } from "lucide-react"
+import { BookOpen, ExternalLink, LogOut, Monitor, Moon, Sun } from "lucide-react"
 import { Toaster } from "sonner"
 
 import { Admin } from "@/components/Admin"
@@ -216,6 +216,14 @@ export default function App() {
               </Badge>
             )}
             <div className="flex-1" />
+            <Button
+              variant={path === "/admin/guide" ? "secondary" : "ghost"}
+              size="sm"
+              onClick={() => go("/admin/guide")}
+              title="打开内置中文操作指南"
+            >
+              <BookOpen /> 使用指南
+            </Button>
             <Button variant="ghost" size="sm" asChild>
               <a href="/">
                 <ExternalLink /> 状态面板

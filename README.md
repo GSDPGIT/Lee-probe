@@ -1,4 +1,4 @@
-# Lee-probe v5.1
+# Lee-probe v5.3
 
 <p align="center">
   <strong>全维观测的下一代 Rust 服务器探针</strong>
@@ -7,6 +7,32 @@
 <p align="center">
   <code>Rust + Axum + SQLite (Gorilla TSDB + ChaCha20-Poly1305)</code> · <code>CBOR Binary WS</code> · <code>Preact (~29.8 KiB Gzip)</code>
 </p>
+
+<p align="center">
+  <a href="docs/guide/README.md"><strong>📚 完整中文使用指南</strong></a> ·
+  <a href="docs/guide/install.md">安装部署</a> ·
+  <a href="docs/guide/probe-extra.md">三网回程 &amp; 流媒体解锁</a> ·
+  <a href="docs/guide/network-monitors.md">顶栏关键链路 &amp; 卡片监控</a> ·
+  <a href="docs/guide/themes-and-sla.md">主题 &amp; SLA 定制</a> ·
+  <a href="docs/guide/faq.md">常见问题 FAQ</a>
+</p>
+
+---
+
+## 📚 完整操作指南（已同步内置到管理后台）
+
+> 从 `v5.3.7` 起，安装完 Hub 后可直接在管理后台点击顶栏或左侧菜单 **「使用指南」**（`/admin/guide`）离线查阅全套中文手册、全文检索并一键直达对应配置页面。
+
+| 文档章节 | 核心内容 |
+| :--- | :--- |
+| [**指南总览与「藏得深的功能」速查表**](docs/guide/README.md) | 全站功能精准入口地图，一分钟找到折叠面板里的隐藏开关 |
+| [**01. 安装、反向代理、升级与回滚**](docs/guide/install.md) | Linux `systemd` / Docker Compose 部署、Caddy/Nginx 反代、Agent 接入与一键回滚 |
+| [**02. 节点管理、流量计费与资产统计**](docs/guide/nodes.md) | 双向/单向流量、账单重置日、剩余价值折算、分组标签与批量编辑 |
+| [**03. 三网回程路由、流媒体解锁与安全深采**](docs/guide/probe-extra.md) | `probe_extra` 开关全解、`traceroute` 补装、RBL 黑名单、原生 DDNS、Proxmox/ZFS/UPS |
+| [**04. 网络监控：三网矩阵、顶栏链路与卡片监控**](docs/guide/network-monitors.md) | 顶栏 5 胶囊动态切换、仅卡片监控 (`card`)、零脚本节点互测 (`push:<ID>`)、软路由上报 |
+| [**05. 主题外观、卡片柱子数、SLA 与状态页**](docs/guide/themes-and-sla.md) | 6 套皮肤、6 种 SLA 样式、悬浮全景卡开关、`/s/<slug>` 独立域名状态页与 iOS 小组件 |
+| [**06. 告警通知、多用户 RBAC 与加密灾备**](docs/guide/notify-security-backup.md) | Telegram/Webhook/Web Push、三角色分权、Ed25519 轻运维、S3/R2/WebDAV 加密备份 |
+| [**07. 常见问题与排障 FAQ**](docs/guide/faq.md) | 回程路由为空、甲骨文禁 Ping 监控、软路由超时下线与 `.key` 迁移避坑 |
 
 ---
 

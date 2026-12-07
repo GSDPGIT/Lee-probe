@@ -1,8 +1,9 @@
-import { ArrowUpCircle, Bell, Database, Globe, Palette, Radio, Server, Settings, Shield } from "lucide-react"
+import { ArrowUpCircle, Bell, BookOpen, Database, Globe, Palette, Radio, Server, Settings, Shield } from "lucide-react"
 import { useEffect, useRef } from "react"
 
 import { behind, outdatedAgents, useNodes, type UserRole, useStaticNodes } from "@/lib/api"
 import { Data } from "@/pages/Data"
+import { Guide } from "@/pages/Guide"
 import { Nodes } from "@/pages/Nodes"
 import { Notify } from "@/pages/Notify"
 import { Ping } from "@/pages/Ping"
@@ -24,6 +25,7 @@ const ADMIN_SECTIONS = [
   { path: "/admin/security", label: "安全", icon: Shield, adminOnly: true },
   { path: "/admin/settings", label: "设置", icon: Settings, adminOnly: true },
   { path: "/admin/update", label: "更新", icon: ArrowUpCircle, adminOnly: true },
+  { path: "/admin/guide", label: "使用指南", icon: BookOpen, adminOnly: false },
 ] as const
 
 function UpdateDot({ versions }: { versions: Versions | null }) {
@@ -93,7 +95,7 @@ export function Admin({
   const navRef = useRef<HTMLElement>(null)
 
   useEffect(() => {
-    if (!isAdmin && path !== "/admin/nodes" && path !== "/admin/ping") {
+    if (!isAdmin && path !== "/admin/nodes" && path !== "/admin/ping" && path !== "/admin/guide") {
       go("/admin/nodes")
     }
   }, [isAdmin, path, go])
@@ -155,6 +157,8 @@ export function Admin({
           <SettingsTab site={site} onSaved={reloadMe} />
         ) : isAdmin && path === "/admin/update" ? (
           <UpdateRoute versions={versions} reload={reload} site={site} refusal={refusal} />
+        ) : path === "/admin/guide" ? (
+          <Guide site={site} role={role} go={go} />
         ) : (
           <LiveNodesRoute site={site} refusal={refusal} role={role} />
         )}
