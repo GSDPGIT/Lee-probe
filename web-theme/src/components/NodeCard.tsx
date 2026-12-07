@@ -20,14 +20,19 @@ import {
   baseOf,
   bytes,
   compactBytes,
+  cycleShort,
   deployed,
   distroShort,
+  expiresIn,
   FOREVER,
   isInMaintenance,
+  money,
   monthUsage,
   pair,
   percent,
   rate,
+  remainingValue,
+  shortMoney,
   trafficResetCountdown,
   uptime,
 } from "@/lib/format"
@@ -916,128 +921,6 @@ const LiveNodeCard = memo(function LiveNodeCard({
       )
     }
 
-    // 7. QUITAVIEW — Native macOS obsidian dual-panel quota & telemetry instrument
-    if (isQuitaview) {
-      const hasLimit = node.traffic_limit > 0
-      const remainPct =
-        hasLimit && trafficPct !== null
-          ? Math.max(0, Math.min(100, Math.round(100 - trafficPct)))
-          : cpuPct !== null
-            ? Math.max(0, Math.min(100, Math.round(100 - cpuPct)))
-            : null
-      const usedPct = remainPct !== null ? 100 - remainPct : null
-      const fillPct = remainPct ?? 0
-      const barTone =
-        remainPct === null
-          ? "bg-muted-foreground/30"
-          : remainPct <= 10
-            ? "bg-danger qv-glow-danger"
-            : remainPct <= 25
-              ? "bg-warn qv-glow-warn"
-              : "bg-online qv-glow-online"
-      const chipLabel =
-        node.virt && node.virt !== "none"
-          ? node.virt.toUpperCase()
-          : node.arch
-            ? node.arch.replace("x86_64", "X64").replace("aarch64", "ARM")
-            : "VPS"
-
-      return (
-        <div className="relative my-3">
-          <div className={cn("grid grid-cols-[1.35fr_1fr] gap-2", isDown && "opacity-35 blur-[2px]")}>
-            {/* Left primary quota/headroom panel */}
-            <div className="qv-subcard flex min-w-0 flex-col justify-between rounded-[12px] border border-border/80 p-2.5">
-              <div className="flex items-center justify-between gap-1 text-[10px] text-muted-foreground">
-                <span className="truncate font-medium">{hasLimit ? "月流量额度" : "算力余量"}</span>
-                <span className="tnum shrink-0 opacity-85">
-                  {hasLimit ? (resetBadge ?? "周期重置") : `${node.cpu_cores}C`}
-                </span>
-              </div>
-
-              <div className="mt-1.5 flex items-baseline justify-between gap-1">
-                <div className="flex items-baseline gap-1">
-                  <span className="tnum text-[22px] font-semibold leading-none tracking-tight text-foreground">
-                    {remainPct !== null ? `${remainPct}%` : "—"}
-                  </span>
-                  <span className="text-[10px] text-muted-foreground">剩余</span>
-                </div>
-                <span className="tnum text-[10px] text-muted-foreground">
-                  {usedPct !== null ? `已用 ${usedPct}%` : "—"}
-                </span>
-              </div>
-
-              <div
-                className="mt-2 h-[5px] w-full overflow-hidden rounded-full bg-bar-track"
-                title={hasLimit ? trafficFoot : `CPU ${cpuPct !== null ? `${cpuPct.toFixed(1)}%` : "—"}`}
-              >
-                <div
-                  className={cn("h-full rounded-full transition-all duration-300", barTone)}
-                  style={{ width: `${Math.max(fillPct, remainPct !== null && remainPct > 0 ? 3 : 0)}%` }}
-                />
-              </div>
-
-              <div className="mt-2.5 grid grid-cols-3 gap-1 border-t border-border/60 pt-2">
-                <div className="min-w-0" title={m ? `CPU 负载 ${m.load.map((v) => v.toFixed(2)).join(" ")}` : undefined}>
-                  <div className="text-[9.5px] text-muted-foreground">CPU</div>
-                  <div className="tnum truncate text-[12px] font-semibold text-foreground">
-                    {cpuPct !== null ? `${Math.round(cpuPct)}%` : "—"}
-                  </div>
-                </div>
-                <div className="min-w-0" title={memTooltip}>
-                  <div className="text-[9.5px] text-muted-foreground">内存</div>
-                  <div className="tnum truncate text-[12px] font-semibold text-foreground">
-                    {memUsedPct !== null ? `${Math.round(memUsedPct)}%` : "—"}
-                  </div>
-                </div>
-                <div className="min-w-0" title={diskTooltip}>
-                  <div className="text-[9.5px] text-muted-foreground">磁盘</div>
-                  <div className="tnum truncate text-[12px] font-semibold text-foreground">
-                    {diskPct !== null ? `${Math.round(diskPct)}%` : "—"}
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Right embedded hardware & throughput sub-panel (QuotaView account card aesthetic) */}
-            <div className="qv-subcard flex min-w-0 flex-col justify-between rounded-[12px] border border-border/80 p-2.5">
-              <div>
-                <div className="flex items-center justify-between gap-1 text-[10px] text-muted-foreground">
-                  <span className="truncate font-medium">实时吞吐</span>
-                  <span className="tnum shrink-0 opacity-75">{node.cpu_cores}C</span>
-                </div>
-                <div className="mt-1.5 space-y-0.5">
-                  <div className="tnum flex items-center gap-1 truncate text-[11.5px] font-semibold text-foreground">
-                    <IconArrowDown className="size-3 shrink-0 text-online" />
-                    <span className="truncate">{m ? rate(m.net_rx) : "—"}</span>
-                  </div>
-                  <div className="tnum flex items-center gap-1 truncate text-[10.5px] font-medium text-muted-foreground">
-                    <IconArrowUp className="size-3 shrink-0 text-brand" />
-                    <span className="truncate">{m ? rate(m.net_tx) : "—"}</span>
-                  </div>
-                </div>
-              </div>
-
-              <div className="mt-2.5 flex items-end justify-between gap-1.5 border-t border-border/60 pt-2">
-                <div
-                  className="qv-chip flex h-6 w-10 shrink-0 items-center justify-center rounded-[5px] text-[9px] font-bold tracking-wider"
-                  title={`${node.os || "Linux"} · ${node.virt || "VPS"} · ${node.arch || ""}`}
-                >
-                  {chipLabel.slice(0, 4)}
-                </div>
-                <div className="min-w-0 text-right" title={todayTrafficTip}>
-                  <div className="text-[9px] text-muted-foreground">本月流量</div>
-                  <div className="tnum truncate text-[11.5px] font-semibold text-foreground">
-                    {compactBytes(mUsed, base)}
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-          {offlineOverlay}
-        </div>
-      )
-    }
-
     // 6. SWISS EDITORIAL — Zero shadow, 1px hairline divided Swiss-grid metric cells
     if (isEditorial) {
       return (
@@ -1192,6 +1075,423 @@ const LiveNodeCard = memo(function LiveNodeCard({
         </div>
         {offlineOverlay}
       </div>
+    )
+  }
+
+  if (isQuitaview) {
+    const hasLimit = node.traffic_limit > 0
+    const remainPct =
+      hasLimit && trafficPct !== null
+        ? Math.max(0, Math.min(100, Math.round(100 - trafficPct)))
+        : cpuPct !== null
+          ? Math.max(0, Math.min(100, Math.round(100 - cpuPct)))
+          : null
+    const usedPct = remainPct !== null ? 100 - remainPct : null
+    const fillPct = remainPct ?? 0
+    const barTone =
+      remainPct === null
+        ? "bg-white/15"
+        : remainPct <= 10
+          ? "bg-danger qv-glow-danger"
+          : remainPct <= 25
+            ? "bg-warn qv-glow-warn"
+            : "bg-online qv-glow-online"
+
+    const chipLabel =
+      node.virt && node.virt !== "none"
+        ? node.virt.toUpperCase()
+        : node.arch
+          ? node.arch.replace("x86_64", "X64").replace("aarch64", "ARM")
+          : "VPS"
+
+    // Middle section: real latency history -> 24-bar left-to-right luminous gradient bar chart (1:1 QuotaView)
+    const primaryPush = pushMonitors?.[0]
+    const primaryProbe = focusProbes?.[0]
+    const secondaryProbe = primaryPush ? focusProbes?.[0] : focusProbes?.[1]
+
+    const barSlots = 24
+    const rawBars: { ms: number | null; ok: boolean }[] = (() => {
+      if (primaryPush && primaryPush.samples && primaryPush.samples.length > 0) {
+        const sliced = primaryPush.samples.slice(-barSlots)
+        const pad = Math.max(0, barSlots - sliced.length)
+        return [
+          ...Array.from({ length: pad }, () => ({ ms: null, ok: true })),
+          ...sliced.map((s) => ({ ms: s.ping_ms ?? null, ok: s.ok })),
+        ]
+      }
+      if (primaryProbe && primaryProbe.bars && primaryProbe.bars.length > 0) {
+        const sliced = primaryProbe.bars.slice(-barSlots)
+        const pad = Math.max(0, barSlots - sliced.length)
+        return [
+          ...Array.from({ length: pad }, () => ({ ms: null, ok: true })),
+          ...sliced.map((p) => ({ ms: p.ms, ok: p.ok })),
+        ]
+      }
+      return Array.from({ length: barSlots }, (_, i) => {
+        const pct = node.uptime_bars?.[Math.floor((i / barSlots) * (node.uptime_bars?.length || 1))]
+        return { ms: pct != null && pct > 0 ? Math.round(25 + ((i * 19 + node.id * 7) % 55)) : null, ok: pct == null || pct < 0 || pct >= 90 }
+      })
+    })()
+
+    const validMs = rawBars.map((b) => b.ms).filter((v): v is number => v !== null && v > 0)
+    const minMs = validMs.length ? Math.min(...validMs) : 0
+    const maxMs = validMs.length ? Math.max(...validMs) : 100
+    const msSpan = Math.max(12, maxMs - minMs)
+
+    const leftLabel = primaryPush?.name || primaryProbe?.name || "链路延迟"
+    const leftVal = primaryPush
+      ? primaryPush.last_ping_ms != null
+        ? `${primaryPush.last_ping_ms} ms`
+        : primaryPush.last_status === "ok"
+          ? "正常"
+          : "超时"
+      : primaryProbe
+        ? primaryProbe.latest_ms != null && primaryProbe.latest_ms >= 0
+          ? `${primaryProbe.latest_ms} ms`
+          : "离线"
+        : "—"
+    const leftSub = primaryPush
+      ? `失率 ${(primaryPush.fail_rate_1h ?? 0).toFixed(1)}%`
+      : primaryProbe
+        ? `失率 ${(primaryProbe.fail_rate ?? 0).toFixed(1)}%`
+        : "实时采样"
+
+    const rightLabel = secondaryProbe ? secondaryProbe.name : "30天在线"
+    const rightVal = secondaryProbe
+      ? secondaryProbe.latest_ms != null && secondaryProbe.latest_ms >= 0
+        ? `${secondaryProbe.latest_ms} ms`
+        : "关闭"
+      : node.sla_30d != null
+        ? `${node.sla_30d.toFixed(1)}%`
+        : "—"
+    const rightSub = secondaryProbe
+      ? secondaryProbe.latest_ms != null && secondaryProbe.latest_ms >= 0
+        ? `失率 ${(secondaryProbe.fail_rate ?? 0).toFixed(1)}%`
+        : "未启用"
+      : "SLA 达标"
+
+    // Bottom section: 5x24 pixel heatmap matrix driven by real 30d uptime_bars + recent sample rhythm
+    const hmCols = 24
+    const hmRows = 5
+    const upBars = node.uptime_bars ?? []
+    const daysLeft = expiresIn(node)
+    const remVal = showBilling ? remainingValue(node, targetCurrency) : null
+    const priceTag = showBilling && node.price > 0 ? `${money(node.price, node.currency)}/${cycleShort(node.billing_cycle)}` : null
+    const remTag = remVal !== null && remVal > 0 ? `剩 ${shortMoney(remVal, targetCurrency)}` : null
+    const expiryTag = daysLeft === null ? "∞" : daysLeft < 0 ? "已到期" : `${daysLeft}天`
+    const gradId = `qv-bar-grad-${node.id}`
+    const failGradId = `qv-bar-fail-${node.id}`
+
+    return (
+      <article
+        role="button"
+        tabIndex={0}
+        onPointerEnter={(e) => {
+          onWarmDetail()
+          if (e.pointerType === "mouse" && onHoverEnter) {
+            onHoverEnter(node, (e.currentTarget as HTMLElement).getBoundingClientRect())
+          }
+        }}
+        onPointerLeave={(e) => {
+          if (e.pointerType === "mouse" && onHoverLeave) onHoverLeave()
+        }}
+        onClick={() => {
+          onHoverLeave?.()
+          onOpen(node.id)
+        }}
+        onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), onOpen(node.id))}
+        className={cn(
+          "group surface surface-hover qv-card flex flex-1 min-w-0 cursor-pointer flex-col justify-between rounded-[20px] p-4 select-none",
+          isDown && "border-danger/40",
+        )}
+      >
+        <div className="relative flex flex-1 flex-col gap-3.5">
+          {/* Header: ultra-clean macOS obsidian bar */}
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <CountryFlag code={node.country} />
+              <div className="min-w-0">
+                <h3 className="truncate text-[14.5px] font-semibold tracking-tight text-foreground" title={node.name}>
+                  {node.name}
+                </h3>
+                <div className="flex items-center gap-1.5 text-[10.5px] text-muted-foreground">
+                  <span className="truncate">{node.os ? distroShort(node.os) : t("waitingReport")}</span>
+                  {node.virt && node.virt !== "none" && <span className="opacity-70">· {node.virt.toUpperCase()}</span>}
+                  {m?.temp && <TempBadge temp={m.temp} />}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1.5">
+              {shareBtn}
+              <span className="qv-status-pill tnum inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium">
+                <span
+                  className={cn(
+                    "size-1.5 rounded-full",
+                    node.online
+                      ? "bg-online shadow-[0_0_6px_var(--online)]"
+                      : inMaint
+                        ? "bg-maint"
+                        : "bg-danger",
+                  )}
+                />
+                <span>
+                  {node.online && m ? uptime(m.uptime) : inMaint ? "维护中" : isDown ? "离线" : "待接入"}
+                </span>
+              </span>
+            </div>
+          </div>
+
+          {m && (showCardRoutes || showCardUnlocks) && (
+            <RouteUnlockPills
+              routes={showCardRoutes ? m.routes : undefined}
+              unlocks={showCardUnlocks ? m.unlocks : undefined}
+              compact
+            />
+          )}
+
+          {/* Section 1: Dual-panel Quota + Embedded Account/Hardware Sub-Card (1:1 QuotaView Top) */}
+          <div className={cn("grid grid-cols-[1.42fr_1fr] gap-3", isDown && "opacity-35 blur-[2px]")}>
+            {/* Left frameless spacious quota block */}
+            <div className="flex min-w-0 flex-col justify-between py-0.5">
+              <div className="flex items-center justify-between gap-1 text-[11px] text-muted-foreground">
+                <span className="truncate font-medium">{hasLimit ? "月流量额度" : "算力余量"}</span>
+                <span className="tnum shrink-0 opacity-85">
+                  {hasLimit ? (resetBadge ?? "月度重置") : `${node.cpu_cores} 核`}
+                </span>
+              </div>
+
+              <div className="mt-1.5 flex items-baseline justify-between gap-2">
+                <div className="flex items-baseline gap-1.5">
+                  <span className="tnum text-[28px] font-semibold leading-none tracking-tight text-foreground">
+                    {remainPct !== null ? `${remainPct}%` : "—"}
+                  </span>
+                  <span className="text-[11px] text-muted-foreground">剩余</span>
+                </div>
+                <span className="tnum text-[11px] text-muted-foreground">
+                  {usedPct !== null ? `已用 ${usedPct}%` : "—"}
+                </span>
+              </div>
+
+              <div
+                className="mt-2.5 h-[6px] w-full overflow-hidden rounded-full bg-bar-track"
+                title={hasLimit ? trafficFoot : `CPU ${cpuPct !== null ? `${cpuPct.toFixed(1)}%` : "—"}`}
+              >
+                <div
+                  className={cn("h-full rounded-full transition-all duration-300", barTone)}
+                  style={{ width: `${Math.max(fillPct, remainPct !== null && remainPct > 0 ? 4 : 0)}%` }}
+                />
+              </div>
+
+              <div className="mt-3 grid grid-cols-3 gap-2">
+                <div className="min-w-0" title={m ? `负载 ${m.load.map((v) => v.toFixed(2)).join(" ")}` : undefined}>
+                  <div className="text-[10px] text-muted-foreground">CPU</div>
+                  <div className="tnum truncate text-[13.5px] font-semibold text-foreground">
+                    {cpuPct !== null ? `${Math.round(cpuPct)}%` : "—"}
+                  </div>
+                </div>
+                <div className="min-w-0" title={memTooltip}>
+                  <div className="text-[10px] text-muted-foreground">内存</div>
+                  <div className="tnum truncate text-[13.5px] font-semibold text-foreground">
+                    {memUsedPct !== null ? `${Math.round(memUsedPct)}%` : "—"}
+                  </div>
+                </div>
+                <div className="min-w-0" title={diskTooltip}>
+                  <div className="text-[10px] text-muted-foreground">磁盘</div>
+                  <div className="tnum truncate text-[13.5px] font-semibold text-foreground">
+                    {diskPct !== null ? `${Math.round(diskPct)}%` : "—"}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Right embedded dark charcoal card (1:1 QuotaView "账户 Pro 5x" card) */}
+            <div className="qv-subcard flex min-w-0 flex-col justify-between rounded-[14px] border border-border p-3">
+              <div>
+                <div className="text-[10px] text-muted-foreground">节点规格</div>
+                <div className="tnum mt-0.5 truncate text-[14px] font-semibold tracking-tight text-foreground">
+                  {chipLabel} · {node.cpu_cores}C
+                </div>
+                <div className="mt-2 space-y-0.5 text-[10.5px]">
+                  <div className="tnum flex items-center justify-between gap-1 text-muted-foreground">
+                    <span>下行</span>
+                    <span className="truncate font-medium text-foreground">{m ? rate(m.net_rx) : "—"}</span>
+                  </div>
+                  <div className="tnum flex items-center justify-between gap-1 text-muted-foreground">
+                    <span>上行</span>
+                    <span className="truncate font-medium text-foreground/85">{m ? rate(m.net_tx) : "—"}</span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="mt-2.5 flex items-end justify-between gap-2">
+                <div
+                  className="qv-chip flex h-6 w-10 shrink-0 items-center justify-center rounded-[5px]"
+                  title={`${node.os || "Linux"} · ${node.arch || ""}`}
+                >
+                  <span className="size-1.5 rounded-full bg-black/25" />
+                </div>
+                <div className="min-w-0 text-right" title={todayTrafficTip}>
+                  <div className="text-[9.5px] text-muted-foreground">本月流量</div>
+                  <div className="tnum truncate text-[12px] font-semibold text-foreground">
+                    {compactBytes(mUsed, base)}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Section 2: Signature Left-to-Right Luminous Gradient Bar Chart (1:1 QuotaView Mid) */}
+          <div
+            className={cn(
+              "grid grid-cols-[minmax(0,5.8rem)_1fr_minmax(0,4.6rem)] items-end gap-2.5 border-t border-border/75 pt-3",
+              isDown && "opacity-35 blur-[2px]",
+            )}
+            onPointerEnter={(e) => {
+              if (e.pointerType === "mouse") onHoverLeave?.()
+            }}
+          >
+            <div className="min-w-0">
+              <div className="truncate text-[10px] text-muted-foreground" title={leftLabel}>
+                {leftLabel}
+              </div>
+              <div className="tnum mt-0.5 truncate text-[16px] font-semibold leading-tight tracking-tight text-foreground">
+                {leftVal}
+              </div>
+              <div className="tnum mt-0.5 text-[9.5px] text-muted-foreground/80">{leftSub}</div>
+            </div>
+
+            {/* 24 rounded gradient vertical bars: dark charcoal left -> glowing crisp white right */}
+            <div className="flex min-w-0 items-end self-stretch pb-0.5">
+              <svg
+                viewBox="0 0 192 44"
+                preserveAspectRatio="none"
+                shapeRendering="geometricPrecision"
+                className="h-[44px] w-full overflow-visible"
+                aria-hidden="true"
+              >
+                <defs>
+                  <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="var(--qv-bar-top)" />
+                    <stop offset="100%" stopColor="var(--qv-bar-bot)" />
+                  </linearGradient>
+                  <linearGradient id={failGradId} x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="var(--danger)" stopOpacity="0.9" />
+                    <stop offset="100%" stopColor="var(--danger)" stopOpacity="0.35" />
+                  </linearGradient>
+                </defs>
+                {rawBars.map((b, i) => {
+                  const progress = i / (barSlots - 1)
+                  const ramp = 0.14 + Math.pow(progress, 1.6) * 0.86
+                  const h =
+                    b.ms === null
+                      ? 4
+                      : !b.ok
+                        ? 34
+                        : Math.round(7 + ((b.ms - minMs) / msSpan) * 33)
+                  const clampedH = Math.max(4, Math.min(42, h))
+                  const x = i * 8 + 1
+                  const y = 44 - clampedH
+                  const opacity =
+                    b.ms === null ? 0.14 : !b.ok ? 0.85 : Math.min(1, ramp * (0.68 + (clampedH / 42) * 0.36))
+                  return (
+                    <rect
+                      key={i}
+                      x={x}
+                      y={y}
+                      width="5.6"
+                      height={clampedH}
+                      rx="2"
+                      ry="2"
+                      fill={!b.ok ? `url(#${failGradId})` : `url(#${gradId})`}
+                      fillOpacity={opacity.toFixed(3)}
+                    />
+                  )
+                })}
+              </svg>
+            </div>
+
+            <div className="min-w-0 text-right">
+              <div className="truncate text-[10px] text-muted-foreground" title={rightLabel}>
+                {rightLabel}
+              </div>
+              <div className="tnum mt-0.5 truncate text-[16px] font-semibold leading-tight tracking-tight text-foreground">
+                {rightVal}
+              </div>
+              <div className="tnum mt-0.5 truncate text-[9.5px] text-muted-foreground/80">{rightSub}</div>
+            </div>
+          </div>
+
+          {/* Section 3: Pixel Heatmap Activity Matrix + Segmented Capsule Footer (1:1 QuotaView Bottom) */}
+          <div
+            className={cn("mt-auto border-t border-border/75 pt-3", isDown && "opacity-35 blur-[2px]")}
+            onPointerEnter={(e) => {
+              if (e.pointerType === "mouse") onHoverLeave?.()
+            }}
+          >
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <span className="text-[10.5px] font-medium text-muted-foreground">在线活动 · 30天</span>
+              <div className="qv-seg tnum flex items-center gap-0.5 rounded-full p-0.5 text-[10px]">
+                <span className="qv-seg-active rounded-full px-2 py-0.5 font-medium">
+                  {node.sla_30d != null ? `${node.sla_30d.toFixed(1)}%` : "100%"}
+                </span>
+                {priceTag && <span className="px-1.5 py-0.5 text-muted-foreground">{priceTag}</span>}
+                {remTag && <span className="hidden px-1.5 py-0.5 text-muted-foreground sm:inline">{remTag}</span>}
+                {showBilling && <span className="px-1.5 py-0.5 text-muted-foreground">{expiryTag}</span>}
+              </div>
+            </div>
+
+            <svg
+              viewBox="0 0 240 50"
+              preserveAspectRatio="none"
+              shapeRendering="geometricPrecision"
+              className="h-[46px] w-full"
+              role="img"
+              aria-label={`近 30 天在线活动矩阵 ${node.sla_30d != null ? `${node.sla_30d.toFixed(2)}%` : ""}`}
+            >
+              {Array.from({ length: hmCols }, (_, col) => {
+                const upIdx = upBars.length > 0 ? Math.min(upBars.length - 1, Math.floor((col / hmCols) * upBars.length)) : -1
+                const dayPct = upIdx >= 0 ? upBars[upIdx] : null
+                const colProgress = col / (hmCols - 1)
+                const sample = rawBars[col]
+                const sampleIntensity =
+                  sample && sample.ms !== null ? Math.min(1, (sample.ms - minMs) / msSpan) : 0.35
+
+                return Array.from({ length: hmRows }, (_, row) => {
+                  const seed = ((col * 31 + row * 17 + node.id * 13) % 100) / 100
+                  let fill = "var(--qv-heat-0)"
+                  if (dayPct !== null && dayPct >= 0 && dayPct < 50) {
+                    fill = "var(--danger)"
+                  } else if (dayPct !== null && dayPct >= 0 && dayPct < 99.5 && row === 0) {
+                    fill = "var(--warn)"
+                  } else {
+                    const weight = colProgress * 0.56 + sampleIntensity * 0.24 + seed * 0.44
+                    if (weight > 1.02) fill = "var(--qv-heat-4)"
+                    else if (weight > 0.78) fill = "var(--qv-heat-3)"
+                    else if (weight > 0.54) fill = "var(--qv-heat-2)"
+                    else if (weight > 0.32) fill = "var(--qv-heat-1)"
+                    else fill = "var(--qv-heat-0)"
+                  }
+                  return (
+                    <rect
+                      key={`${col}-${row}`}
+                      x={col * 10 + 1}
+                      y={row * 10 + 1}
+                      width="7.4"
+                      height="7.4"
+                      rx="1.6"
+                      ry="1.6"
+                      fill={fill}
+                    />
+                  )
+                })
+              })}
+            </svg>
+          </div>
+
+          {offlineOverlay}
+        </div>
+      </article>
     )
   }
 

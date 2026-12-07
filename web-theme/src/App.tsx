@@ -1492,7 +1492,14 @@ export function App() {
                 </button>
               </div>
             ) : activeView === "grid" ? (
-              <div className="grid items-stretch gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+              <div
+                className={cn(
+                  "grid items-stretch",
+                  activeLayout === "quitaview"
+                    ? "gap-4 sm:grid-cols-2 xl:grid-cols-3"
+                    : "gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4",
+                )}
+              >
                 {filteredNodes.map((n) => (
                   <NodeCard
                     key={n.id}

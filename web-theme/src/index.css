@@ -1416,269 +1416,221 @@
 }
 
 /* ----------------------------------------------------------------------------
- * LAYOUT 7: QUITAVIEW (原生黑曜石 · QuitaView) — macOS native subtraction aesthetic
- * 1:1 inspired by Duoasa/QuotaView: crisp obsidian panels, 1px hairline borders,
- * embedded sub-cards, Apple-green neon progress bar & metallic hardware chip.
+ * LAYOUT 7: QUITAVIEW (原生黑曜石 · QuitaView) — 1:1 Duoasa/QuotaView dark aesthetic
+ * Always-dark futuristic obsidian canvas with deep midnight indigo glow,
+ * 1px hairline borders, embedded charcoal sub-cards, left-to-right luminous
+ * vertical bar gradients & 5x24 pixel heatmap activity matrices.
  * ---------------------------------------------------------------------------- */
-[data-layout="quitaview"] {
-  --radius: 1.125rem;
+[data-layout="quitaview"],
+.dark[data-layout="quitaview"] {
+  --radius: 1.25rem;
+  color-scheme: dark;
+  --background: oklch(0.095 0.006 270);
+  --foreground: oklch(0.965 0.004 265);
+  --card: oklch(0.145 0.008 272);
+  --card-foreground: oklch(0.965 0.004 265);
+  --popover: oklch(0.155 0.009 272 / 0.98);
+  --secondary: oklch(0.20 0.009 272);
+  --secondary-foreground: oklch(0.96 0.004 265);
+  --muted: oklch(0.195 0.009 272);
+  --muted-foreground: oklch(0.62 0.010 268);
+  --accent: oklch(0.235 0.012 272);
+  --accent-foreground: oklch(0.965 0.004 265);
+  --border: oklch(1 0 0 / 0.085);
+  --brand: oklch(0.92 0.005 265);
+  --ring: oklch(0.76 0.21 148);
+  --primary: oklch(0.96 0.004 265);
+  --primary-foreground: oklch(0.10 0.006 270);
+  --online: oklch(0.76 0.21 148);
+  --maint: oklch(0.74 0.145 215);
+  --offline: oklch(0.52 0.014 262);
+  --warn: oklch(0.79 0.16 78);
+  --danger: oklch(0.66 0.21 24);
+  --bar-track: oklch(1 0 0 / 0.095);
+  --qv-bar-top: #ffffff;
+  --qv-bar-bot: rgba(218, 220, 232, 0.48);
+  --qv-heat-0: rgba(255, 255, 255, 0.06);
+  --qv-heat-1: rgba(255, 255, 255, 0.14);
+  --qv-heat-2: rgba(255, 255, 255, 0.28);
+  --qv-heat-3: rgba(255, 255, 255, 0.52);
+  --qv-heat-4: #f5f5f7;
 }
 
-[data-layout="quitaview"] .surface {
-  background-color: var(--card);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+[data-layout="quitaview"] body,
+.dark[data-layout="quitaview"] body {
+  background-color: #07070a;
+  background-image:
+    radial-gradient(ellipse 80% 50% at 50% -12%, rgba(96, 86, 178, 0.16), transparent 72%),
+    radial-gradient(ellipse 65% 55% at 88% 88%, rgba(72, 66, 140, 0.18), transparent 68%),
+    radial-gradient(ellipse 55% 45% at 10% 78%, rgba(44, 52, 92, 0.12), transparent 65%);
+  background-attachment: fixed;
+  color: var(--foreground);
 }
+
+[data-layout="quitaview"] header,
+.dark[data-layout="quitaview"] header {
+  background-color: rgba(9, 9, 13, 0.82);
+  border-bottom-color: rgba(255, 255, 255, 0.075);
+}
+
+[data-layout="quitaview"] .surface,
 .dark[data-layout="quitaview"] .surface {
-  background-color: var(--card);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.055), 0 1px 2px rgba(0, 0, 0, 0.35);
+  background: linear-gradient(180deg, rgba(19, 19, 24, 0.96) 0%, rgba(23, 23, 31, 0.96) 100%);
+  border-color: rgba(255, 255, 255, 0.085);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.055), 0 12px 32px -22px rgba(0, 0, 0, 0.85);
 }
 
-[data-layout="quitaview"] .surface-hover:hover {
-  transform: translateY(-1px);
-  border-color: color-mix(in oklch, var(--foreground) 22%, transparent);
-  box-shadow: 0 6px 18px -10px rgba(0, 0, 0, 0.14);
+[data-layout="quitaview"] .qv-card,
+.dark[data-layout="quitaview"] .qv-card {
+  background: linear-gradient(180deg, #101014 0%, #14141b 58%, #181823 100%);
 }
+
+[data-layout="quitaview"] .surface-hover:hover,
 .dark[data-layout="quitaview"] .surface-hover:hover {
   transform: translateY(-1px);
   border-color: rgba(255, 255, 255, 0.18);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 10px 26px -14px rgba(0, 0, 0, 0.72);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 18px 40px -22px rgba(0, 0, 0, 0.92);
 }
 
-[data-layout="quitaview"] .qv-subcard {
-  background-color: color-mix(in oklch, var(--muted) 72%, var(--card));
-}
+[data-layout="quitaview"] .qv-subcard,
 .dark[data-layout="quitaview"] .qv-subcard {
-  background-color: oklch(0.192 0.005 260);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  background: linear-gradient(180deg, rgba(30, 30, 38, 0.88) 0%, rgba(23, 23, 30, 0.92) 100%);
+  border-color: rgba(255, 255, 255, 0.085);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.045);
 }
 
-[data-layout="quitaview"] .qv-chip {
-  background: linear-gradient(135deg, #27272c 0%, #161619 100%);
-  color: #f4f4f6;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 1px 2px rgba(0, 0, 0, 0.18);
+[data-layout="quitaview"] .qv-status-pill,
+.dark[data-layout="quitaview"] .qv-status-pill {
+  background-color: rgba(255, 255, 255, 0.055);
+  border: 1px solid rgba(255, 255, 255, 0.095);
+  color: rgba(244, 244, 248, 0.88);
 }
+
+[data-layout="quitaview"] .qv-seg,
+.dark[data-layout="quitaview"] .qv-seg {
+  background-color: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+[data-layout="quitaview"] .qv-seg-active,
+.dark[data-layout="quitaview"] .qv-seg-active {
+  background-color: rgba(255, 255, 255, 0.14);
+  color: #f5f5f7;
+}
+
+[data-layout="quitaview"] .qv-chip,
 .dark[data-layout="quitaview"] .qv-chip {
-  background: linear-gradient(135deg, #f5f5f7 0%, #d2d2da 100%);
-  color: #111114;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.88), 0 1px 4px rgba(0, 0, 0, 0.5);
+  background: linear-gradient(135deg, #f6f6f9 0%, #cfcfe0 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 2px 6px rgba(0, 0, 0, 0.55);
 }
 
-[data-layout="quitaview"] .qv-glow-online {
-  box-shadow: 0 0 10px color-mix(in oklch, var(--online) 48%, transparent);
+[data-layout="quitaview"] .qv-glow-online,
+.dark[data-layout="quitaview"] .qv-glow-online {
+  box-shadow: 0 0 12px color-mix(in oklch, var(--online) 55%, transparent);
 }
-[data-layout="quitaview"] .qv-glow-warn {
-  box-shadow: 0 0 8px color-mix(in oklch, var(--warn) 42%, transparent);
+[data-layout="quitaview"] .qv-glow-warn,
+.dark[data-layout="quitaview"] .qv-glow-warn {
+  box-shadow: 0 0 10px color-mix(in oklch, var(--warn) 48%, transparent);
 }
-[data-layout="quitaview"] .qv-glow-danger {
-  box-shadow: 0 0 8px color-mix(in oklch, var(--danger) 45%, transparent);
+[data-layout="quitaview"] .qv-glow-danger,
+.dark[data-layout="quitaview"] .qv-glow-danger {
+  box-shadow: 0 0 10px color-mix(in oklch, var(--danger) 50%, transparent);
 }
 
-/* QuitaView p1: 黑曜荧光绿 (1:1 QuotaView signature obsidian + Apple green) */
-[data-layout="quitaview"][data-palette="p1"] {
-  --background: oklch(0.968 0.002 260);
-  --foreground: oklch(0.145 0.006 260);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0.006 260);
-  --popover: oklch(1 0 0 / 0.98);
-  --secondary: oklch(0.945 0.003 260);
-  --muted: oklch(0.945 0.003 260);
-  --muted-foreground: oklch(0.50 0.008 260);
-  --accent: oklch(0.925 0.004 260);
-  --border: oklch(0.88 0.005 260);
-  --brand: oklch(0.22 0.01 260);
-  --ring: oklch(0.62 0.19 148);
-  --primary: oklch(0.18 0.008 260);
-  --primary-foreground: oklch(0.99 0 0);
-  --online: oklch(0.62 0.195 148);
-  --bar-track: oklch(0.89 0.005 260);
+/* Dynamic Island obsidian capsule styling for top LinkHealthStrip */
+[data-layout="quitaview"] [aria-label="关键链路监控"] .rounded-full.border,
+.dark[data-layout="quitaview"] [aria-label="关键链路监控"] .rounded-full.border {
+  background-color: rgba(255, 255, 255, 0.045) !important;
+  border-color: rgba(255, 255, 255, 0.095) !important;
 }
+
+/* QuitaView p1: 黑曜荧光绿 (1:1 zoomed white gradient bars + monochrome pixel matrix) */
+[data-layout="quitaview"][data-palette="p1"],
 .dark[data-layout="quitaview"][data-palette="p1"] {
-  --background: oklch(0.105 0.004 260);
-  --foreground: oklch(0.96 0.004 260);
-  --card: oklch(0.152 0.005 260);
-  --card-foreground: oklch(0.96 0.004 260);
-  --popover: oklch(0.165 0.005 260 / 0.98);
-  --secondary: oklch(0.21 0.006 260);
-  --muted: oklch(0.20 0.006 260);
-  --muted-foreground: oklch(0.64 0.008 260);
-  --accent: oklch(0.24 0.007 260);
-  --border: oklch(1 0 0 / 0.095);
-  --brand: oklch(0.90 0.006 260);
-  --ring: oklch(0.76 0.21 148);
-  --primary: oklch(0.96 0.004 260);
-  --primary-foreground: oklch(0.11 0.004 260);
+  --brand: oklch(0.92 0.005 265);
   --online: oklch(0.76 0.21 148);
-  --bar-track: oklch(1 0 0 / 0.10);
+  --qv-bar-top: #ffffff;
+  --qv-bar-bot: rgba(218, 220, 232, 0.46);
+  --qv-heat-0: rgba(255, 255, 255, 0.06);
+  --qv-heat-1: rgba(255, 255, 255, 0.14);
+  --qv-heat-2: rgba(255, 255, 255, 0.28);
+  --qv-heat-3: rgba(255, 255, 255, 0.54);
+  --qv-heat-4: #ffffff;
 }
 
-/* QuitaView p2: 钴蓝点阵 (1:1 QuotaView blue heatmap + neon green bar) */
-[data-layout="quitaview"][data-palette="p2"] {
-  --background: oklch(0.966 0.006 250);
-  --foreground: oklch(0.15 0.014 252);
-  --card: oklch(0.998 0.002 250);
-  --secondary: oklch(0.942 0.010 250);
-  --muted: oklch(0.942 0.010 250);
-  --muted-foreground: oklch(0.49 0.015 250);
-  --accent: oklch(0.92 0.016 250);
-  --border: oklch(0.875 0.012 250);
-  --brand: oklch(0.56 0.20 256);
-  --ring: oklch(0.56 0.20 256);
-  --primary: oklch(0.54 0.20 256);
-  --primary-foreground: oklch(0.99 0 0);
-  --online: oklch(0.62 0.195 148);
-  --bar-track: oklch(0.89 0.01 250);
-}
+/* QuitaView p2: 钴蓝点阵 (1:1 QuotaView 1/2 blue pixel matrix + neon green bar) */
+[data-layout="quitaview"][data-palette="p2"],
 .dark[data-layout="quitaview"][data-palette="p2"] {
-  --background: oklch(0.108 0.008 258);
-  --foreground: oklch(0.96 0.006 250);
-  --card: oklch(0.152 0.009 258);
-  --secondary: oklch(0.208 0.012 256);
-  --muted: oklch(0.20 0.011 256);
-  --muted-foreground: oklch(0.65 0.014 250);
-  --accent: oklch(0.24 0.018 256);
-  --border: oklch(0.82 0.03 255 / 0.11);
-  --brand: oklch(0.66 0.19 254);
-  --ring: oklch(0.66 0.19 254);
-  --primary: oklch(0.68 0.19 254);
-  --primary-foreground: oklch(0.11 0.008 258);
+  --brand: oklch(0.68 0.19 254);
+  --ring: oklch(0.68 0.19 254);
   --online: oklch(0.76 0.21 148);
-  --bar-track: oklch(1 0 0 / 0.10);
+  --qv-bar-top: #f2f6ff;
+  --qv-bar-bot: rgba(176, 198, 240, 0.45);
+  --qv-heat-0: rgba(255, 255, 255, 0.055);
+  --qv-heat-1: rgba(37, 99, 235, 0.28);
+  --qv-heat-2: rgba(59, 130, 246, 0.52);
+  --qv-heat-3: rgba(96, 165, 250, 0.80);
+  --qv-heat-4: #bfdbfe;
 }
 
-/* QuitaView p3: 极简银墨 (Ultra monochrome titanium) */
-[data-layout="quitaview"][data-palette="p3"] {
-  --background: oklch(0.965 0 0);
-  --foreground: oklch(0.13 0 0);
-  --card: oklch(1 0 0);
-  --secondary: oklch(0.94 0 0);
-  --muted: oklch(0.94 0 0);
-  --muted-foreground: oklch(0.48 0 0);
-  --accent: oklch(0.915 0 0);
-  --border: oklch(0.865 0 0);
-  --brand: oklch(0.25 0 0);
-  --ring: oklch(0.25 0 0);
-  --primary: oklch(0.16 0 0);
-  --primary-foreground: oklch(0.99 0 0);
-  --online: oklch(0.56 0.15 152);
-  --bar-track: oklch(0.885 0 0);
-}
+/* QuitaView p3: 极简银墨 (Pure titanium silver gradient + obsidian) */
+[data-layout="quitaview"][data-palette="p3"],
 .dark[data-layout="quitaview"][data-palette="p3"] {
-  --background: oklch(0.098 0 0);
-  --foreground: oklch(0.955 0 0);
-  --card: oklch(0.145 0 0);
-  --secondary: oklch(0.205 0 0);
-  --muted: oklch(0.195 0 0);
-  --muted-foreground: oklch(0.63 0 0);
-  --accent: oklch(0.24 0 0);
-  --border: oklch(1 0 0 / 0.105);
   --brand: oklch(0.86 0 0);
   --ring: oklch(0.86 0 0);
-  --primary: oklch(0.95 0 0);
-  --primary-foreground: oklch(0.10 0 0);
-  --online: oklch(0.78 0.14 152);
-  --bar-track: oklch(1 0 0 / 0.11);
+  --online: oklch(0.79 0.13 152);
+  --qv-bar-top: #f4f4f5;
+  --qv-bar-bot: rgba(161, 161, 170, 0.42);
+  --qv-heat-0: rgba(255, 255, 255, 0.05);
+  --qv-heat-1: rgba(212, 212, 216, 0.16);
+  --qv-heat-2: rgba(212, 212, 216, 0.34);
+  --qv-heat-3: rgba(228, 228, 231, 0.62);
+  --qv-heat-4: #fafafa;
 }
 
-/* QuitaView p4: 暖金精工 (Obsidian + warm precision amber) */
-[data-layout="quitaview"][data-palette="p4"] {
-  --background: oklch(0.97 0.006 82);
-  --foreground: oklch(0.16 0.012 65);
-  --card: oklch(0.998 0.002 82);
-  --secondary: oklch(0.945 0.010 80);
-  --muted: oklch(0.945 0.010 80);
-  --muted-foreground: oklch(0.50 0.015 70);
-  --accent: oklch(0.92 0.018 80);
-  --border: oklch(0.875 0.014 80);
-  --brand: oklch(0.64 0.16 70);
-  --ring: oklch(0.64 0.16 70);
-  --primary: oklch(0.62 0.16 70);
-  --primary-foreground: oklch(0.99 0 0);
-  --online: oklch(0.62 0.185 148);
-  --bar-track: oklch(0.89 0.012 80);
-}
+/* QuitaView p4: 暖金精工 (Obsidian + precision warm amber bars & matrix) */
+[data-layout="quitaview"][data-palette="p4"],
 .dark[data-layout="quitaview"][data-palette="p4"] {
-  --background: oklch(0.108 0.006 70);
-  --foreground: oklch(0.955 0.008 82);
-  --card: oklch(0.154 0.008 70);
-  --secondary: oklch(0.21 0.012 72);
-  --muted: oklch(0.20 0.010 72);
-  --muted-foreground: oklch(0.65 0.014 78);
-  --accent: oklch(0.245 0.018 72);
-  --border: oklch(0.85 0.04 80 / 0.11);
-  --brand: oklch(0.78 0.16 76);
-  --ring: oklch(0.78 0.16 76);
-  --primary: oklch(0.78 0.16 76);
-  --primary-foreground: oklch(0.11 0.006 70);
+  --brand: oklch(0.80 0.16 76);
+  --ring: oklch(0.80 0.16 76);
   --online: oklch(0.76 0.20 148);
-  --bar-track: oklch(1 0 0 / 0.10);
+  --qv-bar-top: #fef3c7;
+  --qv-bar-bot: rgba(245, 158, 11, 0.46);
+  --qv-heat-0: rgba(255, 255, 255, 0.055);
+  --qv-heat-1: rgba(245, 158, 11, 0.22);
+  --qv-heat-2: rgba(245, 158, 11, 0.44);
+  --qv-heat-3: rgba(251, 191, 36, 0.76);
+  --qv-heat-4: #fde68a;
 }
 
-/* QuitaView p5: 灵动紫晶 (Electric violet island + obsidian) */
-[data-layout="quitaview"][data-palette="p5"] {
-  --background: oklch(0.968 0.007 288);
-  --foreground: oklch(0.16 0.016 286);
-  --card: oklch(0.998 0.002 288);
-  --secondary: oklch(0.942 0.012 288);
-  --muted: oklch(0.942 0.012 288);
-  --muted-foreground: oklch(0.49 0.018 286);
-  --accent: oklch(0.918 0.02 288);
-  --border: oklch(0.875 0.016 288);
-  --brand: oklch(0.56 0.22 286);
-  --ring: oklch(0.56 0.22 286);
-  --primary: oklch(0.54 0.22 286);
-  --primary-foreground: oklch(0.99 0 0);
-  --online: oklch(0.62 0.19 148);
-  --bar-track: oklch(0.89 0.014 288);
-}
+/* QuitaView p5: 灵动紫晶 (Electric midnight violet glow + obsidian) */
+[data-layout="quitaview"][data-palette="p5"],
 .dark[data-layout="quitaview"][data-palette="p5"] {
-  --background: oklch(0.106 0.012 286);
-  --foreground: oklch(0.958 0.008 286);
-  --card: oklch(0.152 0.014 286);
-  --secondary: oklch(0.208 0.018 286);
-  --muted: oklch(0.198 0.016 286);
-  --muted-foreground: oklch(0.66 0.018 286);
-  --accent: oklch(0.245 0.024 286);
-  --border: oklch(0.80 0.05 286 / 0.12);
-  --brand: oklch(0.71 0.20 286);
-  --ring: oklch(0.71 0.20 286);
-  --primary: oklch(0.72 0.20 286);
-  --primary-foreground: oklch(0.11 0.012 286);
+  --brand: oklch(0.73 0.20 286);
+  --ring: oklch(0.73 0.20 286);
   --online: oklch(0.76 0.21 148);
-  --bar-track: oklch(1 0 0 / 0.10);
+  --qv-bar-top: #f3e8ff;
+  --qv-bar-bot: rgba(167, 139, 250, 0.46);
+  --qv-heat-0: rgba(255, 255, 255, 0.055);
+  --qv-heat-1: rgba(139, 92, 246, 0.24);
+  --qv-heat-2: rgba(139, 92, 246, 0.48);
+  --qv-heat-3: rgba(167, 139, 250, 0.78);
+  --qv-heat-4: #ddd6fe;
 }
 
-/* QuitaView p6: 石墨薄荷 (Graphite + crisp mint cyan) */
-[data-layout="quitaview"][data-palette="p6"] {
-  --background: oklch(0.966 0.006 178);
-  --foreground: oklch(0.15 0.014 185);
-  --card: oklch(0.998 0.002 178);
-  --secondary: oklch(0.942 0.010 178);
-  --muted: oklch(0.942 0.010 178);
-  --muted-foreground: oklch(0.48 0.016 182);
-  --accent: oklch(0.918 0.018 178);
-  --border: oklch(0.875 0.014 178);
-  --brand: oklch(0.54 0.14 178);
-  --ring: oklch(0.54 0.14 178);
-  --primary: oklch(0.52 0.14 178);
-  --primary-foreground: oklch(0.99 0 0);
-  --online: oklch(0.62 0.18 158);
-  --bar-track: oklch(0.89 0.012 178);
-}
+/* QuitaView p6: 石墨薄荷 (Graphite obsidian + luminous mint teal) */
+[data-layout="quitaview"][data-palette="p6"],
 .dark[data-layout="quitaview"][data-palette="p6"] {
-  --background: oklch(0.106 0.008 188);
-  --foreground: oklch(0.955 0.008 178);
-  --card: oklch(0.152 0.010 188);
-  --secondary: oklch(0.208 0.014 188);
-  --muted: oklch(0.198 0.012 188);
-  --muted-foreground: oklch(0.65 0.016 182);
-  --accent: oklch(0.245 0.020 186);
-  --border: oklch(0.80 0.04 180 / 0.12);
-  --brand: oklch(0.75 0.14 178);
-  --ring: oklch(0.75 0.14 178);
-  --primary: oklch(0.76 0.14 178);
-  --primary-foreground: oklch(0.11 0.008 188);
+  --brand: oklch(0.76 0.15 178);
+  --ring: oklch(0.76 0.15 178);
   --online: oklch(0.77 0.19 156);
-  --bar-track: oklch(1 0 0 / 0.10);
+  --qv-bar-top: #ccfbf1;
+  --qv-bar-bot: rgba(45, 212, 191, 0.46);
+  --qv-heat-0: rgba(255, 255, 255, 0.055);
+  --qv-heat-1: rgba(20, 184, 166, 0.24);
+  --qv-heat-2: rgba(45, 212, 191, 0.48);
+  --qv-heat-3: rgba(94, 234, 212, 0.78);
+  --qv-heat-4: #99f6e4;
 }
 
 /* Frosted-Glass Wallpaper Workshop (active ONLY when valid wallpaper_url is set).
