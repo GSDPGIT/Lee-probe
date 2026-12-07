@@ -33,6 +33,7 @@ import { memo } from "./memo"
 import { carrierName, collectEdgePills, routePillClass, unlockShortLabel } from "../components/Badges"
 import { hasHomelabTelemetry, hasNetSecurityTelemetry } from "../components/NodeDetail"
 import { formatIncidentTimestamp, incidentSeverityMeta, incidentStatusMeta } from "../components/StatusPage"
+import { selectTopStripMonitors } from "../components/LinkHealthStrip"
 import { readStatusSlug } from "../App"
 import {
   applyRatesPayload,
@@ -1010,6 +1011,53 @@ describe("6x6 layout & palette engine, placeholder probe, customizable hover & s
     expect(bad.sla_style).toBe("probe_match")
     expect(bad.push_strip_bars).toBe(24)
     expect(bad.sla_strip_bars).toBe(30)
+  })
+
+  it("selectTopStripMonitors hides card-only monitors and deduplicates whichever standby exit is active", () => {
+    const mk = (id: number, name: string, group_name: string, node_id: number | null = null) => ({
+      id,
+      name,
+      group_name,
+      node_id,
+      chain: "",
+      interval_secs: 60,
+      grace_secs: 60,
+      alert_after: 3,
+      last_push_at: 1_700_000_000,
+      last_status: "ok",
+      last_ping_ms: 80,
+      last_msg: "OK",
+      down_since: 0,
+      fail_streak: 0,
+      stale: false,
+      fail_rate_1h: 0,
+      avg_ms_1h: 80,
+      p99_ms_1h: 90,
+      samples: [],
+    })
+
+    const base = [
+      mk(1, "家庭→当前出口(DMIT-MALIBU)", "active"),
+      mk(2, "家庭→OpenAI", ""),
+      mk(3, "家庭→PO0-HK出口", "exit:PO0-HK"),
+      mk(4, "家庭→PO0-JP出口", "exit:KFC-JP"),
+      mk(5, "家庭→PO0-US出口", "exit:PO0-US"),
+      mk(6, "家庭→DMIT-MALIBU→AetherCloud出口", "exit:DMIT-MALIBU", 1),
+      mk(7, "家庭→PO0-SH入口", "card", 11),
+      mk(8, "PO0SH→PO0HK出口", "card", 12),
+      mk(9, "PO0SH→KFC-JP出口", "card", 13),
+    ]
+
+    // Active = DMIT-MALIBU -> #6 hidden from top bar, #7/#8/#9 hidden (card-only) => exactly 5 pills
+    expect(selectTopStripMonitors(base).map((m) => m.id)).toEqual([1, 2, 3, 4, 5])
+
+    // Active switches to PO0-HK -> #3 hidden, #6 appears in slot 5 => still exactly 5 pills
+    const hkActive = [{ ...base[0], name: "家庭→当前出口(PO0-HK)" }, ...base.slice(1)]
+    expect(selectTopStripMonitors(hkActive).map((m) => m.id)).toEqual([1, 2, 4, 5, 6])
+
+    // Active switches to KFC-JP -> #4 hidden, #3 & #6 appear => still exactly 5 pills
+    const jpActive = [{ ...base[0], name: "家庭→当前出口(KFC-JP)" }, ...base.slice(1)]
+    expect(selectTopStripMonitors(jpActive).map((m) => m.id)).toEqual([1, 2, 3, 5, 6])
   })
 
   it("organizes theme.json into 4 exact titled navigation sections", () => {

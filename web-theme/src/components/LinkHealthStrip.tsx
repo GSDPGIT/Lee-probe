@@ -41,6 +41,32 @@ function monitorStatus(m: PublicPushMonitor) {
 }
 
 /**
+ * Selects monitors visible in the top key-link strip:
+ * 1. Hides card-only monitors (`group_name === "card"`), which stay on their bound node cards.
+ * 2. When an `active` monitor carries the active exit tag in parentheses (e.g. `家庭→当前出口(DMIT-MALIBU)`),
+ *    deduplicates the matching standby `exit:<TAG>` monitor from the top bar so the active exit appears
+ *    only once in slot #1 while the remaining standby exits fill the other slots cleanly.
+ */
+export function selectTopStripMonitors(monitors: PublicPushMonitor[]): PublicPushMonitor[] {
+  const activeMonitor = monitors.find((m) => (m.group_name || "").trim().toLowerCase() === "active")
+  let activeExitKey = ""
+  if (activeMonitor) {
+    const match = activeMonitor.name.match(/[（(]([^()（）]+)[）)]/)
+    if (match && match[1]) activeExitKey = match[1].trim().toLowerCase()
+  }
+
+  return monitors.filter((m) => {
+    const grp = (m.group_name || "").trim().toLowerCase()
+    if (grp === "card") return false
+    if (activeExitKey && grp.startsWith("exit:")) {
+      const exitKey = grp.slice(5).trim()
+      if (exitKey && exitKey === activeExitKey) return false
+    }
+    return true
+  })
+}
+
+/**
  * Global top key-link / proxy handshake status strip (Item 2).
  * Rendered in normal document flow right above `<Summary>` — NEVER fixed/floating.
  */
@@ -53,7 +79,8 @@ export function LinkHealthStrip({
 }) {
   const [hoveredId, setHoveredId] = useState<number | null>(null)
 
-  if (monitors.length === 0) return null
+  const visible = selectTopStripMonitors(monitors)
+  if (visible.length === 0) return null
 
   return (
     <section
@@ -67,7 +94,7 @@ export function LinkHealthStrip({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {monitors.map((m) => {
+          {visible.map((m) => {
             const st = monitorStatus(m)
             const updatedText = formatPushTime(m.last_push_at)
             const clickable = m.node_id !== null && m.node_id > 0
@@ -83,7 +110,7 @@ export function LinkHealthStrip({
             const pillContent = (
               <>
                 <span className={cn("size-2 shrink-0 rounded-full", st.dotClass)} />
-                <span className="max-w-[160px] truncate font-medium text-foreground">{m.name}</span>
+                <span className="max-w-[260px] truncate font-medium text-foreground">{m.name}</span>
                 <span className="tnum font-semibold">{st.statusText}</span>
                 {updatedText && (
                   <span className="tnum hidden text-[10.5px] text-muted-foreground sm:inline">

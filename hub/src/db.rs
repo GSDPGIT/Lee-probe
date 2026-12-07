@@ -6861,6 +6861,7 @@ impl Db {
     /// when `node_name` is provided (`"none"` / `"-"` clears the binding; a
     /// matching node name switches the card binding; an unknown name keeps the
     /// existing binding untouched).
+    #[cfg(test)]
     pub fn record_push_ping_with_node(
         &self,
         token: &str,
@@ -6868,6 +6869,23 @@ impl Db {
         latency: Option<i64>,
         msg: &str,
         node_name: Option<&str>,
+        now: i64,
+    ) -> Result<Option<(PushMonitorRow, i64, bool)>> {
+        self.record_push_ping_with_options(token, status, latency, msg, node_name, None, now)
+    }
+
+    /// Records a push heartbeat and optionally updates `node_id` and display `name`
+    /// (`title`) dynamically so an active-exit monitor can follow whichever route
+    /// the edge router is currently using.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_push_ping_with_options(
+        &self,
+        token: &str,
+        status: &str,
+        latency: Option<i64>,
+        msg: &str,
+        node_name: Option<&str>,
+        title: Option<&str>,
         now: i64,
     ) -> Result<Option<(PushMonitorRow, i64, bool)>> {
         if token.is_empty() || token.len() > 128 {
@@ -6908,6 +6926,10 @@ impl Db {
             }
             None => row.node_id,
         };
+        let next_name = match title.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(t) => reported_text(t, 80),
+            None => row.name.clone(),
+        };
         let prev_down = row.down_since;
         let clean_msg = reported_text(msg, 240);
         let threshold = row.alert_after.max(1);
@@ -6927,7 +6949,7 @@ impl Db {
         tx.execute(
             "UPDATE push_monitor
              SET last_push_at = ?2, last_status = ?3, last_ping_ms = ?4, last_msg = ?5,
-                 down_since = ?6, fail_streak = ?7, node_id = ?8
+                 down_since = ?6, fail_streak = ?7, node_id = ?8, name = ?9
              WHERE id = ?1",
             params![
                 row.id,
@@ -6938,6 +6960,7 @@ impl Db {
                 next_down,
                 next_fail_streak,
                 next_node_id,
+                &next_name,
             ],
         )?;
         tx.execute(
@@ -6957,6 +6980,7 @@ impl Db {
         row.down_since = next_down;
         row.fail_streak = next_fail_streak;
         row.node_id = next_node_id;
+        row.name = next_name;
         Ok(Some((row, prev_down, should_alert_fail)))
     }
 
@@ -11384,5 +11408,21 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(r4.node_id, None);
+
+        // Dynamic display title updates name cleanly without touching card binding.
+        let (r5, _, _) = db
+            .record_push_ping_with_options(
+                &tok,
+                "ok",
+                Some(88),
+                "ACTIVE_PO0_HK",
+                None,
+                Some("家庭→当前出口(PO0-HK)"),
+                base + 300,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(r5.name, "家庭→当前出口(PO0-HK)");
+        assert_eq!(r5.node_id, None);
     }
 }

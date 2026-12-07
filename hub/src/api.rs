@@ -5495,6 +5495,8 @@ pub struct PushPingQuery {
     msg: String,
     #[serde(default)]
     node: String,
+    #[serde(default)]
+    title: String,
 }
 
 #[derive(Deserialize)]
@@ -5665,15 +5667,23 @@ pub async fn push_heartbeat(
     let ping = q.ping.map(|v| v.clamp(0, 600_000));
     let msg: String = q.msg.trim().chars().filter(|c| !c.is_control()).take(200).collect();
     let node_name: String = q.node.trim().chars().filter(|c| !c.is_control()).take(64).collect();
+    let title: String = q.title.trim().chars().filter(|c| !c.is_control()).take(80).collect();
     let now = Utc::now().timestamp();
     let app_for_write = app.clone();
     let tok_owned = token.trim().to_owned();
     let msg_for_write = msg.clone();
     let recorded = tokio::task::spawn_blocking(move || {
         let node_opt = (!node_name.is_empty()).then_some(node_name.as_str());
-        app_for_write
-            .db
-            .record_push_ping_with_node(&tok_owned, status, ping, &msg_for_write, node_opt, now)
+        let title_opt = (!title.is_empty()).then_some(title.as_str());
+        app_for_write.db.record_push_ping_with_options(
+            &tok_owned,
+            status,
+            ping,
+            &msg_for_write,
+            node_opt,
+            title_opt,
+            now,
+        )
     })
     .await
     .map_err(|e| anyhow::anyhow!(e))
@@ -9311,7 +9321,7 @@ mod tests {
         let hb = push_heartbeat(
             State(app.clone()),
             Path(pm_tok.clone()),
-            Query(PushPingQuery { status: "ok".into(), ping: Some(48), msg: "ok".into(), node: String::new() }),
+            Query(PushPingQuery { status: "ok".into(), ping: Some(48), msg: "ok".into(), node: String::new(), title: String::new() }),
         )
         .await;
         assert_eq!(hb.status(), StatusCode::OK);
