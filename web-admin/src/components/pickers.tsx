@@ -5,7 +5,7 @@ import { CountryBadge, CountryFlag, ALL_COUNTRY_CODES, regionName } from "@/comp
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover"
+import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 
 import { groupsOf, inGroup, type Node, type PingTask } from "@/lib/api"
@@ -291,6 +291,118 @@ export function CountryPicker({
           {!filtered.length && (
             <p className="px-2 py-2 text-xs text-muted-foreground">未找到匹配的地区，可直接输入两字母代码</p>
           )}
+        </div>
+      </PopoverContent>
+    </Popover>
+  )
+}
+
+/** Inline one-click flag button for the node list: click any node's flag to override its country_pin on the spot. */
+export function QuickFlagPicker({
+  code,
+  pinned,
+  auto,
+  onPick,
+}: {
+  code: string
+  pinned: boolean
+  auto?: string
+  onPick: (nextPin: string) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState("")
+  const upper = pinned ? code.trim().toUpperCase() : ""
+  const needle = query.trim().toLowerCase()
+
+  const orderedCodes = [
+    ...POPULAR_COUNTRIES.filter((c) => ALL_COUNTRY_CODES.includes(c)),
+    ...ALL_COUNTRY_CODES.filter((c) => !POPULAR_COUNTRIES.includes(c)),
+  ]
+  const filtered = orderedCodes.filter((c) => {
+    if (!needle) return true
+    return c.toLowerCase().includes(needle) || regionName(c).toLowerCase().includes(needle)
+  })
+
+  const choose = (next: string) => {
+    setOpen(false)
+    setQuery("")
+    onPick(next)
+  }
+
+  return (
+    <Popover
+      open={open}
+      onOpenChange={(o) => {
+        setOpen(o)
+        if (!o) setQuery("")
+      }}
+    >
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          title={
+            code
+              ? `${regionName(code)}（${pinned ? "手动指定国旗" : "按 IP 自动识别"}）· 点击修改国旗`
+              : "未识别地区 · 点击手动指定国旗"
+          }
+          aria-label="点击修改节点国旗"
+          className="inline-flex cursor-pointer items-center rounded px-1 py-0.5 align-middle transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:outline-none"
+        >
+          {code ? (
+            <CountryBadge code={code} pinned={pinned} />
+          ) : (
+            <span className="rounded border border-dashed border-muted-foreground/40 px-1 text-[10px] font-normal text-muted-foreground">
+              设国旗
+            </span>
+          )}
+        </button>
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-60 p-2">
+        <div className="space-y-2">
+          <div className="text-xs font-medium">修改节点国旗 / 国家地区</div>
+          <div className="relative">
+            <Search className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="搜中文名或代码，如 香港 / JP"
+              className="h-7 pl-7 text-xs"
+            />
+          </div>
+          <div role="listbox" aria-label="选择国旗" className="max-h-56 overflow-y-auto [scrollbar-gutter:stable]">
+            {!needle && (
+              <>
+                <div
+                  role="option"
+                  aria-selected={!pinned}
+                  onClick={() => choose("")}
+                  className="relative flex cursor-pointer items-center gap-2 rounded-sm py-1.5 pr-7 pl-2 text-xs hover:bg-accent"
+                >
+                  {auto ? <CountryFlag code={auto} className="h-3 w-[18px] opacity-65" /> : <span className="w-[18px]" />}
+                  <span className="truncate text-muted-foreground">按 IP 自动识别（{auto ? regionName(auto) : "无"}）</span>
+                  {!pinned && <Check className="absolute right-2 size-3.5" />}
+                </div>
+                <div className="my-1 h-px bg-border" />
+              </>
+            )}
+            {filtered.map((c) => (
+              <div
+                key={c}
+                role="option"
+                aria-selected={upper === c}
+                onClick={() => choose(c)}
+                className="relative flex cursor-pointer items-center gap-2 rounded-sm py-1.5 pr-7 pl-2 text-xs hover:bg-accent"
+              >
+                <CountryFlag code={c} className="h-3 w-[18px]" />
+                <span className="min-w-0 flex-1 truncate">{regionName(c)}</span>
+                <span className="tnum shrink-0 text-[11px] text-muted-foreground">{c}</span>
+                {upper === c && <Check className="absolute right-2 size-3.5" />}
+              </div>
+            ))}
+            {!filtered.length && (
+              <p className="px-2 py-2 text-xs text-muted-foreground">未找到匹配的地区</p>
+            )}
+          </div>
         </div>
       </PopoverContent>
     </Popover>

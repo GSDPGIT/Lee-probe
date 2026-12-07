@@ -883,7 +883,7 @@ export function NodeForm({ node, nodes, onClose, onSaved }: {
                 </div>
                 <section className="space-y-3">
                   {/* The two addresses equal in width; on a phone each takes a row. */}
-                  <div className="grid gap-4 sm:grid-cols-[1fr_1fr_9.5rem]">
+                  <div className="grid gap-4 sm:grid-cols-[1fr_1fr_11rem]">
                     <Field label="IPv4">
                       <Input value={form.ipv4_pin ?? ""} onChange={(e) => set("ipv4_pin", e.target.value)} placeholder={`自动：${automatic(false)}`} />
                     </Field>
@@ -891,15 +891,15 @@ export function NodeForm({ node, nodes, onClose, onSaved }: {
                       <Input value={form.ipv6_pin ?? ""} onChange={(e) => set("ipv6_pin", e.target.value)} placeholder={`自动：${automatic(true)}`} />
                     </Field>
                     <Field
-                      label="国家/地区"
-                      className="w-40 sm:w-auto"
+                      label="国旗 / 国家地区"
+                      className="w-44 sm:w-auto"
                       helpWidth="max-w-72"
                       help={
                         <>
-                          <p>可搜索中文名称或直接填两个字母的国家/地区代码；留空按地址自动识别。</p>
+                          <p>用于手动指定首页卡片显示的国旗与归属地区；适合广播 IP、中转机或 GeoIP 识别不准的机器。留空则按 IP 自动识别。</p>
                           <p>
                             例如：
-                            {["中国 CN", "中国香港 HK", "日本 JP", "新加坡 SG", "美国 US", "德国 DE"].map((c, i) => (
+                            {["中国 CN", "中国香港 HK", "中国台湾 TW", "日本 JP", "新加坡 SG", "韩国 KR", "美国 US", "德国 DE"].map((c, i) => (
                               <span key={c}>{i > 0 && "、"}<span className="whitespace-nowrap">{c}</span></span>
                             ))}
                           </p>
@@ -914,7 +914,7 @@ export function NodeForm({ node, nodes, onClose, onSaved }: {
                     </Field>
                   </div>
                   <p className="text-xs leading-relaxed text-muted-foreground">
-                    留空为自动；手填的值会一直显示，IP 变了要自己改。
+                    留空按 IP 自动识别；若服务器实际地区与 IP 识别不符，点开「国旗 / 国家地区」即可搜索中文或代码强制修改国旗。
                   </p>
                 </section>
                 <div className="grid gap-3 sm:grid-cols-2">

@@ -32,7 +32,7 @@ import {
   renderGuideCode,
 } from "@/lib/guideData"
 
-const HOT_KEYWORDS = ["三网回程", "流媒体", "卡片监控", "traceroute", "push:", "DDNS", "SLA"]
+const HOT_KEYWORDS = ["国旗", "三网回程", "流媒体", "卡片监控", "traceroute", "push:", "DDNS", "SLA"]
 
 function readHashSection(): string {
   const raw = location.hash.replace(/^#/, "").trim()

@@ -27,8 +27,8 @@ import { toast } from "sonner"
 
 import { Command, ConfirmDialog, copy, Segments } from "@/components/common"
 import { DragHandle, useDragOrder } from "@/components/drag"
-import { CountryBadge } from "@/components/Flag"
-import { GroupFilter, nameText, NodeSearch, searchNodes, useGroupFilter } from "@/components/pickers"
+import { CountryBadge, regionName } from "@/components/Flag"
+import { GroupFilter, nameText, NodeSearch, QuickFlagPicker, searchNodes, useGroupFilter } from "@/components/pickers"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
@@ -255,6 +255,7 @@ type RowEvents = {
   open: (action: RowAction, id: number) => void
   toggleSelect: (id: number, checked: boolean, shiftKey: boolean) => void
   setMute: (id: number, hours: number) => void
+  setCountry: (id: number, countryPin: string) => void
 }
 type RowProps = {
   id: number
@@ -263,6 +264,7 @@ type RowProps = {
   selected: boolean
   name: string
   country: string
+  countryAuto: string
   countryPin: boolean
   group: string
   addresses: NonNullable<Node["addresses"]>
@@ -349,8 +351,17 @@ const NodeRow = memo(
             <div className="min-w-24">
               <div className="font-medium text-balance break-keep">
                 {nameText(p.name)}
-                {p.country && "\u2007"}
-                {p.country && <CountryBadge code={p.country} pinned={p.countryPin} />}
+                {(p.country || isAdmin) && "\u2007"}
+                {isAdmin ? (
+                  <QuickFlagPicker
+                    code={p.country}
+                    pinned={p.countryPin}
+                    auto={p.countryAuto}
+                    onPick={(nextPin) => p.events.setCountry(p.id, nextPin)}
+                  />
+                ) : (
+                  p.country && <CountryBadge code={p.country} pinned={p.countryPin} />
+                )}
               </div>
               {(p.group || p.notifyOn) && (
                 <div className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -774,9 +785,20 @@ export function Nodes({
     }
   }
 
-  const live = useRef({ drag, searching, locked, nodes, visibleIds, setSingleMute })
+  const setSingleCountry = async (id: number, countryPin: string) => {
+    const clean = countryPin.trim().toUpperCase()
+    try {
+      await api(`/nodes/${id}`, { method: "PUT", body: JSON.stringify({ country_pin: clean }) })
+      toast.success(clean ? `已修改国旗为 ${regionName(clean)} (${clean})` : "已恢复按 IP 自动识别国旗")
+      refresh()
+    } catch (e) {
+      toast.error((e as Error).message)
+    }
+  }
+
+  const live = useRef({ drag, searching, locked, nodes, visibleIds, setSingleMute, setSingleCountry })
   useLayoutEffect(() => {
-    live.current = { drag, searching, locked, nodes, visibleIds, setSingleMute }
+    live.current = { drag, searching, locked, nodes, visibleIds, setSingleMute, setSingleCountry }
   })
 
   const [events] = useState<RowEvents>(() => {
@@ -808,6 +830,7 @@ export function Nodes({
         if (node) open[action](node)
       },
       setMute: (id, hours) => live.current.setSingleMute(id, hours),
+      setCountry: (id, countryPin) => live.current.setSingleCountry(id, countryPin),
       toggleSelect: (id, checked, shiftKey) => {
         setSelected((prev) => {
           const next = new Set(prev)
@@ -1136,6 +1159,7 @@ export function Nodes({
                   selected={selectedSet.has(n.id)}
                   name={n.name}
                   country={n.country}
+                  countryAuto={n.country_auto ?? ""}
                   countryPin={!!n.country_pin}
                   group={n.group ?? ""}
                   addresses={n.addresses ?? []}

@@ -43,6 +43,8 @@ export const GUIDE_SECTIONS: GuideSection[] = [
       "入口",
       "隐藏",
       "在哪",
+      "国旗",
+      "地区",
       "三网回程",
       "流媒体",
       "解锁",
@@ -68,6 +70,12 @@ export const GUIDE_SECTIONS: GuideSection[] = [
       {
         type: "shortcuts",
         items: [
+          {
+            feature: "修改节点国旗（广播 IP / 地区识别不准）",
+            location: "节点列表直接点节点旁的国旗图标（或 编辑节点 → 基本信息 → 国旗 / 国家地区）",
+            keySetting: "支持中文搜索或代码（HK/JP/US/SG/TW/KR/CN），也可一键恢复按 IP 自动识别",
+            path: "/admin/nodes",
+          },
           {
             feature: "三网回程路由指纹",
             location: "节点 → 编辑节点 → 展开「安全审计、宿主机深采与原生 DDNS」",
@@ -205,7 +213,7 @@ export const GUIDE_SECTIONS: GuideSection[] = [
         type: "table",
         headers: ["配置项", "作用说明", "推荐写法 / 选项"],
         rows: [
-          ["地区覆盖 (country_pin)", "中转机或广播 IP 国旗识别不准时手动强制指定", "两位代码：HK / JP / US / SG / TW / KR / CN"],
+          ["国旗 / 国家地区 (country_pin)", "广播 IP 或中转机地区识别不准时手动切换国旗（列表点国旗图标也能秒改）", "支持中文搜索或两位代码：HK / JP / US / SG / TW / KR / CN；留空恢复自动"],
           ["公开备注 / 标签", "在首页卡片顶部渲染为线路与配置胶囊标签", "如：CN2 GIA | 1000Mbps | 传家宝 | DMIT"],
           ["流量计算方式", "对齐商家单向或双向计费，避免统计偏差", "双向合计 (sum) / 仅出站 (out) / 仅入站 (in) / 取大值 (max)"],
           ["每月重置日", "对齐 VPS 账单日自动清零月流量进度环", "1–31（例如 4、18、28）"],
