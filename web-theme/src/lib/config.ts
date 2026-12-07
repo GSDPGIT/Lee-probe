@@ -7,6 +7,7 @@ export type LayoutId = "bento" | "nezha" | "komari" | "terminal" | "glass" | "ed
 export type PaletteId = "p1" | "p2" | "p3" | "p4" | "p5" | "p6"
 export type SkinId = "aurora" | "crystal" | "cyber" | "terminal" | "bento" | "obsidian" | "lumina"
 export type PlaceholderColor = "red" | "green" | "amber" | "blue" | "cyan" | "violet" | "muted"
+export type SlaStyle = "probe_match" | "classic" | "pill_bar" | "dots" | "heatmap" | "badge_only"
 
 export type LayoutMeta = {
   id: LayoutId
@@ -38,6 +39,7 @@ export const LAYOUTS: readonly LayoutMeta[] = [
 export const LAYOUT_IDS = new Set<string>(LAYOUTS.map((l) => l.id))
 export const PALETTE_IDS = new Set<string>(["p1", "p2", "p3", "p4", "p5", "p6"])
 export const PLACEHOLDER_COLORS = new Set<string>(["red", "green", "amber", "blue", "cyan", "violet", "muted"])
+export const SLA_STYLES = new Set<string>(["probe_match", "classic", "pill_bar", "dots", "heatmap", "badge_only"])
 
 export const PALETTES_BY_LAYOUT: Record<LayoutId, readonly PaletteMeta[]> = {
   bento: [
@@ -153,6 +155,8 @@ export type ThemeConfig = {
   show_billing: boolean
   target_currency: TargetCurrency
   probe_strip_bars: number
+  show_sla: boolean
+  sla_style: SlaStyle
   notice: string
   wallpaper_url: string
   wallpaper_blur: number
@@ -179,6 +183,8 @@ export const DEFAULT_CONFIG: ThemeConfig = {
   probe_placeholder_title: "OpenAI 响应",
   probe_placeholder_label: "关闭",
   probe_placeholder_color: "red",
+  show_sla: true,
+  sla_style: "probe_match",
   hover_enabled: true,
   hover_show_latency: true,
   hover_show_routes: true,
@@ -472,6 +478,11 @@ export function normalizeConfig(saved: Record<string, unknown>): ThemeConfig {
       typeof saved.probe_placeholder_color === "string" && PLACEHOLDER_COLORS.has(saved.probe_placeholder_color)
         ? (saved.probe_placeholder_color as PlaceholderColor)
         : DEFAULT_CONFIG.probe_placeholder_color,
+    show_sla: pickBool(saved.show_sla, DEFAULT_CONFIG.show_sla),
+    sla_style:
+      typeof saved.sla_style === "string" && SLA_STYLES.has(saved.sla_style)
+        ? (saved.sla_style as SlaStyle)
+        : DEFAULT_CONFIG.sla_style,
     hover_enabled: pickBool(saved.hover_enabled, DEFAULT_CONFIG.hover_enabled),
     hover_show_latency: pickBool(saved.hover_show_latency, DEFAULT_CONFIG.hover_show_latency),
     hover_show_routes: pickBool(saved.hover_show_routes, DEFAULT_CONFIG.hover_show_routes),

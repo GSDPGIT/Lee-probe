@@ -56,7 +56,7 @@ export function LangSwitcher() {
     <div
       role="group"
       aria-label="Language"
-      className="inline-flex items-center rounded-lg border bg-muted/60 p-0.5 text-[11px]"
+      className="inline-flex h-8 items-center rounded-lg border bg-muted/60 p-0.5 text-[11px]"
     >
       {opts.map(([code, label, tip]) => (
         <button
@@ -66,7 +66,7 @@ export function LangSwitcher() {
           aria-pressed={lang === code}
           onClick={() => void setLang(code)}
           className={cn(
-            "rounded-md px-1.5 py-1 font-semibold leading-none transition-all",
+            "inline-flex h-full items-center justify-center rounded-md px-2 font-semibold leading-none transition-all",
             lang === code
               ? "bg-card text-foreground shadow-2xs"
               : "text-muted-foreground hover:text-foreground",
@@ -90,7 +90,7 @@ export function StatusBadge({ node, compact = false }: { node: Node; compact?: b
     return (
       <span
         title={muteRemainingText(node.mute_until)}
-        className="tnum inline-flex shrink-0 items-center gap-1 rounded-full bg-maint/14 px-2 py-0.5 text-[11px] font-medium text-maint ring-1 ring-inset ring-maint/30"
+        className="tnum inline-flex h-6 shrink-0 items-center gap-1 rounded-full bg-maint/14 px-2 text-[11px] leading-none font-medium text-maint ring-1 ring-inset ring-maint/30"
       >
         <span className="text-[10px] leading-none">🛠️</span>
         <span>{t("maint")}</span>
@@ -111,7 +111,7 @@ export function StatusBadge({ node, compact = false }: { node: Node; compact?: b
   return (
     <span
       className={cn(
-        "tnum inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset",
+        "tnum inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full px-2 text-[11px] leading-none font-medium ring-1 ring-inset",
         isUp
           ? "bg-online/10 text-online ring-online/25"
           : isDep
@@ -516,17 +516,20 @@ export function BillingBadges({
 
   const expiryEl =
     days === null ? (
-      <span className="rounded bg-muted/50 px-1.5 py-0.5 text-muted-foreground" title="长期有效 / 永不到期">
+      <span
+        className="inline-flex h-5 items-center rounded bg-muted/50 px-1.5 leading-none text-muted-foreground"
+        title="长期有效 / 永不到期"
+      >
         {FOREVER}
       </span>
     ) : days < 0 ? (
-      <span className="rounded bg-danger/12 px-1.5 py-0.5 font-medium text-danger ring-1 ring-inset ring-danger/25">
+      <span className="inline-flex h-5 items-center rounded bg-danger/12 px-1.5 leading-none font-medium text-danger ring-1 ring-inset ring-danger/25">
         已过期 {-days}天
       </span>
     ) : (
       <span
         className={cn(
-          "rounded px-1.5 py-0.5",
+          "inline-flex h-5 items-center rounded px-1.5 leading-none",
           days <= 7
             ? "bg-warn/14 font-medium text-warn ring-1 ring-inset ring-warn/30"
             : "bg-muted/50 text-muted-foreground",
@@ -544,16 +547,18 @@ export function BillingBadges({
       >
         <div className="flex min-w-0 flex-wrap items-center gap-1">
           {hasPrice ? (
-            <span className="rounded bg-muted/75 px-1.5 py-0.5 text-muted-foreground">
+            <span className="inline-flex h-5 items-center rounded bg-muted/75 px-1.5 leading-none text-muted-foreground">
               {shortMoney(node.price, node.currency)}/{cycleShort(node.billing_cycle)}
             </span>
           ) : showFreeBadge ? (
-            <span className="rounded bg-muted/65 px-1.5 py-0.5 text-muted-foreground/85">免费</span>
+            <span className="inline-flex h-5 items-center rounded bg-muted/65 px-1.5 leading-none text-muted-foreground/85">
+              免费
+            </span>
           ) : null}
           {rem !== null && rem > 0 && (
             <span
               title={billingTip || `按当前周期剩余天数折算为 ${targetCurrency} 的剩余价值`}
-              className="rounded bg-online/10 px-1.5 py-0.5 font-medium text-online ring-1 ring-inset ring-online/20"
+              className="inline-flex h-5 items-center rounded bg-online/10 px-1.5 leading-none font-medium text-online ring-1 ring-inset ring-online/20"
             >
               剩 {shortMoney(rem, targetCurrency)}
             </span>
@@ -567,17 +572,19 @@ export function BillingBadges({
   return (
     <div className="tnum flex flex-wrap items-center justify-end gap-1 text-[11px]" title={billingTip || undefined}>
       {!compact && hasPrice && (
-        <span className="rounded bg-muted/75 px-1.5 py-0.5 text-muted-foreground">
+        <span className="inline-flex h-5 items-center rounded bg-muted/75 px-1.5 leading-none text-muted-foreground">
           {shortMoney(node.price, node.currency)}/{cycleShort(node.billing_cycle)}
         </span>
       )}
       {!compact && !hasPrice && showFreeBadge && (
-        <span className="rounded bg-muted/65 px-1.5 py-0.5 text-muted-foreground/85">免费</span>
+        <span className="inline-flex h-5 items-center rounded bg-muted/65 px-1.5 leading-none text-muted-foreground/85">
+          免费
+        </span>
       )}
       {rem !== null && rem > 0 && (
         <span
           title={billingTip || `按当前周期剩余天数折算为 ${targetCurrency} 的剩余价值`}
-          className="rounded bg-online/10 px-1.5 py-0.5 font-medium text-online ring-1 ring-inset ring-online/20"
+          className="inline-flex h-5 items-center rounded bg-online/10 px-1.5 leading-none font-medium text-online ring-1 ring-inset ring-online/20"
         >
           剩 {shortMoney(rem, targetCurrency)}
         </span>

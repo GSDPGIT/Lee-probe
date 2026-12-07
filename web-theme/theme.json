@@ -1,8 +1,8 @@
 {
   "name": "Aurora Flagship",
   "short": "default",
-  "description": "新一代极致轻量、高颜值、五视图合一旗舰默认状态监控主题 (v5.3.2)",
-  "version": "5.3.2",
+  "description": "新一代极致轻量、高颜值、五视图合一旗舰默认状态监控主题 (v5.3.3)",
+  "version": "5.3.3",
   "author": "Lee-probe",
   "url": "https://github.com/GSDPGIT/Lee-probe",
   "config": [
@@ -139,6 +139,28 @@
         { "value": "cyan", "label": "霓虹天青 (Cyan)" },
         { "value": "violet", "label": "暮光紫晶 (Violet)" },
         { "value": "muted", "label": "静谧浅灰 (Muted)" }
+      ]
+    },
+    {
+      "key": "show_sla",
+      "type": "boolean",
+      "label": "显示近 30 天在线率 (SLA)",
+      "default": true,
+      "help": "控制节点卡片底部是否显示近 30 天在线率状态条（关闭后卡片更精简）"
+    },
+    {
+      "key": "sla_style",
+      "type": "select",
+      "label": "30 天在线率展示样式",
+      "default": "probe_match",
+      "help": "提供 6 套高精度矢量样式，默认「通栏微柱」与上方 OpenAI 探测条左右齐平，强迫症友好",
+      "options": [
+        { "value": "probe_match", "label": "通栏微柱 · 与 OpenAI 同款齐平（推荐）" },
+        { "value": "classic", "label": "经典紧凑 · 30 格等宽矢量细柱" },
+        { "value": "pill_bar", "label": "极简进度条 · 渐变胶囊滑轨" },
+        { "value": "dots", "label": "星点矩阵 · 30 颗等距圆点" },
+        { "value": "heatmap", "label": "热力方块 · GitHub 贡献格" },
+        { "value": "badge_only", "label": "极简徽章 · 仅显示百分比" }
       ]
     },
     {

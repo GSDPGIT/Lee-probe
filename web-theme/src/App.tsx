@@ -1030,7 +1030,7 @@ export function App() {
               role="group"
               aria-label="View Mode"
               onPointerEnter={warmViews}
-              className="order-last flex w-full items-center justify-between rounded-lg border bg-muted/60 p-0.5 sm:order-none sm:ml-auto sm:w-auto sm:justify-start"
+              className="order-last flex h-8 w-full items-center justify-between rounded-lg border bg-muted/60 p-0.5 sm:order-none sm:ml-auto sm:w-auto sm:justify-start"
             >
               {(
                 [
@@ -1048,7 +1048,7 @@ export function App() {
                   onClick={() => selectView(mode)}
                   title={label}
                   className={cn(
-                    "inline-flex flex-1 items-center justify-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-all sm:flex-none",
+                    "inline-flex h-full flex-1 items-center justify-center gap-1 rounded-md px-2 text-xs leading-none font-medium transition-all sm:flex-none",
                     activeView === mode
                       ? "bg-card text-foreground shadow-2xs"
                       : "text-muted-foreground hover:text-foreground",
@@ -1068,7 +1068,7 @@ export function App() {
                 type="button"
                 title={t("statusBadge")}
                 onClick={() => openShare(null)}
-                className="hidden items-center gap-1 rounded-lg border bg-card px-2.5 py-1.5 text-xs font-medium text-foreground shadow-2xs transition-colors hover:bg-accent sm:inline-flex"
+                className="hidden h-8 items-center gap-1 rounded-lg border bg-card px-2.5 text-xs leading-none font-medium text-foreground shadow-2xs transition-colors hover:bg-accent sm:inline-flex"
               >
                 <IconShare className="size-3.5 text-brand" />
                 <span className="hidden xl:inline">{t("statusBadge")}</span>
@@ -1091,7 +1091,7 @@ export function App() {
             <div
               role="group"
               aria-label="Theme"
-              className="inline-flex items-center rounded-lg border bg-muted/60 p-0.5"
+              className="inline-flex h-8 items-center rounded-lg border bg-muted/60 p-0.5"
             >
               {(
                 [
@@ -1107,7 +1107,7 @@ export function App() {
                   aria-pressed={themePref === mode}
                   onClick={() => setThemePref(mode)}
                   className={cn(
-                    "inline-flex size-7 items-center justify-center rounded-md transition-all",
+                    "inline-flex h-full w-7 items-center justify-center rounded-md transition-all",
                     themePref === mode
                       ? "bg-card text-foreground shadow-2xs"
                       : "text-muted-foreground hover:text-foreground",
@@ -1120,7 +1120,7 @@ export function App() {
 
             <a
               href="/admin/"
-              className="inline-flex items-center gap-1.5 rounded-lg border bg-card px-2.5 py-1.5 text-xs font-medium text-foreground shadow-2xs transition-colors hover:bg-accent"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border bg-card px-2.5 text-xs leading-none font-medium text-foreground shadow-2xs transition-colors hover:bg-accent"
             >
               <IconSettings className="size-3.5 text-muted-foreground" />
               <span className="hidden sm:inline">{me.authed ? t("console") : t("login")}</span>
@@ -1330,7 +1330,7 @@ export function App() {
             )}
 
             {/* Instant Search, Group Capsules, Quick Status & Sort Productivity Toolbar */}
-            <div className="surface flex flex-col gap-2.5 p-3 lg:flex-row lg:items-center lg:justify-between">
+            <div className="surface flex flex-col gap-2.5 px-3.5 py-2.5 lg:flex-row lg:items-center lg:justify-between">
               {/* Group Capsules */}
               <div className="flex flex-wrap items-center gap-1.5">
                 {[
@@ -1348,14 +1348,14 @@ export function App() {
                       aria-pressed={active}
                       onClick={() => setGroup(val)}
                       className={cn(
-                        "inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition-all",
+                        "inline-flex h-8 items-center justify-center gap-1.5 rounded-lg px-3 text-xs leading-none font-medium transition-all",
                         active
                           ? "bg-primary text-primary-foreground shadow-2xs"
                           : "bg-muted/65 text-muted-foreground hover:bg-muted hover:text-foreground",
                       )}
                     >
                       <span>{label}</span>
-                      <span className={cn("tnum text-[11px]", active ? "opacity-85" : "opacity-65")}>
+                      <span className={cn("tnum text-[11px] leading-none", active ? "opacity-85" : "opacity-65")}>
                         {count}
                       </span>
                     </button>
@@ -1391,14 +1391,14 @@ export function App() {
                       <IconX className="size-3.5" />
                     </button>
                   ) : (
-                    <kbd className="pointer-events-none absolute top-1/2 right-2 hidden -translate-y-1/2 rounded border bg-muted px-1.5 py-px font-mono text-[10px] text-muted-foreground sm:inline-block">
+                    <kbd className="pointer-events-none absolute top-1/2 right-2 hidden h-5 -translate-y-1/2 items-center justify-center rounded border bg-muted px-1.5 font-mono text-[10px] leading-none text-muted-foreground sm:inline-flex">
                       /
                     </kbd>
                   )}
                 </div>
 
                 {/* Quick Status Filter */}
-                <div className="inline-flex rounded-lg border bg-muted/50 p-0.5 text-[11px]">
+                <div className="inline-flex h-8 items-center rounded-lg border bg-muted/50 p-0.5 text-xs">
                   {(
                     [
                       ["all", t("all")],
@@ -1412,7 +1412,7 @@ export function App() {
                       type="button"
                       onClick={() => setStatusFilter(key)}
                       className={cn(
-                        "rounded-md px-2 py-1 font-medium transition-colors",
+                        "inline-flex h-full items-center justify-center rounded-md px-2.5 leading-none font-medium transition-colors",
                         statusFilter === key
                           ? "bg-card text-foreground shadow-2xs"
                           : "text-muted-foreground hover:text-foreground",
@@ -1430,7 +1430,7 @@ export function App() {
                       aria-label="Sort"
                       value={sortBy}
                       onChange={(e) => setSortBy((e.target as HTMLSelectElement).value as SortOption)}
-                      className="h-8 rounded-lg border bg-card px-2.5 text-xs font-medium text-foreground focus:border-brand focus:outline-none"
+                      className="h-8 rounded-lg border bg-card px-2.5 text-xs leading-none font-medium text-foreground focus:border-brand focus:outline-none"
                     >
                       <option value="default">{t("sortDefault")}</option>
                       <option value="speed">{t("sortSpeed")}</option>
@@ -1482,6 +1482,8 @@ export function App() {
                     node={n}
                     layout={activeLayout}
                     showBilling={config.show_billing}
+                    showSla={config.show_sla}
+                    slaStyle={config.sla_style}
                     targetCurrency={config.target_currency}
                     focusProbes={focusProbes[String(n.id)]}
                     pushMonitors={pushMonitorsByNode.get(n.id)}

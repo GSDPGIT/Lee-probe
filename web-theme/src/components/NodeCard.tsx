@@ -1,7 +1,7 @@
 import { memo } from "@/lib/memo"
 import { useEffect, useRef, useState } from "preact/hooks"
 import type { FocusProbeItem, Node, PublicPushMonitor } from "@/lib/api"
-import type { LayoutId, ProbePlaceholderConfig, TargetCurrency } from "@/lib/config"
+import type { LayoutId, ProbePlaceholderConfig, SlaStyle, TargetCurrency } from "@/lib/config"
 import {
   BillingBadges,
   CountryFlag,
@@ -239,6 +239,8 @@ export function NodeCard({
   node,
   layout = "bento",
   showBilling,
+  showSla = true,
+  slaStyle = "probe_match",
   targetCurrency,
   focusProbes,
   pushMonitors,
@@ -253,6 +255,8 @@ export function NodeCard({
   node: Node
   layout?: LayoutId
   showBilling: boolean
+  showSla?: boolean
+  slaStyle?: SlaStyle
   targetCurrency: TargetCurrency
   focusProbes?: FocusProbeItem[]
   pushMonitors?: PublicPushMonitor[]
@@ -287,6 +291,8 @@ export function NodeCard({
         node={shown}
         layout={layout}
         showBilling={showBilling}
+        showSla={showSla}
+        slaStyle={slaStyle}
         targetCurrency={targetCurrency}
         focusProbes={focusProbes}
         pushMonitors={pushMonitors}
@@ -306,6 +312,8 @@ const LiveNodeCard = memo(function LiveNodeCard({
   node,
   layout,
   showBilling,
+  showSla,
+  slaStyle,
   targetCurrency,
   focusProbes,
   pushMonitors,
@@ -320,6 +328,8 @@ const LiveNodeCard = memo(function LiveNodeCard({
   node: Node
   layout: LayoutId
   showBilling: boolean
+  showSla: boolean
+  slaStyle: SlaStyle
   targetCurrency: TargetCurrency
   focusProbes?: FocusProbeItem[]
   pushMonitors?: PublicPushMonitor[]
@@ -442,15 +452,31 @@ const LiveNodeCard = memo(function LiveNodeCard({
         />
       </div>
 
-      <div
-        className={cn(
-          "flex flex-col gap-2",
-          isEditorial ? "px-3.5 py-2.5" : "mt-3 border-t border-border/70 pt-2.5",
-        )}
-      >
-        <UptimeBars bars={node.uptime_bars} sla={node.sla_30d} online={node.online} spread />
-        {showBilling && <BillingBadges node={node} targetCurrency={targetCurrency} showFreeBadge fullRow />}
-      </div>
+      {(showSla || showBilling) && (
+        <div
+          className={cn(
+            "flex flex-col gap-2",
+            isEditorial ? "px-3.5 py-2.5" : "mt-3 border-t border-border/70 pt-2.5",
+          )}
+        >
+          {showSla && (
+            <div
+              onPointerEnter={(e) => {
+                if (e.pointerType === "mouse") onHoverLeave?.()
+              }}
+            >
+              <UptimeBars
+                bars={node.uptime_bars}
+                sla={node.sla_30d}
+                online={node.online}
+                spread
+                styleVariant={slaStyle}
+              />
+            </div>
+          )}
+          {showBilling && <BillingBadges node={node} targetCurrency={targetCurrency} showFreeBadge fullRow />}
+        </div>
+      )}
     </div>
   )
 

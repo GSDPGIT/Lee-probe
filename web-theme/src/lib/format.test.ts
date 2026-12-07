@@ -981,6 +981,23 @@ describe("6x6 layout & palette engine, placeholder probe, customizable hover & s
     expect(normalizeConfig({ custom_css: malicious }).custom_css).toBe(cleaned)
   })
 
+  it("normalizes show_sla toggle and all 6 sla_style presets with safe fallback", () => {
+    const def = normalizeConfig({})
+    expect(def.show_sla).toBe(true)
+    expect(def.sla_style).toBe("probe_match")
+
+    const styles = ["probe_match", "classic", "pill_bar", "dots", "heatmap", "badge_only"] as const
+    for (const s of styles) {
+      const cfg = normalizeConfig({ show_sla: false, sla_style: s })
+      expect(cfg.show_sla).toBe(false)
+      expect(cfg.sla_style).toBe(s)
+    }
+
+    const bad = normalizeConfig({ show_sla: "yes", sla_style: "rainbow" })
+    expect(bad.show_sla).toBe(true)
+    expect(bad.sla_style).toBe("probe_match")
+  })
+
   it("organizes theme.json into 4 exact titled navigation sections", () => {
     const titles = themeManifest.config
       .filter((entry): entry is { type: string; label: string } => entry.type === "title")
