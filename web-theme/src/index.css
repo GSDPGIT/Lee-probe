@@ -1415,9 +1415,275 @@
   --online: oklch(0.75 0.165 156);
 }
 
+/* ----------------------------------------------------------------------------
+ * LAYOUT 7: QUITAVIEW (原生黑曜石 · QuitaView) — macOS native subtraction aesthetic
+ * 1:1 inspired by Duoasa/QuotaView: crisp obsidian panels, 1px hairline borders,
+ * embedded sub-cards, Apple-green neon progress bar & metallic hardware chip.
+ * ---------------------------------------------------------------------------- */
+[data-layout="quitaview"] {
+  --radius: 1.125rem;
+}
+
+[data-layout="quitaview"] .surface {
+  background-color: var(--card);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+.dark[data-layout="quitaview"] .surface {
+  background-color: var(--card);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.055), 0 1px 2px rgba(0, 0, 0, 0.35);
+}
+
+[data-layout="quitaview"] .surface-hover:hover {
+  transform: translateY(-1px);
+  border-color: color-mix(in oklch, var(--foreground) 22%, transparent);
+  box-shadow: 0 6px 18px -10px rgba(0, 0, 0, 0.14);
+}
+.dark[data-layout="quitaview"] .surface-hover:hover {
+  transform: translateY(-1px);
+  border-color: rgba(255, 255, 255, 0.18);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 10px 26px -14px rgba(0, 0, 0, 0.72);
+}
+
+[data-layout="quitaview"] .qv-subcard {
+  background-color: color-mix(in oklch, var(--muted) 72%, var(--card));
+}
+.dark[data-layout="quitaview"] .qv-subcard {
+  background-color: oklch(0.192 0.005 260);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+[data-layout="quitaview"] .qv-chip {
+  background: linear-gradient(135deg, #27272c 0%, #161619 100%);
+  color: #f4f4f6;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 1px 2px rgba(0, 0, 0, 0.18);
+}
+.dark[data-layout="quitaview"] .qv-chip {
+  background: linear-gradient(135deg, #f5f5f7 0%, #d2d2da 100%);
+  color: #111114;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.88), 0 1px 4px rgba(0, 0, 0, 0.5);
+}
+
+[data-layout="quitaview"] .qv-glow-online {
+  box-shadow: 0 0 10px color-mix(in oklch, var(--online) 48%, transparent);
+}
+[data-layout="quitaview"] .qv-glow-warn {
+  box-shadow: 0 0 8px color-mix(in oklch, var(--warn) 42%, transparent);
+}
+[data-layout="quitaview"] .qv-glow-danger {
+  box-shadow: 0 0 8px color-mix(in oklch, var(--danger) 45%, transparent);
+}
+
+/* QuitaView p1: 黑曜荧光绿 (1:1 QuotaView signature obsidian + Apple green) */
+[data-layout="quitaview"][data-palette="p1"] {
+  --background: oklch(0.968 0.002 260);
+  --foreground: oklch(0.145 0.006 260);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.145 0.006 260);
+  --popover: oklch(1 0 0 / 0.98);
+  --secondary: oklch(0.945 0.003 260);
+  --muted: oklch(0.945 0.003 260);
+  --muted-foreground: oklch(0.50 0.008 260);
+  --accent: oklch(0.925 0.004 260);
+  --border: oklch(0.88 0.005 260);
+  --brand: oklch(0.22 0.01 260);
+  --ring: oklch(0.62 0.19 148);
+  --primary: oklch(0.18 0.008 260);
+  --primary-foreground: oklch(0.99 0 0);
+  --online: oklch(0.62 0.195 148);
+  --bar-track: oklch(0.89 0.005 260);
+}
+.dark[data-layout="quitaview"][data-palette="p1"] {
+  --background: oklch(0.105 0.004 260);
+  --foreground: oklch(0.96 0.004 260);
+  --card: oklch(0.152 0.005 260);
+  --card-foreground: oklch(0.96 0.004 260);
+  --popover: oklch(0.165 0.005 260 / 0.98);
+  --secondary: oklch(0.21 0.006 260);
+  --muted: oklch(0.20 0.006 260);
+  --muted-foreground: oklch(0.64 0.008 260);
+  --accent: oklch(0.24 0.007 260);
+  --border: oklch(1 0 0 / 0.095);
+  --brand: oklch(0.90 0.006 260);
+  --ring: oklch(0.76 0.21 148);
+  --primary: oklch(0.96 0.004 260);
+  --primary-foreground: oklch(0.11 0.004 260);
+  --online: oklch(0.76 0.21 148);
+  --bar-track: oklch(1 0 0 / 0.10);
+}
+
+/* QuitaView p2: 钴蓝点阵 (1:1 QuotaView blue heatmap + neon green bar) */
+[data-layout="quitaview"][data-palette="p2"] {
+  --background: oklch(0.966 0.006 250);
+  --foreground: oklch(0.15 0.014 252);
+  --card: oklch(0.998 0.002 250);
+  --secondary: oklch(0.942 0.010 250);
+  --muted: oklch(0.942 0.010 250);
+  --muted-foreground: oklch(0.49 0.015 250);
+  --accent: oklch(0.92 0.016 250);
+  --border: oklch(0.875 0.012 250);
+  --brand: oklch(0.56 0.20 256);
+  --ring: oklch(0.56 0.20 256);
+  --primary: oklch(0.54 0.20 256);
+  --primary-foreground: oklch(0.99 0 0);
+  --online: oklch(0.62 0.195 148);
+  --bar-track: oklch(0.89 0.01 250);
+}
+.dark[data-layout="quitaview"][data-palette="p2"] {
+  --background: oklch(0.108 0.008 258);
+  --foreground: oklch(0.96 0.006 250);
+  --card: oklch(0.152 0.009 258);
+  --secondary: oklch(0.208 0.012 256);
+  --muted: oklch(0.20 0.011 256);
+  --muted-foreground: oklch(0.65 0.014 250);
+  --accent: oklch(0.24 0.018 256);
+  --border: oklch(0.82 0.03 255 / 0.11);
+  --brand: oklch(0.66 0.19 254);
+  --ring: oklch(0.66 0.19 254);
+  --primary: oklch(0.68 0.19 254);
+  --primary-foreground: oklch(0.11 0.008 258);
+  --online: oklch(0.76 0.21 148);
+  --bar-track: oklch(1 0 0 / 0.10);
+}
+
+/* QuitaView p3: 极简银墨 (Ultra monochrome titanium) */
+[data-layout="quitaview"][data-palette="p3"] {
+  --background: oklch(0.965 0 0);
+  --foreground: oklch(0.13 0 0);
+  --card: oklch(1 0 0);
+  --secondary: oklch(0.94 0 0);
+  --muted: oklch(0.94 0 0);
+  --muted-foreground: oklch(0.48 0 0);
+  --accent: oklch(0.915 0 0);
+  --border: oklch(0.865 0 0);
+  --brand: oklch(0.25 0 0);
+  --ring: oklch(0.25 0 0);
+  --primary: oklch(0.16 0 0);
+  --primary-foreground: oklch(0.99 0 0);
+  --online: oklch(0.56 0.15 152);
+  --bar-track: oklch(0.885 0 0);
+}
+.dark[data-layout="quitaview"][data-palette="p3"] {
+  --background: oklch(0.098 0 0);
+  --foreground: oklch(0.955 0 0);
+  --card: oklch(0.145 0 0);
+  --secondary: oklch(0.205 0 0);
+  --muted: oklch(0.195 0 0);
+  --muted-foreground: oklch(0.63 0 0);
+  --accent: oklch(0.24 0 0);
+  --border: oklch(1 0 0 / 0.105);
+  --brand: oklch(0.86 0 0);
+  --ring: oklch(0.86 0 0);
+  --primary: oklch(0.95 0 0);
+  --primary-foreground: oklch(0.10 0 0);
+  --online: oklch(0.78 0.14 152);
+  --bar-track: oklch(1 0 0 / 0.11);
+}
+
+/* QuitaView p4: 暖金精工 (Obsidian + warm precision amber) */
+[data-layout="quitaview"][data-palette="p4"] {
+  --background: oklch(0.97 0.006 82);
+  --foreground: oklch(0.16 0.012 65);
+  --card: oklch(0.998 0.002 82);
+  --secondary: oklch(0.945 0.010 80);
+  --muted: oklch(0.945 0.010 80);
+  --muted-foreground: oklch(0.50 0.015 70);
+  --accent: oklch(0.92 0.018 80);
+  --border: oklch(0.875 0.014 80);
+  --brand: oklch(0.64 0.16 70);
+  --ring: oklch(0.64 0.16 70);
+  --primary: oklch(0.62 0.16 70);
+  --primary-foreground: oklch(0.99 0 0);
+  --online: oklch(0.62 0.185 148);
+  --bar-track: oklch(0.89 0.012 80);
+}
+.dark[data-layout="quitaview"][data-palette="p4"] {
+  --background: oklch(0.108 0.006 70);
+  --foreground: oklch(0.955 0.008 82);
+  --card: oklch(0.154 0.008 70);
+  --secondary: oklch(0.21 0.012 72);
+  --muted: oklch(0.20 0.010 72);
+  --muted-foreground: oklch(0.65 0.014 78);
+  --accent: oklch(0.245 0.018 72);
+  --border: oklch(0.85 0.04 80 / 0.11);
+  --brand: oklch(0.78 0.16 76);
+  --ring: oklch(0.78 0.16 76);
+  --primary: oklch(0.78 0.16 76);
+  --primary-foreground: oklch(0.11 0.006 70);
+  --online: oklch(0.76 0.20 148);
+  --bar-track: oklch(1 0 0 / 0.10);
+}
+
+/* QuitaView p5: 灵动紫晶 (Electric violet island + obsidian) */
+[data-layout="quitaview"][data-palette="p5"] {
+  --background: oklch(0.968 0.007 288);
+  --foreground: oklch(0.16 0.016 286);
+  --card: oklch(0.998 0.002 288);
+  --secondary: oklch(0.942 0.012 288);
+  --muted: oklch(0.942 0.012 288);
+  --muted-foreground: oklch(0.49 0.018 286);
+  --accent: oklch(0.918 0.02 288);
+  --border: oklch(0.875 0.016 288);
+  --brand: oklch(0.56 0.22 286);
+  --ring: oklch(0.56 0.22 286);
+  --primary: oklch(0.54 0.22 286);
+  --primary-foreground: oklch(0.99 0 0);
+  --online: oklch(0.62 0.19 148);
+  --bar-track: oklch(0.89 0.014 288);
+}
+.dark[data-layout="quitaview"][data-palette="p5"] {
+  --background: oklch(0.106 0.012 286);
+  --foreground: oklch(0.958 0.008 286);
+  --card: oklch(0.152 0.014 286);
+  --secondary: oklch(0.208 0.018 286);
+  --muted: oklch(0.198 0.016 286);
+  --muted-foreground: oklch(0.66 0.018 286);
+  --accent: oklch(0.245 0.024 286);
+  --border: oklch(0.80 0.05 286 / 0.12);
+  --brand: oklch(0.71 0.20 286);
+  --ring: oklch(0.71 0.20 286);
+  --primary: oklch(0.72 0.20 286);
+  --primary-foreground: oklch(0.11 0.012 286);
+  --online: oklch(0.76 0.21 148);
+  --bar-track: oklch(1 0 0 / 0.10);
+}
+
+/* QuitaView p6: 石墨薄荷 (Graphite + crisp mint cyan) */
+[data-layout="quitaview"][data-palette="p6"] {
+  --background: oklch(0.966 0.006 178);
+  --foreground: oklch(0.15 0.014 185);
+  --card: oklch(0.998 0.002 178);
+  --secondary: oklch(0.942 0.010 178);
+  --muted: oklch(0.942 0.010 178);
+  --muted-foreground: oklch(0.48 0.016 182);
+  --accent: oklch(0.918 0.018 178);
+  --border: oklch(0.875 0.014 178);
+  --brand: oklch(0.54 0.14 178);
+  --ring: oklch(0.54 0.14 178);
+  --primary: oklch(0.52 0.14 178);
+  --primary-foreground: oklch(0.99 0 0);
+  --online: oklch(0.62 0.18 158);
+  --bar-track: oklch(0.89 0.012 178);
+}
+.dark[data-layout="quitaview"][data-palette="p6"] {
+  --background: oklch(0.106 0.008 188);
+  --foreground: oklch(0.955 0.008 178);
+  --card: oklch(0.152 0.010 188);
+  --secondary: oklch(0.208 0.014 188);
+  --muted: oklch(0.198 0.012 188);
+  --muted-foreground: oklch(0.65 0.016 182);
+  --accent: oklch(0.245 0.020 186);
+  --border: oklch(0.80 0.04 180 / 0.12);
+  --brand: oklch(0.75 0.14 178);
+  --ring: oklch(0.75 0.14 178);
+  --primary: oklch(0.76 0.14 178);
+  --primary-foreground: oklch(0.11 0.008 188);
+  --online: oklch(0.77 0.19 156);
+  --bar-track: oklch(1 0 0 / 0.10);
+}
+
 /* Frosted-Glass Wallpaper Workshop (active ONLY when valid wallpaper_url is set).
  * Placed last and scoped across [data-layout] & .dark[data-layout] so wallpaper_url,
- * card_opacity, and wallpaper_blur apply identically across ALL 6 layouts in Light & Dark modes. */
+ * card_opacity, and wallpaper_blur apply identically across ALL 7 layouts in Light & Dark modes. */
 .has-wallpaper .surface,
 [data-layout] .has-wallpaper .surface,
 .dark[data-layout] .has-wallpaper .surface,

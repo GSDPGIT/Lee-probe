@@ -3,7 +3,7 @@ import { api } from "@/lib/api"
 
 export type ViewMode = "grid" | "compact" | "table" | "matrix" | "map"
 export type TargetCurrency = "CNY" | "USD" | "EUR" | "HKD" | "JPY" | "GBP"
-export type LayoutId = "bento" | "nezha" | "komari" | "terminal" | "glass" | "editorial"
+export type LayoutId = "bento" | "nezha" | "komari" | "terminal" | "glass" | "editorial" | "quitaview"
 export type PaletteId = "p1" | "p2" | "p3" | "p4" | "p5" | "p6"
 export type SkinId = "aurora" | "crystal" | "cyber" | "terminal" | "bento" | "obsidian" | "lumina"
 export type PlaceholderColor = "red" | "green" | "amber" | "blue" | "cyan" | "violet" | "muted"
@@ -34,6 +34,7 @@ export const LAYOUTS: readonly LayoutMeta[] = [
   { id: "terminal", name: "运维终端", enName: "Ops NOC HUD", desc: "等宽工程排版 · 高对比格栅 HUD" },
   { id: "glass", name: "液态玻璃", enName: "Liquid Glass", desc: "极光磨砂质感 · 大字号发丝条" },
   { id: "editorial", name: "瑞士网格", enName: "Linear Editorial", desc: "零阴影 1px 分割 · 瑞士排版网格" },
+  { id: "quitaview", name: "QUITAVIEW", enName: "QuitaView", desc: "原生黑曜石面板 · 双栏额度卡 + 荧光进度条" },
 ] as const
 
 export const LAYOUT_IDS = new Set<string>(LAYOUTS.map((l) => l.id))
@@ -89,6 +90,14 @@ export const PALETTES_BY_LAYOUT: Record<LayoutId, readonly PaletteMeta[]> = {
     { id: "p4", name: "橄榄纪事", swatch: ["#f8f9f5", "#4d7c0f", "#65a30d"] },
     { id: "p5", name: "焦糖复古", swatch: ["#faf6f0", "#b45309", "#d97706"] },
     { id: "p6", name: "午夜青灰", swatch: ["#f4f6f8", "#334155", "#0284c7"] },
+  ],
+  quitaview: [
+    { id: "p1", name: "黑曜荧光绿", swatch: ["#0b0b0d", "#30d158", "#e5e5ea"] },
+    { id: "p2", name: "钴蓝点阵", swatch: ["#0b0c10", "#3b82f6", "#30d158"] },
+    { id: "p3", name: "极简银墨", swatch: ["#0c0c0e", "#d4d4d8", "#71717a"] },
+    { id: "p4", name: "暖金精工", swatch: ["#0e0c09", "#f59e0b", "#30d158"] },
+    { id: "p5", name: "灵动紫晶", swatch: ["#0d0b14", "#8b5cf6", "#30d158"] },
+    { id: "p6", name: "石墨薄荷", swatch: ["#0a0f0e", "#14b8a6", "#5eead4"] },
   ],
 } as const
 

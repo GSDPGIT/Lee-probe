@@ -104,6 +104,7 @@ export function Summary({
   const isEditorial = layout === "editorial"
   const isTerminal = layout === "terminal"
   const isNezha = layout === "nezha"
+  const isQuitaview = layout === "quitaview"
   const isRound = layout === "komari" || layout === "glass"
 
   const cardClass = (accentRail?: string) =>
@@ -113,6 +114,7 @@ export function Summary({
         ? "editorial-grid-cell bg-card"
         : cn(
             "surface",
+            isQuitaview && "rounded-[16px]",
             isRound && "rounded-2xl",
             isTerminal && "rounded-md font-mono",
             isNezha && cn("border-l-[3px]", accentRail || "border-l-brand"),

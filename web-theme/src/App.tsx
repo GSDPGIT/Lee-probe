@@ -381,6 +381,23 @@ function LayoutMiniGlyph({ layout }: { layout: LayoutId }) {
           <span />
         </span>
       )
+    case "quitaview":
+      return (
+        <span className="grid h-4 w-5 shrink-0 grid-cols-[1.45fr_1fr] gap-[2px] rounded-[4px] border border-foreground/30 bg-zinc-950 p-[2px]">
+          <span className="flex flex-col justify-between rounded-[2px] bg-zinc-800/90 p-[1.5px]">
+            <span className="h-[2px] w-full rounded-full bg-emerald-400" />
+            <span className="grid grid-cols-3 gap-[1px]">
+              <span className="h-[2px] rounded-[0.5px] bg-zinc-300/80" />
+              <span className="h-[2px] rounded-[0.5px] bg-zinc-300/60" />
+              <span className="h-[2px] rounded-[0.5px] bg-zinc-300/40" />
+            </span>
+          </span>
+          <span className="flex flex-col justify-between rounded-[2px] bg-zinc-800/75 p-[1.5px]">
+            <span className="h-[2px] w-3/4 rounded-full bg-zinc-200/85" />
+            <span className="h-[3px] w-full rounded-[1px] bg-zinc-200/90" />
+          </span>
+        </span>
+      )
     default:
       return (
         <span className="grid h-4 w-5 shrink-0 grid-cols-2 gap-[2px] rounded-[3px] border border-border bg-background/70 p-[2px]">

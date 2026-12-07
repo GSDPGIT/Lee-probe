@@ -401,7 +401,7 @@ export const GUIDE_SECTIONS: GuideSection[] = [
     group: "核心配置",
     title: "05. 主题外观、卡片柱子数、30 天 SLA 与独立状态页",
     shortTitle: "05. 主题、SLA 与状态页",
-    summary: "自定义 6 套皮肤、卡片探针与 SLA 柱子数量、6 种在线率风格、悬浮全景卡开关与 CNAME 状态页。",
+    summary: "自定义 7 套独立皮肤（含 QUITAVIEW 黑曜石）、卡片探针与 SLA 柱子数、6 种在线率风格、悬浮全景卡开关与 CNAME 状态页。",
     githubFile: "themes-and-sla.md",
     entryBreadcrumbs: ["后台 → 主题 → 自定义配置", "后台 → 状态页与公告"],
     primaryActions: [

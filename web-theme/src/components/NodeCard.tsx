@@ -396,6 +396,7 @@ const LiveNodeCard = memo(function LiveNodeCard({
   const isNezha = layout === "nezha"
   const isKomari = layout === "komari"
   const isGlass = layout === "glass"
+  const isQuitaview = layout === "quitaview"
 
   const nezhaRailClass = isNezha
     ? cn(
@@ -412,7 +413,15 @@ const LiveNodeCard = memo(function LiveNodeCard({
 
   const cardSurfaceClasses = cn(
     "group surface surface-hover flex flex-1 min-w-0 cursor-pointer flex-col justify-between select-none",
-    isEditorial ? "rounded-[4px] p-0 overflow-hidden" : isTerminal ? "rounded-md p-3.5 font-mono" : isKomari || isGlass ? "rounded-2xl p-4" : "p-4",
+    isEditorial
+      ? "rounded-[4px] p-0 overflow-hidden"
+      : isQuitaview
+        ? "rounded-[18px] p-3.5"
+        : isTerminal
+          ? "rounded-md p-3.5 font-mono"
+          : isKomari || isGlass
+            ? "rounded-2xl p-4"
+            : "p-4",
     nezhaRailClass,
     isDown &&
       (inMaint
@@ -900,6 +909,128 @@ const LiveNodeCard = memo(function LiveNodeCard({
               <span className="tnum text-[10.5px] text-muted-foreground" title={todayTrafficTip}>
                 月 ↓{compactBytes(node.month_rx, base)} · ↑{compactBytes(node.month_tx, base)}
               </span>
+            </div>
+          </div>
+          {offlineOverlay}
+        </div>
+      )
+    }
+
+    // 7. QUITAVIEW — Native macOS obsidian dual-panel quota & telemetry instrument
+    if (isQuitaview) {
+      const hasLimit = node.traffic_limit > 0
+      const remainPct =
+        hasLimit && trafficPct !== null
+          ? Math.max(0, Math.min(100, Math.round(100 - trafficPct)))
+          : cpuPct !== null
+            ? Math.max(0, Math.min(100, Math.round(100 - cpuPct)))
+            : null
+      const usedPct = remainPct !== null ? 100 - remainPct : null
+      const fillPct = remainPct ?? 0
+      const barTone =
+        remainPct === null
+          ? "bg-muted-foreground/30"
+          : remainPct <= 10
+            ? "bg-danger qv-glow-danger"
+            : remainPct <= 25
+              ? "bg-warn qv-glow-warn"
+              : "bg-online qv-glow-online"
+      const chipLabel =
+        node.virt && node.virt !== "none"
+          ? node.virt.toUpperCase()
+          : node.arch
+            ? node.arch.replace("x86_64", "X64").replace("aarch64", "ARM")
+            : "VPS"
+
+      return (
+        <div className="relative my-3">
+          <div className={cn("grid grid-cols-[1.35fr_1fr] gap-2", isDown && "opacity-35 blur-[2px]")}>
+            {/* Left primary quota/headroom panel */}
+            <div className="qv-subcard flex min-w-0 flex-col justify-between rounded-[12px] border border-border/80 p-2.5">
+              <div className="flex items-center justify-between gap-1 text-[10px] text-muted-foreground">
+                <span className="truncate font-medium">{hasLimit ? "月流量额度" : "算力余量"}</span>
+                <span className="tnum shrink-0 opacity-85">
+                  {hasLimit ? (resetBadge ?? "周期重置") : `${node.cpu_cores}C`}
+                </span>
+              </div>
+
+              <div className="mt-1.5 flex items-baseline justify-between gap-1">
+                <div className="flex items-baseline gap-1">
+                  <span className="tnum text-[22px] font-semibold leading-none tracking-tight text-foreground">
+                    {remainPct !== null ? `${remainPct}%` : "—"}
+                  </span>
+                  <span className="text-[10px] text-muted-foreground">剩余</span>
+                </div>
+                <span className="tnum text-[10px] text-muted-foreground">
+                  {usedPct !== null ? `已用 ${usedPct}%` : "—"}
+                </span>
+              </div>
+
+              <div
+                className="mt-2 h-[5px] w-full overflow-hidden rounded-full bg-bar-track"
+                title={hasLimit ? trafficFoot : `CPU ${cpuPct !== null ? `${cpuPct.toFixed(1)}%` : "—"}`}
+              >
+                <div
+                  className={cn("h-full rounded-full transition-all duration-300", barTone)}
+                  style={{ width: `${Math.max(fillPct, remainPct !== null && remainPct > 0 ? 3 : 0)}%` }}
+                />
+              </div>
+
+              <div className="mt-2.5 grid grid-cols-3 gap-1 border-t border-border/60 pt-2">
+                <div className="min-w-0" title={m ? `CPU 负载 ${m.load.map((v) => v.toFixed(2)).join(" ")}` : undefined}>
+                  <div className="text-[9.5px] text-muted-foreground">CPU</div>
+                  <div className="tnum truncate text-[12px] font-semibold text-foreground">
+                    {cpuPct !== null ? `${Math.round(cpuPct)}%` : "—"}
+                  </div>
+                </div>
+                <div className="min-w-0" title={memTooltip}>
+                  <div className="text-[9.5px] text-muted-foreground">内存</div>
+                  <div className="tnum truncate text-[12px] font-semibold text-foreground">
+                    {memUsedPct !== null ? `${Math.round(memUsedPct)}%` : "—"}
+                  </div>
+                </div>
+                <div className="min-w-0" title={diskTooltip}>
+                  <div className="text-[9.5px] text-muted-foreground">磁盘</div>
+                  <div className="tnum truncate text-[12px] font-semibold text-foreground">
+                    {diskPct !== null ? `${Math.round(diskPct)}%` : "—"}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Right embedded hardware & throughput sub-panel (QuotaView account card aesthetic) */}
+            <div className="qv-subcard flex min-w-0 flex-col justify-between rounded-[12px] border border-border/80 p-2.5">
+              <div>
+                <div className="flex items-center justify-between gap-1 text-[10px] text-muted-foreground">
+                  <span className="truncate font-medium">实时吞吐</span>
+                  <span className="tnum shrink-0 opacity-75">{node.cpu_cores}C</span>
+                </div>
+                <div className="mt-1.5 space-y-0.5">
+                  <div className="tnum flex items-center gap-1 truncate text-[11.5px] font-semibold text-foreground">
+                    <IconArrowDown className="size-3 shrink-0 text-online" />
+                    <span className="truncate">{m ? rate(m.net_rx) : "—"}</span>
+                  </div>
+                  <div className="tnum flex items-center gap-1 truncate text-[10.5px] font-medium text-muted-foreground">
+                    <IconArrowUp className="size-3 shrink-0 text-brand" />
+                    <span className="truncate">{m ? rate(m.net_tx) : "—"}</span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="mt-2.5 flex items-end justify-between gap-1.5 border-t border-border/60 pt-2">
+                <div
+                  className="qv-chip flex h-6 w-10 shrink-0 items-center justify-center rounded-[5px] text-[9px] font-bold tracking-wider"
+                  title={`${node.os || "Linux"} · ${node.virt || "VPS"} · ${node.arch || ""}`}
+                >
+                  {chipLabel.slice(0, 4)}
+                </div>
+                <div className="min-w-0 text-right" title={todayTrafficTip}>
+                  <div className="text-[9px] text-muted-foreground">本月流量</div>
+                  <div className="tnum truncate text-[11.5px] font-semibold text-foreground">
+                    {compactBytes(mUsed, base)}
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
           {offlineOverlay}

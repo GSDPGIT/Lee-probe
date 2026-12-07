@@ -796,9 +796,9 @@ describe("v5.2.0 live FX, annual/daily billing, traffic reset countdown & chart 
   })
 })
 
-describe("6x6 layout & palette engine, placeholder probe, customizable hover & safe custom_css", () => {
-  it("normalizes all 6 layouts x 6 palettes (36 non-repetitive combinations) and rejects invalid values", () => {
-    const layouts: LayoutId[] = ["bento", "nezha", "komari", "terminal", "glass", "editorial"]
+describe("7x6 layout & palette engine, placeholder probe, customizable hover & safe custom_css", () => {
+  it("normalizes all 7 layouts x 6 palettes (42 non-repetitive combinations) and rejects invalid values", () => {
+    const layouts: LayoutId[] = ["bento", "nezha", "komari", "terminal", "glass", "editorial", "quitaview"]
     const palettes: PaletteId[] = ["p1", "p2", "p3", "p4", "p5", "p6"]
 
     expect(LAYOUTS.map((l) => l.id)).toEqual(layouts)
@@ -818,8 +818,8 @@ describe("6x6 layout & palette engine, placeholder probe, customizable hover & s
         expect(cfg.palette).toBe(palette)
       }
     }
-    // All 36 palette names across 6 layouts are distinct and non-repetitive
-    expect(allPaletteNames.size).toBe(36)
+    // All 42 palette names across 7 layouts are distinct and non-repetitive
+    expect(allPaletteNames.size).toBe(42)
 
     const fallback = normalizeConfig({ layout: "unknown", palette: "p99" })
     expect(fallback.layout).toBe("bento")
