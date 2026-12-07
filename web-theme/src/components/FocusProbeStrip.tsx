@@ -42,11 +42,11 @@ function latencyToneText(ms: number | null, stale: boolean, down = false): strin
   return ms < 200 ? "text-online" : "text-warn"
 }
 
-function barToneBg(bar: StripBar): string {
-  if (bar.ts === null) return "bg-muted-foreground/15"
-  if (!bar.ok) return "bg-danger"
-  if (bar.ms === null) return "bg-online/80"
-  return bar.ms < 200 ? "bg-online" : "bg-warn"
+function barToneFill(bar: StripBar): string {
+  if (bar.ts === null) return "fill-muted-foreground/15"
+  if (!bar.ok) return "fill-danger"
+  if (bar.ms === null) return "fill-online/80"
+  return bar.ms < 200 ? "fill-online" : "fill-warn"
 }
 
 const PLACEHOLDER_COLOR_STYLES: Record<
@@ -56,53 +56,56 @@ const PLACEHOLDER_COLOR_STYLES: Record<
   red: {
     dot: "bg-danger",
     text: "text-danger",
-    bar: "bg-danger/85",
+    bar: "fill-danger/85",
     badge: "bg-danger/10 text-danger",
   },
   green: {
     dot: "bg-online",
     text: "text-online",
-    bar: "bg-online/85",
+    bar: "fill-online/85",
     badge: "bg-online/10 text-online",
   },
   amber: {
     dot: "bg-warn",
     text: "text-warn",
-    bar: "bg-warn/85",
+    bar: "fill-warn/85",
     badge: "bg-warn/12 text-warn",
   },
   blue: {
     dot: "bg-blue-500",
     text: "text-blue-600 dark:text-blue-400",
-    bar: "bg-blue-500/85",
+    bar: "fill-blue-500/85",
     badge: "bg-blue-500/12 text-blue-600 dark:text-blue-400",
   },
   cyan: {
     dot: "bg-cyan-500",
     text: "text-cyan-600 dark:text-cyan-400",
-    bar: "bg-cyan-500/85",
+    bar: "fill-cyan-500/85",
     badge: "bg-cyan-500/12 text-cyan-600 dark:text-cyan-400",
   },
   violet: {
     dot: "bg-violet-500",
     text: "text-violet-600 dark:text-violet-400",
-    bar: "bg-violet-500/85",
+    bar: "fill-violet-500/85",
     badge: "bg-violet-500/12 text-violet-600 dark:text-violet-400",
   },
   muted: {
     dot: "bg-muted-foreground/60",
     text: "text-muted-foreground",
-    bar: "bg-muted-foreground/35",
+    bar: "fill-muted-foreground/35",
     badge: "bg-muted text-muted-foreground",
   },
 }
 
-function uniformBarWidthClass(slots: number): string {
-  if (slots <= 16) return "w-[8px] max-w-[calc(100%-2px)] rounded-[2px]"
-  if (slots <= 24) return "w-[6px] max-w-[calc(100%-2px)] rounded-[2px]"
-  if (slots <= 32) return "w-[5px] max-w-[calc(100%-1.5px)] rounded-[2px]"
-  if (slots <= 44) return "w-[4px] max-w-[calc(100%-1px)] rounded-[1.5px]"
-  return "w-[3px] max-w-[calc(100%-1px)] rounded-[1px]"
+const STRIP_VB_W = 300
+const STRIP_VB_H = 18
+
+function stripGeometry(slots: number) {
+  const slotW = STRIP_VB_W / slots
+  const gap = slotW * 0.3
+  const barW = slotW - gap
+  const rx = slots >= 45 ? 0.85 : 1.5
+  return { slotW, gap, barW, rx }
 }
 
 function padBars(raw: StripBar[], slots: number): StripBar[] {
@@ -200,40 +203,50 @@ function SingleProbeStrip({ strip }: { strip: NormalizedStrip }) {
         </span>
       </div>
 
-      {/* Unified micro-bar strip: fixed integer pixel width per bar eliminates browser subpixel thick/thin jitter */}
-      <div
-        className="flex h-[18px] w-full items-end"
+      {/* Anti-aliased SVG vector strip: exact proportional bar & gap widths across all widths & Windows DPI */}
+      <svg
+        viewBox={`0 0 ${STRIP_VB_W} ${STRIP_VB_H}`}
+        preserveAspectRatio="none"
+        shape-rendering="geometricPrecision"
+        className="block h-[18px] w-full"
+        role="img"
         aria-label={`${strip.title} 探测状态条`}
       >
-        {strip.bars.map((bar, idx) => {
-          const isEmpty = bar.ts === null
-          const hPct = isEmpty
-            ? 24
-            : !bar.ok
-              ? 100
-              : bar.ms !== null
-                ? Math.min(100, Math.max(36, Math.round((bar.ms / scaleCeil) * 100)))
-                : 62
-          const active = hoveredIdx === idx && !isEmpty
-          return (
-            <span
-              key={idx}
-              onPointerEnter={() => !isEmpty && setHoveredIdx(idx)}
-              className="flex h-full flex-1 items-end justify-center"
-            >
-              <span
-                style={{ height: `${hPct}%` }}
-                className={cn(
-                  "shrink-0 transition-opacity duration-100",
-                  uniformBarWidthClass(strip.slots),
-                  barToneBg(bar),
-                  active ? "opacity-100 ring-1 ring-foreground/45" : isEmpty ? "opacity-55" : "opacity-85 hover:opacity-100",
-                )}
-              />
-            </span>
-          )
-        })}
-      </div>
+        {(() => {
+          const { slotW, gap, barW, rx } = stripGeometry(strip.slots)
+          return strip.bars.map((bar, idx) => {
+            const isEmpty = bar.ts === null
+            const hRatio = isEmpty
+              ? 0.24
+              : !bar.ok
+                ? 1
+                : bar.ms !== null
+                  ? Math.min(1, Math.max(0.36, bar.ms / scaleCeil))
+                  : 0.62
+            const barH = STRIP_VB_H * hRatio
+            const x = idx * slotW + gap / 2
+            const y = STRIP_VB_H - barH
+            const active = hoveredIdx === idx && !isEmpty
+            return (
+              <g key={idx} onPointerEnter={() => !isEmpty && setHoveredIdx(idx)}>
+                <rect x={idx * slotW} y={0} width={slotW} height={STRIP_VB_H} fill="transparent" />
+                <rect
+                  x={x}
+                  y={y}
+                  width={barW}
+                  height={barH}
+                  rx={rx}
+                  className={cn(
+                    "transition-opacity duration-100",
+                    barToneFill(bar),
+                    active ? "opacity-100" : isEmpty ? "opacity-55" : "opacity-85",
+                  )}
+                />
+              </g>
+            )
+          })
+        })()}
+      </svg>
     </div>
   )
 }
@@ -265,22 +278,31 @@ function PlaceholderProbeStrip({
         </span>
       </div>
 
-      <div
-        className="flex h-[18px] w-full items-end"
+      <svg
+        viewBox={`0 0 ${STRIP_VB_W} ${STRIP_VB_H}`}
+        preserveAspectRatio="none"
+        shape-rendering="geometricPrecision"
+        className="block h-[18px] w-full"
+        role="img"
         aria-label={`${safeTitle} ${safeLabel}`}
       >
-        {Array.from({ length: slots }, (_, idx) => (
-          <span key={idx} className="flex h-full flex-1 items-end justify-center">
-            <span
-              className={cn(
-                "h-[72%] shrink-0",
-                uniformBarWidthClass(slots),
-                tone.bar,
-              )}
+        {(() => {
+          const { slotW, gap, barW, rx } = stripGeometry(slots)
+          const barH = STRIP_VB_H * 0.72
+          const y = STRIP_VB_H - barH
+          return Array.from({ length: slots }, (_, idx) => (
+            <rect
+              key={idx}
+              x={idx * slotW + gap / 2}
+              y={y}
+              width={barW}
+              height={barH}
+              rx={rx}
+              className={tone.bar}
             />
-          </span>
-        ))}
-      </div>
+          ))
+        })()}
+      </svg>
     </div>
   )
 }
