@@ -1071,9 +1071,9 @@ describe("7x6 layout & palette engine, placeholder probe, customizable hover & s
     expect(titles).toEqual(["布局主题与配色", "探测微条与假卡片", "悬浮浮窗内容", "背景与自定义样式"])
   })
 
-  it("registers all 17 curated Studio Skins cleanly in config and theme.json with s06 as default", () => {
+  it("registers all 21 curated Studio Skins cleanly in config and theme.json with s06 as default", () => {
     expect(DEFAULT_CONFIG.layout).toBe("s06")
-    expect(STUDIO_SKINS).toHaveLength(17)
+    expect(STUDIO_SKINS).toHaveLength(21)
     expect(STUDIO_SKINS.map((s) => s.id)).toEqual([
       "s06",
       "s43",
@@ -1092,6 +1092,10 @@ describe("7x6 layout & palette engine, placeholder probe, customizable hover & s
       "s356",
       "s374",
       "s396",
+      "s401",
+      "s437",
+      "s475",
+      "s495",
     ])
 
     const layoutField = themeManifest.config.find((entry) => "key" in entry && entry.key === "layout")
