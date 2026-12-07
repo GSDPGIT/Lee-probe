@@ -1980,6 +1980,717 @@ export const StudioNodeCard = memo(function StudioNodeCard({
     )
   }
 
+  // ===== 6l. Atelier Polished Architectures (#506, #516-#520, #537, #547, #556, #567/#570, #587) =====
+  const isoCode = (node.country || "GL").toUpperCase().slice(0, 2)
+  const etchedIso = (
+    <span
+      className="tnum shrink-0 rounded-[4px] px-1.5 py-0.5 text-[9.5px] font-bold tracking-wider"
+      style={{
+        backgroundColor: "rgba(255,255,255,0.06)",
+        border: "1px solid rgba(255,255,255,0.14)",
+        color: skin.fg,
+      }}
+    >
+      {isoCode}
+    </span>
+  )
+  const gradPrimary = `linear-gradient(135deg, #ffffff 0%, rgb(${skin.barTopRgb}) 100%)`
+  const gradBar = `linear-gradient(90deg, rgb(${skin.barTopRgb}) 0%, rgb(${skin.barBotRgb}) 100%)`
+  const quietAtelierFoot = showBilling ? (
+    <div
+      className="tnum mt-auto flex items-center justify-between pt-2 text-[10px]"
+      style={{ borderTop: `1px solid ${skin.rowBorder}`, color: skin.muted }}
+    >
+      <div className="flex items-center gap-2">
+        {priceTag && <span>{priceTag}</span>}
+        {priceTag && remTag && <span className="opacity-35">/</span>}
+        {remTag && (
+          <span className="font-bold" style={{ color: skin.okHex }}>
+            {remTag}
+          </span>
+        )}
+      </div>
+      <span>{expiryTag}</span>
+    </div>
+  ) : null
+
+  // #506 double-bezel
+  if (skin.arch === "double-bezel") {
+    return (
+      <article
+        {...interactiveProps}
+        className="group relative flex flex-1 min-w-0 cursor-pointer rounded-[22px] p-[5px] select-none transition-transform duration-150 hover:-translate-y-0.5"
+        style={{
+          background: "linear-gradient(180deg, rgba(255,255,255,0.065) 0%, rgba(255,255,255,0.015) 100%)",
+          border: "1px solid rgba(255,255,255,0.09)",
+          boxShadow: "0 20px 44px -16px rgba(0,0,0,0.72)",
+          color: skin.fg,
+        }}
+      >
+        <div
+          className="flex flex-1 min-w-0 flex-col gap-3 rounded-[17px] p-4"
+          style={{
+            background: skin.cardBg,
+            border: `1px solid ${skin.border}`,
+            boxShadow: "inset 0 1px 0 rgba(255,255,255,0.12)",
+          }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              {etchedIso}
+              <div className="min-w-0">
+                <h3 className="truncate text-[14px] font-bold tracking-tight" style={{ color: skin.fg }}>
+                  {node.name}
+                </h3>
+                <div className="tnum text-[9.5px]" style={{ color: skin.muted }}>
+                  {node.os ? distroShort(node.os) : "等待上报"} · {node.cpu_cores}C · {compactBytes(mUsed, base)}
+                </div>
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              {shareBtn}
+              <span className="tnum text-[10px] font-semibold" style={{ color: statusColor }}>
+                ● {uptimeText}
+              </span>
+            </div>
+          </div>
+          <RemarkPills node={node} />
+          {routeUnlockBlock}
+          <div
+            className={cn("grid grid-cols-4 gap-1 rounded-[13px] px-1.5 py-2.5", isDown && "opacity-35 blur-[2px]")}
+            style={{
+              backgroundColor: skin.subBg,
+              border: "1px solid rgba(255,255,255,0.06)",
+              boxShadow: "inset 0 2px 5px rgba(0,0,0,0.45)",
+            }}
+          >
+            <StudioRing pctVal={cpuPct} size={44} stroke={2.8} track={skin.trackBg} fill={skin.okHex} fg={skin.fg} label="CPU" />
+            <StudioRing pctVal={memUsedPct} size={44} stroke={2.8} track={skin.trackBg} fill={skin.accent} fg={skin.fg} label="MEM" />
+            <StudioRing pctVal={diskPct} size={44} stroke={2.8} track={skin.trackBg} fill="#94a3b8" fg={skin.fg} label="DSK" />
+            <StudioRing pctVal={remainPct} size={44} stroke={2.8} track={skin.trackBg} fill={`rgb(${skin.barBotRgb})`} fg={skin.fg} label="REM" />
+          </div>
+          <div className={cn(isDown && "opacity-35 blur-[2px]")}>{renderTripleTelemetry()}</div>
+          {quietAtelierFoot}
+        </div>
+        {offlineOverlay}
+      </article>
+    )
+  }
+
+  // #516 / #517 / #518 flighty-pass (3-col boarding pass with circular punch notches)
+  if (skin.arch === "flighty-pass") {
+    const isRadar = skin.id === "s517"
+    const isStealth = skin.id === "s518"
+    return (
+      <article
+        {...interactiveProps}
+        style={{ ...cardStyle, borderRadius: isStealth ? "12px" : "18px" }}
+        className="group relative flex flex-1 min-w-0 cursor-pointer flex-col overflow-hidden select-none transition-transform duration-150 hover:-translate-y-0.5"
+      >
+        <div
+          className="px-4 py-3"
+          style={{
+            background: isRadar
+              ? "radial-gradient(circle at 86% 20%, rgba(56,189,248,0.16), transparent 55%), repeating-linear-gradient(90deg, rgba(125,211,252,0.035) 0 1px, transparent 1px 18px), linear-gradient(135deg,#0f1a2d 0%,#0b1322 100%)"
+              : isStealth
+                ? "linear-gradient(180deg,#111318 0%,#0b0d11 100%)"
+                : "linear-gradient(135deg,#1d212b 0%,#14171f 100%)",
+            borderBottom: `1px solid ${skin.rowBorder}`,
+          }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-baseline gap-2">
+              <span className="tnum text-[20px] font-extrabold leading-none tracking-wider" style={{ color: skin.fg }}>
+                {isoCode}
+              </span>
+              <span className="tnum text-[9.5px] tracking-widest" style={{ color: skin.muted }}>
+                LP-{String(node.id).padStart(2, "0")} · {node.cpu_cores}C
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              {shareBtn}
+              <span className="tnum text-[9.5px] font-bold tracking-wider" style={{ color: statusColor }}>
+                ● {isDown ? "OFFLINE" : "ON TIME"}
+              </span>
+            </div>
+          </div>
+          <div className="mt-1.5 flex items-center justify-between gap-2">
+            <h3 className="truncate text-[13.5px] font-bold" style={{ color: skin.fg }}>
+              {node.name}
+            </h3>
+            <span className="tnum shrink-0 text-[9.5px]" style={{ color: skin.muted }}>
+              {uptimeText}
+            </span>
+          </div>
+        </div>
+
+        <div className={cn("flex flex-col gap-2.5 px-4 pt-3 pb-2", isDown && "opacity-35 blur-[2px]")}>
+          <RemarkPills node={node} />
+          {routeUnlockBlock}
+          <div className="flex items-center gap-3">
+            <div>
+              <div className="tnum text-[8.5px] tracking-widest" style={{ color: skin.muted }}>
+                RESERVE
+              </div>
+              <div
+                className="tnum text-[23px] font-extrabold leading-tight"
+                style={{ backgroundImage: gradPrimary, WebkitBackgroundClip: "text", backgroundClip: "text", color: "transparent" }}
+              >
+                {remainPct !== null ? `${remainPct}%` : "—"}
+              </div>
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="tnum mb-1 flex items-center justify-between text-[9px]" style={{ color: skin.muted }}>
+                <span>HOME</span>
+                <span className="font-bold" style={{ color: skin.accent }}>
+                  ↓{m ? rate(m.net_rx) : "—"}
+                </span>
+                <span>{isoCode}</span>
+              </div>
+              <div className="h-[3px] overflow-hidden rounded-full" style={{ backgroundColor: skin.trackBg }}>
+                <div className="h-full" style={{ width: `${Math.max(5, remainPct ?? 0)}%`, background: gradBar }} />
+              </div>
+            </div>
+          </div>
+          <div className="tnum grid grid-cols-4 gap-1.5 text-[9.8px]" style={{ color: skin.muted }}>
+            <div>CPU <strong style={{ color: skin.fg }}>{cpuPct !== null ? `${Math.round(cpuPct)}%` : "—"}</strong></div>
+            <div>MEM <strong style={{ color: skin.fg }}>{memUsedPct !== null ? `${Math.round(memUsedPct)}%` : "—"}</strong></div>
+            <div>DSK <strong style={{ color: skin.fg }}>{diskPct !== null ? `${Math.round(diskPct)}%` : "—"}</strong></div>
+            <div className="text-right">{compactBytes(mUsed, base)}</div>
+          </div>
+        </div>
+
+        <div className="relative flex h-[14px] items-center">
+          <span
+            className="absolute -left-[7px] h-[14px] w-[14px] rounded-full"
+            style={{ backgroundColor: skin.pageBg, borderRight: `1px solid ${skin.border}` }}
+          />
+          <div className="mx-3 w-full border-t border-dashed" style={{ borderColor: skin.rowBorder }} />
+          <span
+            className="absolute -right-[7px] h-[14px] w-[14px] rounded-full"
+            style={{ backgroundColor: skin.pageBg, borderLeft: `1px solid ${skin.border}` }}
+          />
+        </div>
+
+        <div className={cn("flex flex-1 flex-col gap-2.5 px-4 pt-1.5 pb-3.5", isDown && "opacity-35 blur-[2px]")}>
+          {renderTripleTelemetry()}
+          {quietAtelierFoot}
+        </div>
+        {offlineOverlay}
+      </article>
+    )
+  }
+
+  // #520 flighty-first-2col (Wide 2-col First-Class Boarding Pass with vertical perforated tear-line!)
+  if (skin.arch === "flighty-first-2col") {
+    return (
+      <article
+        {...interactiveProps}
+        style={{ ...cardStyle, borderRadius: "18px" }}
+        className="group relative grid flex-1 min-w-0 cursor-pointer grid-cols-1 overflow-hidden select-none transition-transform duration-150 hover:-translate-y-0.5 md:grid-cols-[1fr_16px_1.22fr]"
+      >
+        <div className="flex flex-col justify-between gap-3 p-4">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="tnum text-[9px] font-bold tracking-widest" style={{ color: skin.accent }}>
+                FIRST · LP-{String(node.id).padStart(2, "0")}
+              </div>
+              <div className="mt-0.5 flex items-baseline gap-2">
+                <span className="tnum text-[20px] font-extrabold tracking-wider" style={{ color: skin.fg }}>
+                  {isoCode}
+                </span>
+                <h3 className="truncate text-[14px] font-bold" style={{ color: skin.fg }}>
+                  {node.name}
+                </h3>
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              {shareBtn}
+              <span className="tnum text-[9.5px] font-semibold" style={{ color: statusColor }}>
+                ● {uptimeText}
+              </span>
+            </div>
+          </div>
+          <RemarkPills node={node} />
+          {routeUnlockBlock}
+          <div className={cn("flex items-center gap-3", isDown && "opacity-35 blur-[2px]")}>
+            <div
+              className="tnum text-[26px] font-extrabold leading-none"
+              style={{ backgroundImage: gradPrimary, WebkitBackgroundClip: "text", backgroundClip: "text", color: "transparent" }}
+            >
+              {remainPct !== null ? `${remainPct}%` : "—"}
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="tnum mb-1 flex justify-between text-[9px]" style={{ color: skin.muted }}>
+                <span>↓{m ? rate(m.net_rx) : "—"}</span>
+                <span>↑{m ? rate(m.net_tx) : "—"}</span>
+              </div>
+              <div className="h-[3px] overflow-hidden rounded-full" style={{ backgroundColor: skin.trackBg }}>
+                <div className="h-full" style={{ width: `${Math.max(5, remainPct ?? 0)}%`, background: gradBar }} />
+              </div>
+            </div>
+          </div>
+          <div
+            className="tnum flex items-center justify-between pt-2 text-[10px]"
+            style={{ borderTop: `1px solid ${skin.rowBorder}`, color: skin.muted }}
+          >
+            <span>
+              C <strong style={{ color: skin.fg }}>{cpuPct !== null ? Math.round(cpuPct) : "—"}%</strong> · M{" "}
+              <strong style={{ color: skin.fg }}>{memUsedPct !== null ? Math.round(memUsedPct) : "—"}%</strong> · D{" "}
+              <strong style={{ color: skin.fg }}>{diskPct !== null ? Math.round(diskPct) : "—"}%</strong>
+            </span>
+            {showBilling && <strong style={{ color: skin.okHex }}>{remTag ?? priceTag ?? expiryTag}</strong>}
+          </div>
+        </div>
+
+        <div className="relative hidden justify-center md:flex">
+          <span
+            className="absolute -top-[8px] h-[16px] w-[16px] rounded-full"
+            style={{ backgroundColor: skin.pageBg, borderBottom: `1px solid ${skin.border}` }}
+          />
+          <div className="my-3 h-full border-l border-dashed" style={{ borderColor: skin.rowBorder }} />
+          <span
+            className="absolute -bottom-[8px] h-[16px] w-[16px] rounded-full"
+            style={{ backgroundColor: skin.pageBg, borderTop: `1px solid ${skin.border}` }}
+          />
+        </div>
+
+        <div className={cn("flex min-w-0 flex-col justify-center p-4 md:pl-2.5", isDown && "opacity-35 blur-[2px]")}>
+          {renderTripleTelemetry()}
+        </div>
+        {offlineOverlay}
+      </article>
+    )
+  }
+
+  // #537 border-beam-2col (Linear 1px diagonal specular border + airy uncluttered 2-col split)
+  if (skin.arch === "border-beam-2col") {
+    return (
+      <article
+        {...interactiveProps}
+        className="group relative flex flex-1 min-w-0 cursor-pointer rounded-[18px] p-px select-none transition-transform duration-150 hover:-translate-y-0.5"
+        style={{
+          background:
+            "linear-gradient(135deg, rgba(255,255,255,0.28) 0%, rgba(255,255,255,0.06) 35%, rgba(255,255,255,0.04) 70%, rgba(148,163,184,0.22) 100%)",
+          boxShadow: "0 22px 44px -18px rgba(0,0,0,0.8)",
+          color: skin.fg,
+        }}
+      >
+        <div
+          className="grid flex-1 min-w-0 grid-cols-1 items-center gap-5 rounded-[17px] p-5 md:grid-cols-[0.95fr_1.25fr]"
+          style={{ background: skin.cardBg }}
+        >
+          <div className="flex flex-col gap-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
+                {etchedIso}
+                <h3 className="truncate text-[15px] font-bold tracking-tight" style={{ color: skin.fg }}>
+                  {node.name}
+                </h3>
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                {shareBtn}
+                <span className="tnum text-[10px] font-semibold" style={{ color: statusColor }}>
+                  ● {uptimeText}
+                </span>
+              </div>
+            </div>
+            <RemarkPills node={node} />
+            {routeUnlockBlock}
+            <div className={cn("flex items-baseline justify-between", isDown && "opacity-35 blur-[2px]")}>
+              <div className="flex items-baseline gap-1.5">
+                <span
+                  className="tnum text-[28px] font-bold leading-none"
+                  style={{ backgroundImage: gradPrimary, WebkitBackgroundClip: "text", backgroundClip: "text", color: "transparent" }}
+                >
+                  {remainPct !== null ? `${remainPct}%` : "—"}
+                </span>
+                <span className="tnum text-[9.5px]" style={{ color: skin.muted }}>
+                  QUOTA
+                </span>
+              </div>
+              <span className="tnum text-[10px]" style={{ color: skin.muted }}>
+                月 {compactBytes(mUsed, base)}
+              </span>
+            </div>
+            <div className={cn("tnum flex flex-col gap-1.5", isDown && "opacity-35 blur-[2px]")}>
+              {(
+                [
+                  ["CPU", cpuPct],
+                  ["MEM", memUsedPct],
+                  ["DSK", diskPct],
+                ] as [string, number | null][]
+              ).map(([k, v]) => (
+                <div key={k} className="grid grid-cols-[30px_1fr_32px] items-center gap-2 text-[9.8px]">
+                  <span style={{ color: skin.muted }}>{k}</span>
+                  <div className="h-[2.5px] overflow-hidden rounded-full" style={{ backgroundColor: "rgba(255,255,255,0.08)" }}>
+                    <div
+                      className="h-full"
+                      style={{ width: `${Math.max(4, v ?? 0)}%`, background: "linear-gradient(90deg,#94a3b8,#f8fafc)" }}
+                    />
+                  </div>
+                  <span className="text-right font-semibold" style={{ color: skin.fg }}>
+                    {v !== null ? `${Math.round(v)}%` : "—"}
+                  </span>
+                </div>
+              ))}
+            </div>
+            {quietAtelierFoot}
+          </div>
+          <div
+            className={cn("min-w-0 md:border-l md:pl-5", isDown && "opacity-35 blur-[2px]")}
+            style={{ borderColor: skin.rowBorder }}
+          >
+            {renderTripleTelemetry()}
+          </div>
+        </div>
+        {offlineOverlay}
+      </article>
+    )
+  }
+
+  // #547 te-hardware (Anodized dot-grid chassis + corner pins + recessed OLED scanline readout)
+  if (skin.arch === "te-hardware") {
+    const screw = (
+      <span
+        className="h-[6px] w-[6px] shrink-0 rounded-full"
+        style={{
+          background: "radial-gradient(circle at 35% 35%, #3f4756, #161922)",
+          border: "0.5px solid rgba(255,255,255,0.12)",
+          boxShadow: "inset 0 1px 1px rgba(0,0,0,0.7)",
+        }}
+      />
+    )
+    return (
+      <article
+        {...interactiveProps}
+        className="group relative flex flex-1 min-w-0 cursor-pointer flex-col gap-2.5 rounded-[12px] p-3.5 select-none transition-transform duration-150 hover:-translate-y-0.5"
+        style={{
+          backgroundImage:
+            "radial-gradient(rgba(255,255,255,0.055) 1px, transparent 1px), linear-gradient(180deg, #1a1e28 0%, #13161f 100%)",
+          backgroundSize: "10px 10px, 100% 100%",
+          border: `1px solid ${skin.border}`,
+          boxShadow: "inset 0 1px 0 rgba(255,255,255,0.12), 0 18px 36px -14px rgba(0,0,0,0.75)",
+          color: skin.fg,
+        }}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2">
+            {screw}
+            <span className="tnum text-[9px] tracking-widest" style={{ color: skin.muted }}>
+              U{String(node.id).padStart(2, "0")}
+            </span>
+            <h3 className="tnum truncate text-[13px] font-extrabold tracking-wide" style={{ color: skin.fg }}>
+              {node.name}
+            </h3>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {shareBtn}
+            <span className="tnum text-[9.5px]" style={{ color: skin.muted }}>
+              {isoCode} · {uptimeText}
+            </span>
+            <span
+              className="h-[8px] w-[8px] rounded-full"
+              style={{
+                background: `radial-gradient(circle at 30% 30%, #ecfdf5, ${statusColor} 52%, #064e3b 100%)`,
+                boxShadow: `0 0 8px ${statusColor}`,
+              }}
+            />
+            {screw}
+          </div>
+        </div>
+        <RemarkPills node={node} />
+        {routeUnlockBlock}
+
+        <div
+          className={cn("tnum grid grid-cols-4 gap-1.5 rounded-[8px] px-2.5 py-2.5 text-center", isDown && "opacity-35 blur-[2px]")}
+          style={{
+            background: "repeating-linear-gradient(0deg, rgba(255,255,255,0.022) 0 1px, transparent 1px 3px), #07090e",
+            border: "1px solid rgba(255,255,255,0.08)",
+            boxShadow: "inset 0 2px 8px rgba(0,0,0,0.82), 0 1px 0 rgba(255,255,255,0.07)",
+          }}
+        >
+          <div>
+            <div className="text-[8px] tracking-widest text-slate-500">CPU</div>
+            <div className="mt-0.5 text-[14.5px] font-extrabold text-emerald-400">{cpuPct !== null ? `${Math.round(cpuPct)}%` : "—"}</div>
+          </div>
+          <div className="border-l border-white/5">
+            <div className="text-[8px] tracking-widest text-slate-500">MEM</div>
+            <div className="mt-0.5 text-[14.5px] font-extrabold text-sky-400">{memUsedPct !== null ? `${Math.round(memUsedPct)}%` : "—"}</div>
+          </div>
+          <div className="border-l border-white/5">
+            <div className="text-[8px] tracking-widest text-slate-500">DSK</div>
+            <div className="mt-0.5 text-[14.5px] font-extrabold text-amber-400">{diskPct !== null ? `${Math.round(diskPct)}%` : "—"}</div>
+          </div>
+          <div className="border-l border-white/5">
+            <div className="text-[8px] tracking-widest text-slate-500">REM</div>
+            <div className="mt-0.5 text-[14.5px] font-extrabold text-slate-50">{remainPct !== null ? `${remainPct}%` : "—"}</div>
+          </div>
+        </div>
+
+        <div
+          className={cn("rounded-[8px] p-2.5", isDown && "opacity-35 blur-[2px]")}
+          style={{ backgroundColor: skin.subBg, border: "1px solid rgba(255,255,255,0.06)" }}
+        >
+          {renderTripleTelemetry()}
+        </div>
+
+        <div className="tnum mt-auto flex items-center justify-between text-[9.5px]" style={{ color: skin.muted }}>
+          <div className="flex items-center gap-1.5">
+            {screw}
+            <span>
+              {priceTag ?? `↓${m ? rate(m.net_rx) : "—"}`}{" "}
+              {remTag && <strong style={{ color: skin.okHex }}>· {remTag}</strong>}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span>{showBilling ? expiryTag : compactBytes(mUsed, base)}</span>
+            {screw}
+          </div>
+        </div>
+        {offlineOverlay}
+      </article>
+    )
+  }
+
+  // #556 folio-spine-2col (84px brushed dark-platinum architectural left spine + 2-col breathable canvas)
+  if (skin.arch === "folio-spine-2col") {
+    return (
+      <article
+        {...interactiveProps}
+        style={{ ...cardStyle, borderRadius: "18px" }}
+        className="group relative grid flex-1 min-w-0 cursor-pointer grid-cols-[80px_1fr] overflow-hidden select-none transition-transform duration-150 hover:-translate-y-0.5"
+      >
+        <div
+          className="flex flex-col items-center justify-between px-2 py-4 text-center"
+          style={{
+            background: "linear-gradient(180deg, rgba(226,232,240,0.09) 0%, rgba(148,163,184,0.02) 100%)",
+            borderRight: `1px solid ${skin.rowBorder}`,
+          }}
+        >
+          <span className="tnum text-[10px] font-extrabold tracking-widest" style={{ color: skin.accent }}>
+            {isoCode}
+          </span>
+          <div>
+            <div
+              className="tnum text-[22px] font-extrabold leading-none"
+              style={{ backgroundImage: gradPrimary, WebkitBackgroundClip: "text", backgroundClip: "text", color: "transparent" }}
+            >
+              {remainPct !== null ? `${remainPct}%` : "—"}
+            </div>
+            <div className="tnum mt-1 text-[8px] tracking-widest" style={{ color: skin.muted }}>
+              QUOTA
+            </div>
+          </div>
+          <div className="flex flex-col items-center gap-1">
+            <span className="h-[6px] w-[6px] rounded-full" style={{ backgroundColor: statusColor, boxShadow: `0 0 6px ${statusColor}` }} />
+            <span className="tnum text-[9px] font-bold" style={{ color: skin.muted }}>
+              {node.cpu_cores}C
+            </span>
+          </div>
+        </div>
+
+        <div className="flex min-w-0 flex-col gap-2.5 p-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <h3 className="truncate text-[14.5px] font-bold tracking-tight" style={{ color: skin.fg }}>
+                {node.name}
+              </h3>
+              <div className="tnum text-[9.5px]" style={{ color: skin.muted }}>
+                {node.os ? distroShort(node.os) : "等待上报"} · ↓{m ? rate(m.net_rx) : "—"} ↑{m ? rate(m.net_tx) : "—"}
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              {shareBtn}
+              <span className="tnum text-[10px] font-semibold" style={{ color: statusColor }}>
+                {uptimeText}
+              </span>
+            </div>
+          </div>
+          <RemarkPills node={node} />
+          {routeUnlockBlock}
+          <div
+            className={cn("tnum grid grid-cols-3 gap-2.5 py-2 text-[10px]", isDown && "opacity-35 blur-[2px]")}
+            style={{ borderTop: `1px solid ${skin.rowBorder}`, borderBottom: `1px solid ${skin.rowBorder}` }}
+          >
+            {(
+              [
+                ["CPU", cpuPct, skin.okHex],
+                ["MEM", memUsedPct, skin.accent],
+                ["DSK", diskPct, "#94a3b8"],
+              ] as [string, number | null, string][]
+            ).map(([k, v, c]) => (
+              <div key={k}>
+                <div className="flex justify-between">
+                  <span style={{ color: skin.muted }}>{k}</span>
+                  <strong>{v !== null ? `${Math.round(v)}%` : "—"}</strong>
+                </div>
+                <div className="mt-1 h-[2.5px] overflow-hidden rounded-full" style={{ backgroundColor: skin.trackBg }}>
+                  <div className="h-full" style={{ width: `${Math.max(4, v ?? 0)}%`, backgroundColor: c }} />
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className={cn(isDown && "opacity-35 blur-[2px]")}>{renderTripleTelemetry()}</div>
+          {quietAtelierFoot}
+        </div>
+        {offlineOverlay}
+      </article>
+    )
+  }
+
+  // #567 / #570 copilot-sculpt (24px sculpted dark-velvet card + 3D recessed matte wells)
+  if (skin.arch === "copilot-sculpt") {
+    const wellStyle = {
+      backgroundColor: skin.subBg,
+      border: "1px solid rgba(255,255,255,0.06)",
+      boxShadow: "inset 0 2px 5px rgba(0,0,0,0.45)",
+    }
+    return (
+      <article
+        {...interactiveProps}
+        style={{
+          ...cardStyle,
+          borderRadius: "24px",
+          boxShadow: "inset 0 1px 0 rgba(255,255,255,0.12), 0 18px 40px -14px rgba(0,0,0,0.7)",
+        }}
+        className="group relative flex flex-1 min-w-0 cursor-pointer flex-col gap-3 p-[18px] select-none transition-transform duration-150 hover:-translate-y-0.5"
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              {etchedIso}
+              <h3 className="truncate text-[15px] font-bold tracking-tight" style={{ color: skin.fg }}>
+                {node.name}
+              </h3>
+            </div>
+            <div className="tnum mt-1 text-[9.8px]" style={{ color: skin.muted }}>
+              {node.os ? distroShort(node.os) : "等待上报"} · {node.cpu_cores}C · 月 {compactBytes(mUsed, base)}
+            </div>
+          </div>
+          <div className="shrink-0 text-right">
+            <div className="flex items-center justify-end gap-1">
+              {shareBtn}
+              <span
+                className="tnum text-[28px] font-bold leading-none"
+                style={{ backgroundImage: gradPrimary, WebkitBackgroundClip: "text", backgroundClip: "text", color: "transparent" }}
+              >
+                {remainPct !== null ? `${remainPct}%` : "—"}
+              </span>
+            </div>
+            <div className="tnum mt-1 text-[9.5px] font-semibold" style={{ color: statusColor }}>
+              ● {uptimeText}
+            </div>
+          </div>
+        </div>
+        <RemarkPills node={node} />
+        {routeUnlockBlock}
+
+        <div
+          className={cn("tnum grid grid-cols-3 gap-2.5 rounded-[16px] px-3 py-2.5", isDown && "opacity-35 blur-[2px]")}
+          style={wellStyle}
+        >
+          {(
+            [
+              ["CPU", cpuPct, skin.okHex],
+              ["MEM", memUsedPct, skin.accent],
+              ["DSK", diskPct, "#94a3b8"],
+            ] as [string, number | null, string][]
+          ).map(([k, v, c]) => (
+            <div key={k}>
+              <div className="mb-1 flex justify-between text-[9.5px]">
+                <span style={{ color: skin.muted }}>{k}</span>
+                <strong>{v !== null ? `${Math.round(v)}%` : "—"}</strong>
+              </div>
+              <div className="h-[5px] overflow-hidden rounded-full" style={{ backgroundColor: skin.trackBg }}>
+                <div
+                  className="h-full rounded-full"
+                  style={{ width: `${Math.max(5, v ?? 0)}%`, backgroundColor: c, boxShadow: "inset 0 1px 0 rgba(255,255,255,0.4)" }}
+                />
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <div className={cn("rounded-[16px] px-3.5 py-3", isDown && "opacity-35 blur-[2px]")} style={wellStyle}>
+          {renderTripleTelemetry()}
+        </div>
+        {quietAtelierFoot}
+        {offlineOverlay}
+      </article>
+    )
+  }
+
+  // #587 exec-monolith-1col (Stealth obsidian 1-col executive row with top silver rim + 2.8px white orbital ring)
+  if (skin.arch === "exec-monolith-1col") {
+    return (
+      <article
+        {...interactiveProps}
+        style={{
+          ...cardStyle,
+          borderRadius: "14px",
+          borderTopColor: "rgba(255,255,255,0.22)",
+          boxShadow: "0 14px 32px -14px rgba(0,0,0,0.85)",
+        }}
+        className="group relative grid flex-1 min-w-0 cursor-pointer grid-cols-1 items-center gap-4 overflow-hidden px-5 py-3.5 select-none transition-transform duration-150 hover:-translate-y-0.5 lg:grid-cols-[52px_1.1fr_1.1fr_1.55fr]"
+      >
+        <div
+          className="pointer-events-none absolute top-4 bottom-4 left-0 w-[2.5px] rounded-r-full"
+          style={{ background: "linear-gradient(180deg, #ffffff, #64748b)" }}
+        />
+        <div className={cn("hidden lg:flex lg:justify-center", isDown && "opacity-35 blur-[2px]")}>
+          <StudioRing pctVal={remainPct} size={46} stroke={2.8} track={skin.trackBg} fill="#ffffff" fg="#ffffff" label="" />
+        </div>
+        <div className="flex min-w-0 flex-col gap-1">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              {etchedIso}
+              <h3 className="truncate text-[15px] font-bold tracking-tight text-white">{node.name}</h3>
+              <span className="tnum shrink-0 text-[10px] font-semibold" style={{ color: statusColor }}>
+                ● {uptimeText}
+              </span>
+            </div>
+            {shareBtn}
+          </div>
+          <div className="tnum flex flex-wrap items-center gap-2 text-[10px]" style={{ color: skin.muted }}>
+            <span>{node.os ? distroShort(node.os) : "等待上报"} · {node.cpu_cores}C</span>
+            {priceTag && <span>{priceTag}</span>}
+            {remTag && <strong className="text-slate-200">{remTag}</strong>}
+            {showBilling && <span>{expiryTag}</span>}
+          </div>
+          <RemarkPills node={node} />
+          {routeUnlockBlock}
+        </div>
+        <div className={cn("tnum grid grid-cols-3 gap-3", isDown && "opacity-35 blur-[2px]")}>
+          {(
+            [
+              ["CPU", cpuPct],
+              ["MEM", memUsedPct],
+              ["DSK", diskPct],
+            ] as [string, number | null][]
+          ).map(([k, v]) => (
+            <div key={k}>
+              <div className="flex justify-between text-[9.5px]">
+                <span style={{ color: skin.muted }}>{k}</span>
+                <strong className="text-white">{v !== null ? `${Math.round(v)}%` : "—"}</strong>
+              </div>
+              <div className="mt-1.5 h-[2.5px] overflow-hidden rounded-full" style={{ backgroundColor: "rgba(255,255,255,0.10)" }}>
+                <div className="h-full bg-white" style={{ width: `${Math.max(4, v ?? 0)}%` }} />
+              </div>
+            </div>
+          ))}
+        </div>
+        <div
+          className={cn("min-w-0 lg:border-l lg:pl-5", isDown && "opacity-35 blur-[2px]")}
+          style={{ borderColor: skin.rowBorder }}
+        >
+          {renderTripleTelemetry()}
+        </div>
+        {offlineOverlay}
+      </article>
+    )
+  }
+
   // ===== 7. capsule-rings (#06, #47) & 8. capsule-bars (#39, #43) =====
   const isRings = skin.arch === "capsule-rings"
   return (
