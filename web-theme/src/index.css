@@ -1633,6 +1633,37 @@
   --qv-heat-4: #99f6e4;
 }
 
+/* 18 Handpicked Curated Studio Skins (#29–#97): intrinsic light/dark canvas & glass harmonization */
+[data-studio="1"][data-studio-tone="dark"],
+.dark[data-studio="1"][data-studio-tone="dark"] {
+  color-scheme: dark;
+}
+[data-studio="1"][data-studio-tone="light"],
+.dark[data-studio="1"][data-studio-tone="light"] {
+  color-scheme: light;
+}
+[data-studio="1"] body,
+.dark[data-studio="1"] body {
+  background: var(--studio-bg, var(--background)) !important;
+  background-attachment: fixed !important;
+  color: var(--foreground) !important;
+}
+[data-studio="1"] .surface,
+.dark[data-studio="1"] .surface {
+  background: var(--studio-card, var(--card));
+  border-color: var(--studio-border, var(--border));
+  color: var(--foreground);
+}
+[data-studio="1"][data-layout="s61"] .surface,
+[data-studio="1"][data-layout="s69"] .surface {
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+}
+[data-studio="1"][data-studio-tone="dark"] [aria-label="关键链路监控"] .rounded-full.border {
+  background-color: var(--studio-sub, rgba(255, 255, 255, 0.05)) !important;
+  border-color: var(--studio-border, rgba(255, 255, 255, 0.1)) !important;
+}
+
 /* Frosted-Glass Wallpaper Workshop (active ONLY when valid wallpaper_url is set).
  * Placed last and scoped across [data-layout] & .dark[data-layout] so wallpaper_url,
  * card_opacity, and wallpaper_blur apply identically across ALL 7 layouts in Light & Dark modes. */

@@ -14,7 +14,9 @@ import {
 } from "./api"
 import {
   DEFAULT_CONFIG,
+  getStudioSkin,
   hasAnyHoverSection,
+  isStudioSkin,
   isValidWallpaperUrl,
   LAYOUTS,
   LEGACY_SKIN_MAP,
@@ -22,7 +24,9 @@ import {
   normalizeConfig,
   PALETTES_BY_LAYOUT,
   sanitizeCustomCss,
+  STUDIO_SKINS,
   type LayoutId,
+  type LegacyLayoutId,
   type PaletteId,
   type PlaceholderColor,
   type SkinId,
@@ -798,7 +802,7 @@ describe("v5.2.0 live FX, annual/daily billing, traffic reset countdown & chart 
 
 describe("7x6 layout & palette engine, placeholder probe, customizable hover & safe custom_css", () => {
   it("normalizes all 7 layouts x 6 palettes (42 non-repetitive combinations) and rejects invalid values", () => {
-    const layouts: LayoutId[] = ["bento", "nezha", "komari", "terminal", "glass", "editorial", "quitaview"]
+    const layouts: LegacyLayoutId[] = ["bento", "nezha", "komari", "terminal", "glass", "editorial", "quitaview"]
     const palettes: PaletteId[] = ["p1", "p2", "p3", "p4", "p5", "p6"]
 
     expect(LAYOUTS.map((l) => l.id)).toEqual(layouts)
@@ -1065,5 +1069,28 @@ describe("7x6 layout & palette engine, placeholder probe, customizable hover & s
       .filter((entry): entry is { type: string; label: string } => entry.type === "title")
       .map((entry) => entry.label)
     expect(titles).toEqual(["布局主题与配色", "探测微条与假卡片", "悬浮浮窗内容", "背景与自定义样式"])
+  })
+
+  it("registers all 18 curated Studio Skins cleanly in config and theme.json", () => {
+    expect(STUDIO_SKINS).toHaveLength(18)
+    const ids = new Set(STUDIO_SKINS.map((s) => s.id))
+    const names = new Set(STUDIO_SKINS.map((s) => s.name))
+    expect(ids.size).toBe(18)
+    expect(names.size).toBe(18)
+
+    const layoutField = themeManifest.config.find((entry) => "key" in entry && entry.key === "layout")
+    expect(layoutField).toBeDefined()
+    const options =
+      layoutField && "options" in layoutField && Array.isArray(layoutField.options) ? layoutField.options : []
+    const optionValues = new Set(options.map((o) => o.value))
+
+    for (const skin of STUDIO_SKINS) {
+      expect(isStudioSkin(skin.id)).toBe(true)
+      expect(getStudioSkin(skin.id)).toBe(skin)
+      expect(optionValues.has(skin.id)).toBe(true)
+      expect(normalizeConfig({ layout: skin.id }).layout).toBe(skin.id)
+    }
+    expect(isStudioSkin("bento")).toBe(false)
+    expect(getStudioSkin("bento")).toBeNull()
   })
 })

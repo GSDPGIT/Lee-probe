@@ -14,7 +14,9 @@ import {
   type PublicPushMonitor,
 } from "@/lib/api"
 import {
+  getStudioSkin,
   hasAnyHoverSection,
+  isStudioSkin,
   isValidWallpaperUrl,
   LAYOUT_IDS,
   layoutPaletteToLegacySkin,
@@ -25,8 +27,10 @@ import {
   PALETTES_BY_LAYOUT,
   sanitizeCustomCss,
   SKIN_IDS,
+  STUDIO_SKINS,
   type HoverPanoramaConfig,
   type LayoutId,
+  type LegacyLayoutId,
   type PaletteId,
   type SkinId,
   type TargetCurrency,
@@ -249,10 +253,68 @@ function useTriTheme() {
   return [pref, changeTheme] as const
 }
 
+const STUDIO_CSS_VARS = [
+  "--background",
+  "--foreground",
+  "--card",
+  "--card-foreground",
+  "--popover",
+  "--secondary",
+  "--secondary-foreground",
+  "--muted",
+  "--muted-foreground",
+  "--accent",
+  "--accent-foreground",
+  "--border",
+  "--ring",
+  "--brand",
+  "--online",
+  "--danger",
+  "--bar-track",
+  "--radius",
+  "--studio-bg",
+  "--studio-card",
+  "--studio-border",
+  "--studio-sub",
+] as const
+
 function applyLayoutPaletteDom(layout: LayoutId, palette: PaletteId) {
-  document.documentElement.dataset.layout = layout
-  document.documentElement.dataset.palette = palette
-  document.documentElement.dataset.skin = layoutPaletteToLegacySkin(layout, palette)
+  const root = document.documentElement
+  root.dataset.layout = layout
+  root.dataset.palette = palette
+  root.dataset.skin = layoutPaletteToLegacySkin(layout, palette)
+
+  const studio = getStudioSkin(layout)
+  if (studio) {
+    root.dataset.studio = "1"
+    root.dataset.studioTone = studio.dark ? "dark" : "light"
+    root.style.setProperty("--background", studio.pageBg)
+    root.style.setProperty("--foreground", studio.fg)
+    root.style.setProperty("--card", studio.cardSolid)
+    root.style.setProperty("--card-foreground", studio.fg)
+    root.style.setProperty("--popover", studio.cardSolid)
+    root.style.setProperty("--secondary", studio.subBg)
+    root.style.setProperty("--secondary-foreground", studio.fg)
+    root.style.setProperty("--muted", studio.subBg)
+    root.style.setProperty("--muted-foreground", studio.muted)
+    root.style.setProperty("--accent", studio.subBg)
+    root.style.setProperty("--accent-foreground", studio.fg)
+    root.style.setProperty("--border", studio.border)
+    root.style.setProperty("--ring", studio.accent)
+    root.style.setProperty("--brand", studio.accent)
+    root.style.setProperty("--online", studio.okHex)
+    root.style.setProperty("--danger", studio.offHex)
+    root.style.setProperty("--bar-track", studio.trackBg)
+    root.style.setProperty("--radius", studio.sharp ? "0.375rem" : studio.glass ? "1.125rem" : "0.875rem")
+    root.style.setProperty("--studio-bg", studio.bgCss)
+    root.style.setProperty("--studio-card", studio.cardBg)
+    root.style.setProperty("--studio-border", studio.border)
+    root.style.setProperty("--studio-sub", studio.subBg)
+  } else {
+    delete root.dataset.studio
+    delete root.dataset.studioTone
+    for (const k of STUDIO_CSS_VARS) root.style.removeProperty(k)
+  }
 }
 
 function useLayoutPalette(siteLayout: LayoutId, sitePalette: PaletteId) {
@@ -339,7 +401,7 @@ function useLayoutPalette(siteLayout: LayoutId, sitePalette: PaletteId) {
 }
 
 /** Tiny wireframe glyph giving each of the 6 layouts an instant visual signature in the selector. */
-function LayoutMiniGlyph({ layout }: { layout: LayoutId }) {
+function LayoutMiniGlyph({ layout }: { layout: LegacyLayoutId }) {
   switch (layout) {
     case "nezha":
       return (
@@ -427,6 +489,7 @@ function LayoutPaletteSwitcher({
 }) {
   const { t } = useI18n()
   const [open, setOpen] = useState(false)
+  const [tab, setTab] = useState<"studio" | "classic">(() => (isStudioSkin(activeLayout) ? "studio" : "studio"))
   const boxRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -445,15 +508,21 @@ function LayoutPaletteSwitcher({
     }
   }, [open])
 
-  const palettes = PALETTES_BY_LAYOUT[activeLayout]
+  const activeStudio = getStudioSkin(activeLayout)
+  const legacyLayout: LegacyLayoutId = isStudioSkin(activeLayout) ? "bento" : activeLayout
+  const palettes = PALETTES_BY_LAYOUT[legacyLayout]
   const activePaletteMeta = palettes.find((p) => p.id === activePalette) ?? palettes[0]
-  const activeLayoutMeta = LAYOUTS.find((l) => l.id === activeLayout) ?? LAYOUTS[0]
+  const activeLayoutMeta = LAYOUTS.find((l) => l.id === legacyLayout) ?? LAYOUTS[0]
+  const btnSwatch: [string, string, string] = activeStudio ? activeStudio.swatch : [...activePaletteMeta.swatch]
+  const btnTitle = activeStudio
+    ? `${t("skinTitle")} · ${activeStudio.name}`
+    : `${t("skinTitle")} · ${activeLayoutMeta.name} / ${activePaletteMeta.name}`
 
   return (
     <div ref={boxRef} className="relative">
       <button
         type="button"
-        title={`${t("skinTitle")} · ${activeLayoutMeta.name} / ${activePaletteMeta.name}`}
+        title={btnTitle}
         aria-label={t("skinTitle")}
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
@@ -463,11 +532,11 @@ function LayoutPaletteSwitcher({
         <span className="inline-flex items-center -space-x-1">
           <span
             className="size-2 rounded-full ring-1 ring-black/15 dark:ring-white/25"
-            style={{ background: activePaletteMeta.swatch[1] }}
+            style={{ background: btnSwatch[1] }}
           />
           <span
             className="size-2 rounded-full ring-1 ring-black/15 dark:ring-white/25"
-            style={{ background: activePaletteMeta.swatch[2] }}
+            style={{ background: btnSwatch[2] }}
           />
         </span>
       </button>
@@ -476,15 +545,31 @@ function LayoutPaletteSwitcher({
         <div
           role="dialog"
           aria-label="布局主题与配色选择"
-          className="surface fixed right-3 top-14 z-50 w-[min(24rem,calc(100vw-1.5rem))] space-y-3 p-3 shadow-xl sm:absolute sm:right-0 sm:top-10"
+          className="surface fixed right-3 top-14 z-50 w-[min(27rem,calc(100vw-1.5rem))] space-y-3 p-3 shadow-xl sm:absolute sm:right-0 sm:top-10"
           style={{ backgroundColor: "var(--popover)" }}
         >
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5">
-              <span className="text-xs font-semibold text-foreground">布局主题与配色</span>
-              <span className="rounded bg-muted px-1.5 py-px text-[10px] font-medium text-muted-foreground">
-                6×6
-              </span>
+            <div className="inline-flex items-center gap-1 rounded-lg border border-border/70 bg-muted/50 p-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setTab("studio")}
+                className={cn(
+                  "rounded-md px-2.5 py-1 font-semibold transition-colors",
+                  tab === "studio" ? "bg-card text-foreground shadow-2xs" : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                精选 18 套
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab("classic")}
+                className={cn(
+                  "rounded-md px-2.5 py-1 font-semibold transition-colors",
+                  tab === "classic" ? "bg-card text-foreground shadow-2xs" : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                经典 7×6
+              </button>
             </div>
             {isCustom && (
               <button
@@ -497,74 +582,124 @@ function LayoutPaletteSwitcher({
             )}
           </div>
 
-          {/* 6 Layout Themes (2x3 visual selector grid) */}
-          <div className="space-y-1.5">
-            <div className="text-[10.5px] font-medium text-muted-foreground">布局架构 (6 套独立结构)</div>
-            <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
-              {LAYOUTS.map((l) => {
-                const selected = activeLayout === l.id
-                return (
-                  <button
-                    key={l.id}
-                    type="button"
-                    aria-pressed={selected}
-                    onClick={() => onSelectLayout(l.id)}
-                    title={`${l.name} · ${l.desc}`}
-                    className={cn(
-                      "flex flex-col gap-1 rounded-lg border p-2 text-left transition-all",
-                      selected
-                        ? "border-brand bg-brand/10 ring-1 ring-brand/40"
-                        : "border-border/70 bg-card/60 hover:border-brand/40 hover:bg-accent/60",
-                    )}
-                  >
-                    <div className="flex items-center justify-between gap-1.5">
-                      <span className="truncate text-[11.5px] font-semibold text-foreground">{l.name}</span>
-                      <LayoutMiniGlyph layout={l.id} />
-                    </div>
-                    <span className="truncate text-[9.5px] text-muted-foreground">{l.enName}</span>
-                  </button>
-                )
-              })}
+          {tab === "studio" ? (
+            <div className="max-h-[24rem] space-y-1.5 overflow-y-auto pr-0.5">
+              <div className="flex items-center justify-between text-[10.5px] text-muted-foreground">
+                <span>18 套独立定制皮肤（一键切换）</span>
+                {activeStudio && <span className="truncate font-semibold text-foreground">{activeStudio.num}</span>}
+              </div>
+              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                {STUDIO_SKINS.map((s) => {
+                  const selected = activeLayout === s.id
+                  return (
+                    <button
+                      key={s.id}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => onSelectLayout(s.id)}
+                      title={`${s.name} · ${s.desc}`}
+                      className={cn(
+                        "flex items-center gap-2 rounded-lg border px-2 py-1.5 text-left transition-all",
+                        selected
+                          ? "border-brand bg-brand/10 ring-1 ring-brand/40"
+                          : "border-border/70 bg-card/60 hover:border-brand/40 hover:bg-accent/60",
+                      )}
+                    >
+                      <span
+                        className="flex size-7 shrink-0 items-end justify-center gap-[2px] rounded-md border border-white/15 p-1"
+                        style={{ backgroundColor: s.swatch[0] }}
+                      >
+                        <span className="h-[42%] w-[2.5px] rounded-full opacity-45" style={{ backgroundColor: s.swatch[1] }} />
+                        <span className="h-[72%] w-[2.5px] rounded-full opacity-80" style={{ backgroundColor: s.swatch[1] }} />
+                        <span className="h-full w-[2.5px] rounded-full" style={{ backgroundColor: s.swatch[2] }} />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-center gap-1">
+                          <span className="tnum text-[9.5px] font-bold text-brand">{s.num}</span>
+                          <span className="truncate text-[11px] font-semibold text-foreground">{s.shortName}</span>
+                        </span>
+                        <span className="block truncate text-[9.5px] text-muted-foreground">
+                          {s.dark ? "深色" : "浅色"} · {s.desc}
+                        </span>
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
             </div>
-          </div>
+          ) : (
+            <>
+              <div className="space-y-1.5">
+                <div className="text-[10.5px] font-medium text-muted-foreground">经典布局架构 (7 套)</div>
+                <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+                  {LAYOUTS.map((l) => {
+                    const selected = activeLayout === l.id
+                    return (
+                      <button
+                        key={l.id}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() => onSelectLayout(l.id)}
+                        title={`${l.name} · ${l.desc}`}
+                        className={cn(
+                          "flex flex-col gap-1 rounded-lg border p-2 text-left transition-all",
+                          selected
+                            ? "border-brand bg-brand/10 ring-1 ring-brand/40"
+                            : "border-border/70 bg-card/60 hover:border-brand/40 hover:bg-accent/60",
+                        )}
+                      >
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="truncate text-[11.5px] font-semibold text-foreground">{l.name}</span>
+                          <LayoutMiniGlyph layout={l.id} />
+                        </div>
+                        <span className="truncate text-[9.5px] text-muted-foreground">{l.enName}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
 
-          {/* 6 Palettes for Active Layout (2x3 swatch grid) */}
-          <div className="space-y-1.5 border-t border-border/70 pt-2.5">
-            <div className="flex items-center justify-between gap-2 text-[10.5px] text-muted-foreground">
-              <span className="font-medium">{activeLayoutMeta.name} · 专属配色</span>
-              <span className="truncate text-[10px] text-foreground/80">{activePaletteMeta.name}</span>
-            </div>
-            <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
-              {palettes.map((p) => {
-                const selected = activePalette === p.id
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    aria-pressed={selected}
-                    onClick={() => onSelectPalette(p.id)}
-                    className={cn(
-                      "flex items-center justify-between gap-1.5 rounded-lg border px-2 py-1.5 text-left transition-all",
-                      selected
-                        ? "border-brand bg-brand/10 ring-1 ring-brand/40"
-                        : "border-border/70 bg-card/60 hover:border-brand/40 hover:bg-accent/60",
-                    )}
-                  >
-                    <span className="truncate text-[11px] font-medium text-foreground">{p.name}</span>
-                    <span className="inline-flex shrink-0 items-center -space-x-1">
-                      {p.swatch.map((hex, i) => (
-                        <span
-                          key={i}
-                          className="size-2.5 rounded-full ring-1 ring-black/15 dark:ring-white/20"
-                          style={{ background: hex }}
-                        />
-                      ))}
-                    </span>
-                  </button>
-                )
-              })}
-            </div>
-          </div>
+              <div className="space-y-1.5 border-t border-border/70 pt-2.5">
+                <div className="flex items-center justify-between gap-2 text-[10.5px] text-muted-foreground">
+                  <span className="font-medium">{activeLayoutMeta.name} · 专属配色</span>
+                  <span className="truncate text-[10px] text-foreground/80">{activePaletteMeta.name}</span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+                  {palettes.map((p) => {
+                    const selected = !activeStudio && activePalette === p.id
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() => {
+                          if (activeStudio) onSelectLayout(legacyLayout)
+                          onSelectPalette(p.id)
+                        }}
+                        className={cn(
+                          "flex items-center justify-between gap-1.5 rounded-lg border px-2 py-1.5 text-left transition-all",
+                          selected
+                            ? "border-brand bg-brand/10 ring-1 ring-brand/40"
+                            : "border-border/70 bg-card/60 hover:border-brand/40 hover:bg-accent/60",
+                        )}
+                      >
+                        <span className="truncate text-[11px] font-medium text-foreground">{p.name}</span>
+                        <span className="inline-flex shrink-0 items-center -space-x-1">
+                          {p.swatch.map((hex, i) => (
+                            <span
+                              key={i}
+                              className="size-2.5 rounded-full ring-1 ring-black/15 dark:ring-white/20"
+                              style={{ background: hex }}
+                            />
+                          ))}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            </>
+          )}
         </div>
       )}
     </div>
@@ -1492,39 +1627,56 @@ export function App() {
                 </button>
               </div>
             ) : activeView === "grid" ? (
-              <div
-                className={cn(
-                  "grid items-stretch",
-                  activeLayout === "quitaview"
+              (() => {
+                const activeStudio = getStudioSkin(activeLayout)
+                const isHairline = activeStudio?.gridMode === "grid-hairline"
+                const gridClasses = activeStudio
+                  ? activeStudio.gridMode === "grid-1"
+                    ? "grid-cols-1 gap-3"
+                    : activeStudio.gridMode === "grid-2"
+                      ? "grid-cols-1 gap-4 lg:grid-cols-2"
+                      : isHairline
+                        ? "grid-cols-1 gap-px overflow-hidden rounded-xl border sm:grid-cols-2 xl:grid-cols-3"
+                        : "grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-3"
+                  : activeLayout === "quitaview"
                     ? "gap-4 sm:grid-cols-2 xl:grid-cols-3"
-                    : "gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4",
-                )}
-              >
-                {filteredNodes.map((n) => (
-                  <NodeCard
-                    key={n.id}
-                    node={n}
-                    layout={activeLayout}
-                    showBilling={config.show_billing}
-                    showCardRoutes={config.card_show_routes}
-                    showCardUnlocks={config.card_show_unlocks}
-                    showSla={config.show_sla}
-                    slaStyle={config.sla_style}
-                    slaStripBars={config.sla_strip_bars}
-                    targetCurrency={config.target_currency}
-                    focusProbes={focusProbes[String(n.id)]}
-                    pushMonitors={pushMonitorsByNode.get(n.id)}
-                    probeStripBars={config.probe_strip_bars}
-                    pushStripBars={config.push_strip_bars}
-                    probePlaceholder={config}
-                    onOpen={openNode}
-                    onShare={openShare}
-                    onWarmDetail={warmDetail}
-                    onHoverEnter={hoverEnabled ? handleCardHoverEnter : undefined}
-                    onHoverLeave={hoverEnabled ? handleCardHoverLeave : undefined}
-                  />
-                ))}
-              </div>
+                    : "gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
+                return (
+                  <div
+                    className={cn("grid items-stretch", gridClasses)}
+                    style={
+                      isHairline && activeStudio
+                        ? { background: activeStudio.border, borderColor: activeStudio.border }
+                        : undefined
+                    }
+                  >
+                    {filteredNodes.map((n) => (
+                      <NodeCard
+                        key={n.id}
+                        node={n}
+                        layout={activeLayout}
+                        showBilling={config.show_billing}
+                        showCardRoutes={config.card_show_routes}
+                        showCardUnlocks={config.card_show_unlocks}
+                        showSla={config.show_sla}
+                        slaStyle={config.sla_style}
+                        slaStripBars={config.sla_strip_bars}
+                        targetCurrency={config.target_currency}
+                        focusProbes={focusProbes[String(n.id)]}
+                        pushMonitors={pushMonitorsByNode.get(n.id)}
+                        probeStripBars={config.probe_strip_bars}
+                        pushStripBars={config.push_strip_bars}
+                        probePlaceholder={config}
+                        onOpen={openNode}
+                        onShare={openShare}
+                        onWarmDetail={warmDetail}
+                        onHoverEnter={hoverEnabled ? handleCardHoverEnter : undefined}
+                        onHoverLeave={hoverEnabled ? handleCardHoverLeave : undefined}
+                      />
+                    ))}
+                  </div>
+                )
+              })()
             ) : activeView === "map" ? (
               MapComp ? (
                 <MapComp

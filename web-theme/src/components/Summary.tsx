@@ -1,6 +1,6 @@
 import { useId } from "preact/hooks"
 import { speedHistory, type Node } from "@/lib/api"
-import type { LayoutId, TargetCurrency } from "@/lib/config"
+import { getStudioSkin, type LayoutId, type TargetCurrency } from "@/lib/config"
 import {
   IconActivity,
   IconArrowDown,
@@ -101,11 +101,17 @@ export function Summary({
   const circ = 2 * Math.PI * 15
   const dashOffset = circ * (1 - onlinePct / 100)
 
-  const isEditorial = layout === "editorial"
-  const isTerminal = layout === "terminal"
-  const isNezha = layout === "nezha"
-  const isQuitaview = layout === "quitaview"
-  const isRound = layout === "komari" || layout === "glass"
+  const studioSkin = getStudioSkin(layout)
+  const isEditorial = layout === "editorial" || studioSkin?.arch === "linear-cell"
+  const isTerminal = layout === "terminal" || studioSkin?.arch === "terminal-hud"
+  const isNezha = layout === "nezha" || studioSkin?.arch === "noc-rail"
+  const isQuitaview = layout === "quitaview" || studioSkin?.arch === "blade-wide"
+  const isRound =
+    layout === "komari" ||
+    layout === "glass" ||
+    studioSkin?.arch === "capsule-rings" ||
+    studioSkin?.arch === "capsule-bars" ||
+    studioSkin?.arch === "vision-glass"
 
   const cardClass = (accentRail?: string) =>
     cn(

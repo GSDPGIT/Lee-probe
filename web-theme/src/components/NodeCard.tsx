@@ -1,7 +1,8 @@
 import { memo } from "@/lib/memo"
 import { useEffect, useRef, useState } from "preact/hooks"
 import type { FocusProbeItem, Node, PublicPushMonitor } from "@/lib/api"
-import type { LayoutId, ProbePlaceholderConfig, SlaStyle, TargetCurrency } from "@/lib/config"
+import { getStudioSkin, type LayoutId, type ProbePlaceholderConfig, type SlaStyle, type TargetCurrency } from "@/lib/config"
+import { StudioNodeCard } from "@/components/StudioNodeCard"
 import {
   BillingBadges,
   CountryFlag,
@@ -297,6 +298,34 @@ export function NodeCard({
 
   const [shown, setShown] = useState(node)
   if (near && shown !== node) setShown(node)
+
+  const studioSkin = getStudioSkin(layout)
+  if (studioSkin) {
+    return (
+      <div ref={ref} className="flex min-w-0">
+        <StudioNodeCard
+          node={shown}
+          skin={studioSkin}
+          showBilling={showBilling}
+          showCardRoutes={showCardRoutes}
+          showCardUnlocks={showCardUnlocks}
+          showSla={showSla}
+          slaStripBars={slaStripBars}
+          targetCurrency={targetCurrency}
+          focusProbes={focusProbes}
+          pushMonitors={pushMonitors}
+          probeStripBars={probeStripBars}
+          pushStripBars={pushStripBars}
+          probePlaceholder={probePlaceholder}
+          onOpen={onOpen}
+          onShare={onShare}
+          onWarmDetail={onWarmDetail}
+          onHoverEnter={onHoverEnter}
+          onHoverLeave={onHoverLeave}
+        />
+      </div>
+    )
+  }
 
   return (
     <div ref={ref} className="flex min-w-0">
@@ -1179,8 +1208,6 @@ const LiveNodeCard = memo(function LiveNodeCard({
     const priceTag = showBilling && node.price > 0 ? `${money(node.price, node.currency)}/${cycleShort(node.billing_cycle)}` : null
     const remTag = remVal !== null && remVal > 0 ? `剩 ${shortMoney(remVal, targetCurrency)}` : null
     const expiryTag = daysLeft === null ? "∞" : daysLeft < 0 ? "已到期" : `${daysLeft}天`
-    const gradId = `qv-bar-grad-${node.id}`
-    const failGradId = `qv-bar-fail-${node.id}`
 
     return (
       <article
@@ -1361,54 +1388,39 @@ const LiveNodeCard = memo(function LiveNodeCard({
               <div className="tnum mt-0.5 text-[9.5px] text-muted-foreground/80">{leftSub}</div>
             </div>
 
-            {/* 24 rounded gradient vertical bars: dark charcoal left -> glowing crisp white right */}
-            <div className="flex min-w-0 items-end self-stretch pb-0.5">
-              <svg
-                viewBox="0 0 192 44"
-                preserveAspectRatio="none"
-                shapeRendering="geometricPrecision"
-                className="h-[44px] w-full overflow-visible"
-                aria-hidden="true"
-              >
-                <defs>
-                  <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="var(--qv-bar-top)" />
-                    <stop offset="100%" stopColor="var(--qv-bar-bot)" />
-                  </linearGradient>
-                  <linearGradient id={failGradId} x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="var(--danger)" stopOpacity="0.9" />
-                    <stop offset="100%" stopColor="var(--danger)" stopOpacity="0.35" />
-                  </linearGradient>
-                </defs>
-                {rawBars.map((b, i) => {
-                  const progress = i / (barSlots - 1)
-                  const ramp = 0.14 + Math.pow(progress, 1.6) * 0.86
-                  const h =
-                    b.ms === null
-                      ? 4
-                      : !b.ok
-                        ? 34
-                        : Math.round(7 + ((b.ms - minMs) / msSpan) * 33)
-                  const clampedH = Math.max(4, Math.min(42, h))
-                  const x = i * 8 + 1
-                  const y = 44 - clampedH
-                  const opacity =
-                    b.ms === null ? 0.14 : !b.ok ? 0.85 : Math.min(1, ramp * (0.68 + (clampedH / 42) * 0.36))
-                  return (
-                    <rect
-                      key={i}
-                      x={x}
-                      y={y}
-                      width="5.6"
-                      height={clampedH}
-                      rx="2"
-                      ry="2"
-                      fill={!b.ok ? `url(#${failGradId})` : `url(#${gradId})`}
-                      fillOpacity={opacity.toFixed(3)}
-                    />
-                  )
-                })}
-              </svg>
+            {/* 24 rounded gradient vertical bars: pure CSS Flexbox so gradient NEVER falls back to black */}
+            <div className="flex h-[44px] min-w-0 items-end gap-[2.5px] self-stretch pb-0.5" aria-hidden="true">
+              {rawBars.map((b, i) => {
+                const progress = i / (barSlots - 1)
+                const ramp = 0.16 + Math.pow(progress, 1.45) * 0.84
+                const hPct =
+                  b.ms === null
+                    ? 12
+                    : !b.ok
+                      ? 78
+                      : Math.round(18 + ((b.ms - minMs) / msSpan) * 80)
+                const clampedPct = Math.max(12, Math.min(98, hPct))
+                const opacity =
+                  b.ms === null ? 0.16 : !b.ok ? 0.88 : Math.min(1, ramp * (0.72 + (clampedPct / 100) * 0.34))
+                const glow =
+                  b.ok && b.ms !== null && progress > 0.65 && clampedPct > 48
+                    ? `0 0 ${Math.round(5 + progress * 8)}px rgba(255,255,255,${(0.18 + progress * 0.34).toFixed(2)})`
+                    : undefined
+                return (
+                  <div
+                    key={i}
+                    className="flex-1 rounded-t-[2.5px] rounded-b-[1px]"
+                    style={{
+                      height: `${clampedPct}%`,
+                      opacity: opacity.toFixed(3),
+                      background: !b.ok
+                        ? "linear-gradient(180deg, rgba(248,113,113,0.95) 0%, rgba(248,113,113,0.35) 100%)"
+                        : "linear-gradient(180deg, var(--qv-bar-top, #ffffff) 0%, var(--qv-bar-bot, rgba(218,220,232,0.42)) 100%)",
+                      boxShadow: glow,
+                    }}
+                  />
+                )
+              })}
             </div>
 
             <div className="min-w-0 text-right">

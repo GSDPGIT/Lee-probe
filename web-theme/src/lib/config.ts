@@ -1,16 +1,27 @@
 import { short as THEME_SHORT } from "../../theme.json"
 import { api } from "@/lib/api"
+import {
+  getStudioSkin,
+  isStudioSkin,
+  STUDIO_SKIN_IDS,
+  STUDIO_SKINS,
+  type StudioSkinDef,
+  type StudioSkinId,
+} from "@/lib/studioSkins"
+
+export { getStudioSkin, isStudioSkin, STUDIO_SKIN_IDS, STUDIO_SKINS, type StudioSkinDef, type StudioSkinId }
 
 export type ViewMode = "grid" | "compact" | "table" | "matrix" | "map"
 export type TargetCurrency = "CNY" | "USD" | "EUR" | "HKD" | "JPY" | "GBP"
-export type LayoutId = "bento" | "nezha" | "komari" | "terminal" | "glass" | "editorial" | "quitaview"
+export type LegacyLayoutId = "bento" | "nezha" | "komari" | "terminal" | "glass" | "editorial" | "quitaview"
+export type LayoutId = LegacyLayoutId | StudioSkinId
 export type PaletteId = "p1" | "p2" | "p3" | "p4" | "p5" | "p6"
 export type SkinId = "aurora" | "crystal" | "cyber" | "terminal" | "bento" | "obsidian" | "lumina"
 export type PlaceholderColor = "red" | "green" | "amber" | "blue" | "cyan" | "violet" | "muted"
 export type SlaStyle = "probe_match" | "classic" | "pill_bar" | "dots" | "heatmap" | "badge_only"
 
 export type LayoutMeta = {
-  id: LayoutId
+  id: LegacyLayoutId
   name: string
   enName: string
   desc: string
@@ -37,12 +48,12 @@ export const LAYOUTS: readonly LayoutMeta[] = [
   { id: "quitaview", name: "QUITAVIEW", enName: "QuitaView", desc: "原生黑曜石面板 · 双栏额度卡 + 荧光进度条" },
 ] as const
 
-export const LAYOUT_IDS = new Set<string>(LAYOUTS.map((l) => l.id))
+export const LAYOUT_IDS = new Set<string>([...LAYOUTS.map((l) => l.id), ...STUDIO_SKIN_IDS])
 export const PALETTE_IDS = new Set<string>(["p1", "p2", "p3", "p4", "p5", "p6"])
 export const PLACEHOLDER_COLORS = new Set<string>(["red", "green", "amber", "blue", "cyan", "violet", "muted"])
 export const SLA_STYLES = new Set<string>(["probe_match", "classic", "pill_bar", "dots", "heatmap", "badge_only"])
 
-export const PALETTES_BY_LAYOUT: Record<LayoutId, readonly PaletteMeta[]> = {
+export const PALETTES_BY_LAYOUT: Record<LegacyLayoutId, readonly PaletteMeta[]> = {
   bento: [
     { id: "p1", name: "极光靛蓝", swatch: ["#f4f6fb", "#3b82f6", "#10b981"] },
     { id: "p2", name: "奶油暖纸", swatch: ["#f7f3eb", "#d97745", "#5a8f69"] },
