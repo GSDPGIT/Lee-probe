@@ -4634,12 +4634,73 @@ impl Db {
     /// does not prevent the write or its storage.
     pub fn insert_pings(&self, node_id: i64, results: &[(i64, i64, i64)]) -> Result<()> {
         let conn = self.batched()?;
+        let mut assigned_stmt = conn.prepare_cached(
+            "SELECT t.chain
+             FROM ping_task t
+             JOIN ping_node pn ON pn.task_id = t.id
+             WHERE t.id = ?1 AND pn.node_id = ?2",
+        )?;
         let mut insert = conn.prepare_cached(
             "INSERT OR REPLACE INTO ping_record (node_id, task_id, ts, latency)
-             SELECT ?1, ?2, ?3, ?4
-             WHERE EXISTS (SELECT 1 FROM ping_node WHERE task_id = ?2 AND node_id = ?1)",
+             VALUES (?1, ?2, ?3, ?4)",
         )?;
-        for (task_id, ts, latency) in results {
+        let mut pm_read = conn.prepare_cached(
+            "SELECT alert_after, fail_streak, down_since FROM push_monitor WHERE id = ?1",
+        )?;
+        let mut pm_upd = conn.prepare_cached(
+            "UPDATE push_monitor
+             SET last_push_at = ?2, last_status = ?3, last_ping_ms = ?4, last_msg = ?5,
+                 down_since = ?6, fail_streak = ?7
+             WHERE id = ?1",
+        )?;
+        let mut pm_sample = conn.prepare_cached(
+            "INSERT OR REPLACE INTO push_sample (monitor_id, ts, ok, ping_ms, msg)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+        )?;
+        let mut pm_prune = conn.prepare_cached(
+            "DELETE FROM push_sample WHERE monitor_id = ?1 AND ts < ?2",
+        )?;
+
+        for &(task_id, ts, latency) in results {
+            let chain: Option<String> = assigned_stmt
+                .query_row(params![task_id, node_id], |r| r.get(0))
+                .optional()?;
+            let Some(chain) = chain else {
+                continue;
+            };
+            if let Some(pm_id) = chain
+                .trim()
+                .strip_prefix("push:")
+                .and_then(|s| s.trim().parse::<i64>().ok())
+            {
+                if let Some((alert_after, fail_streak, prev_down)) = pm_read
+                    .query_row([pm_id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))
+                    .optional()?
+                {
+                    let ok = latency >= 0;
+                    let status = if ok { "ok" } else { "fail" };
+                    let ping_ms = ok.then_some(latency);
+                    let msg = if ok { "AGENT_PROBE_OK" } else { "AGENT_PROBE_TIMEOUT" };
+                    let threshold = alert_after.max(1);
+                    let (next_streak, next_down) = if ok {
+                        (0, 0)
+                    } else {
+                        let s = fail_streak.saturating_add(1);
+                        let d = if prev_down > 0 {
+                            prev_down
+                        } else if s >= threshold {
+                            ts
+                        } else {
+                            0
+                        };
+                        (s, d)
+                    };
+                    pm_upd.execute(params![pm_id, ts, status, ping_ms, msg, next_down, next_streak])?;
+                    pm_sample.execute(params![pm_id, ts, i64::from(ok), ping_ms, msg])?;
+                    pm_prune.execute(params![pm_id, ts.saturating_sub(7 * 86_400)])?;
+                }
+                continue;
+            }
             insert.execute(params![node_id, task_id, ts, latency])?;
         }
         Ok(())
@@ -5510,11 +5571,15 @@ impl Db {
         let mut task_jitter: HashMap<i64, Option<i64>> = HashMap::new();
         {
             let mut stmt = conn.prepare_cached(
-                "SELECT id, name, kind, last_status, last_cert_days, last_jitter FROM ping_task ORDER BY sort, id",
+                "SELECT id, name, kind, last_status, last_cert_days, last_jitter, chain FROM ping_task ORDER BY sort, id",
             )?;
             let mut rows = stmt.query([])?;
             while let Some(r) = rows.next()? {
                 let id: i64 = r.get(0)?;
+                let chain: String = r.get(6)?;
+                if chain.trim().starts_with("push:") {
+                    continue;
+                }
                 if !full && !assigned_tasks.contains(&id) {
                     continue;
                 }
@@ -11424,5 +11489,54 @@ mod tests {
             .unwrap();
         assert_eq!(r5.name, "家庭→当前出口(PO0-HK)");
         assert_eq!(r5.node_id, None);
+    }
+
+    #[test]
+    fn agent_ping_relay_feeds_push_monitor_and_hides_from_matrix() {
+        let db = Db::open(":memory:").unwrap();
+        let src = db.add_node("PO0-HK", "HK").unwrap().0;
+        let dst = db.add_node("WAP-SG", "SG").unwrap().0;
+        let (pm_id, _) = db
+            .create_push_monitor(&PushMonitorInput {
+                name: "PO0HK→WAP-SG出口".into(),
+                group_name: "card".into(),
+                interval_secs: 60,
+                grace_secs: 60,
+                notify: true,
+                public: true,
+                node_id: Some(dst),
+                chain: "PO0-HK → WAP-SG".into(),
+                alert_after: 3,
+            })
+            .unwrap();
+        let task_id = db
+            .add_ping_task(
+                "PO0HK→WAP-SG",
+                "23.94.192.251",
+                60,
+                false,
+                &[src],
+                "icmp",
+                0,
+                "",
+                false,
+                &format!("push:{pm_id}"),
+            )
+            .unwrap();
+        let now = 1_770_000_600i64;
+        db.insert_pings(src, &[(task_id, now, 34)]).unwrap();
+
+        let pub_pms = db.public_push_monitors(now + 10, true, None).unwrap();
+        let hit = pub_pms.iter().find(|v| v["id"].as_i64() == Some(pm_id)).unwrap();
+        assert_eq!(hit["last_status"].as_str(), Some("ok"));
+        assert_eq!(hit["last_ping_ms"].as_i64(), Some(34));
+        assert_eq!(hit["node_id"].as_i64(), Some(dst));
+        assert_eq!(hit["samples"].as_array().unwrap().len(), 1);
+
+        let matrix = db.latency_matrix(1, true, now + 10).unwrap();
+        assert!(
+            matrix["tasks"].as_array().unwrap().iter().all(|t| t["id"].as_i64() != Some(task_id)),
+            "push:<id> relay tasks must stay out of the latency matrix"
+        );
     }
 }

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { Copy, GlobeLock, HeartPulse, Pencil, Play, Plus, RefreshCw, Terminal, Trash2 } from "lucide-react"
+import { Copy, GlobeLock, HeartPulse, Pencil, Play, Plus, RefreshCw, Sparkles, Terminal, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 
 import { AdvancedFold, Command, ConfirmDialog, copy, Field, OptionRow, Segments } from "@/components/common"
@@ -1109,6 +1109,47 @@ function PushMonitorSnippetPanel({
   )
 }
 
+type PushDisplayMode = "standard" | "card" | "active" | "exit"
+
+function parsePushDisplayMode(groupName?: string): { mode: PushDisplayMode; exitTag: string } {
+  const raw = (groupName || "").trim()
+  const lower = raw.toLowerCase()
+  if (lower === "card") return { mode: "card", exitTag: "" }
+  if (lower === "active") return { mode: "active", exitTag: "" }
+  if (lower.startsWith("exit:")) return { mode: "exit", exitTag: raw.slice(5).trim() }
+  return { mode: "standard", exitTag: "" }
+}
+
+function formatPushGroupName(mode: PushDisplayMode, exitTag: string): string {
+  if (mode === "card") return "card"
+  if (mode === "active") return "active"
+  if (mode === "exit") {
+    const tag = exitTag.trim()
+    return tag ? `exit:${tag}` : ""
+  }
+  return ""
+}
+
+function pushPlacementBadge(groupName?: string, nodeId?: number | null): { label: string; cls: string } | null {
+  const { mode, exitTag } = parsePushDisplayMode(groupName)
+  if (mode === "card") {
+    return { label: "仅卡片展示", cls: "border-violet-500/35 bg-violet-500/10 text-violet-700 dark:text-violet-300" }
+  }
+  if (mode === "active") {
+    return { label: "顶栏动态主出口", cls: "border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300" }
+  }
+  if (mode === "exit") {
+    return {
+      label: exitTag ? `顶栏备用 (${exitTag})` : "顶栏备用出口",
+      cls: "border-cyan-500/35 bg-cyan-500/10 text-cyan-700 dark:text-cyan-300",
+    }
+  }
+  if (nodeId != null) {
+    return { label: "顶栏 + 卡片", cls: "border-sky-500/35 bg-sky-500/10 text-sky-700 dark:text-sky-300" }
+  }
+  return { label: "仅顶栏展示", cls: "border-sky-500/35 bg-sky-500/10 text-sky-700 dark:text-sky-300" }
+}
+
 function PushMonitorDialog({
   initial,
   nodes,
@@ -1121,11 +1162,14 @@ function PushMonitorDialog({
   onSaved: (created?: PushMonitor) => void
 }) {
   const isEdit = typeof initial.id === "number"
+  const parsedMode = parsePushDisplayMode(initial.group_name)
   const [name, setName] = useState(initial.name ?? "")
-  const [intervalSecs, setIntervalSecs] = useState(String(initial.interval_secs ?? 300))
+  const [intervalSecs, setIntervalSecs] = useState(String(initial.interval_secs ?? 60))
   const [graceSecs, setGraceSecs] = useState(String(initial.grace_secs ?? 60))
   const [alertAfter, setAlertAfter] = useState(String(initial.alert_after ?? 3))
-  const [isPublic, setIsPublic] = useState(Boolean(initial.public))
+  const [isPublic, setIsPublic] = useState(isEdit ? Boolean(initial.public) : true)
+  const [displayMode, setDisplayMode] = useState<PushDisplayMode>(parsedMode.mode)
+  const [exitTag, setExitTag] = useState(parsedMode.exitTag)
   const [nodeId, setNodeId] = useState<number | null>(initial.node_id ?? null)
   const [chain, setChain] = useState(initial.chain ?? "")
   const [saving, setSaving] = useState(false)
@@ -1146,14 +1190,21 @@ function PushMonitorDialog({
     if (!Number.isInteger(aa) || aa < 1 || aa > 20) {
       return toast.error("连续失败告警阈值需填 1–20 之间的整数")
     }
+    if (displayMode === "card" && nodeId === null) {
+      return toast.error("「仅节点卡片展示」模式必须选择一个关联节点")
+    }
+    if (displayMode === "exit" && !exitTag.trim()) {
+      return toast.error("「顶栏备用出口」模式请填写出口匹配标签（如 PO0-HK 或 DMIT-MALIBU）")
+    }
     const cleanChain = chain.trim()
+    const nextGroupName = formatPushGroupName(displayMode, exitTag)
 
     setSaving(true)
     try {
       if (isEdit) {
         await updatePushMonitor(initial.id!, {
           name: cleanName,
-          ...(initial.group_name !== undefined ? { group_name: initial.group_name } : {}),
+          group_name: nextGroupName,
           interval_secs: iv,
           grace_secs: gr,
           ...(initial.notify !== undefined ? { notify: initial.notify } : {}),
@@ -1168,6 +1219,7 @@ function PushMonitorDialog({
       } else {
         const created = await createPushMonitor({
           name: cleanName,
+          group_name: nextGroupName,
           interval_secs: iv,
           grace_secs: gr,
           public: isPublic,
@@ -1180,6 +1232,7 @@ function PushMonitorDialog({
         onSaved({
           ...created,
           name: created.name || cleanName,
+          group_name: created.group_name ?? nextGroupName,
           interval_secs: created.interval_secs ?? iv,
           grace_secs: created.grace_secs ?? gr,
           public: created.public ?? isPublic,
@@ -1256,13 +1309,44 @@ function PushMonitorDialog({
 
           <OptionRow
             title="公开展示到首页"
-            hint="展示在首页顶部「关键链路监控」栏；若关联了节点，则同时展示为该节点卡片 60 格 E2E 细柱与详情页「端到端响应」Tab"
+            hint="开启后按下方「展示位置」呈现在首页顶部「关键链路监控」栏或对应节点卡片"
             toggle
           >
             <Switch checked={isPublic} onCheckedChange={setIsPublic} />
           </OptionRow>
 
-          <Field label="关联节点（可选）" hint="绑定到特定节点后，其端到端延迟历史将同步呈现于该节点卡片与详情页">
+          <Field
+            label="首页展示位置与模式"
+            hint="自由控制显示在顶部关键链路栏、仅显示在某张节点卡片，或开启顶栏活跃出口自动去重"
+          >
+            <Select value={displayMode} onValueChange={(v) => setDisplayMode(v as PushDisplayMode)}>
+              <SelectTrigger className="w-full" aria-label="展示位置与模式">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent position="popper">
+                <SelectItem value="standard">常驻顶部关键链路栏（若绑定节点则卡片同步显示）</SelectItem>
+                <SelectItem value="card">仅显示在关联节点卡片（不占顶部栏位置 · 推荐）</SelectItem>
+                <SelectItem value="active">顶部动态主出口（配合 ?title= 括号内标签自动去重备用出口）</SelectItem>
+                <SelectItem value="exit">顶部备用出口（主出口切到同标签时自动隐身）</SelectItem>
+              </SelectContent>
+            </Select>
+          </Field>
+
+          {displayMode === "exit" && (
+            <Field
+              label="备用出口匹配标签"
+              hint="需与动态主出口标题括号内文字一致，例如 PO0-HK、KFC-JP、PO0-US、DMIT-MALIBU"
+            >
+              <Input
+                maxLength={48}
+                value={exitTag}
+                onChange={(e) => setExitTag(e.target.value)}
+                placeholder="例如：PO0-HK 或 DMIT-MALIBU"
+              />
+            </Field>
+          )}
+
+          <Field label="关联节点（可选）" hint="绑定到特定节点后，微柱与 E2E 详情曲线将呈现在该节点卡片上">
             <Select
               value={nodeId === null ? "none" : String(nodeId)}
               onValueChange={(v) => setNodeId(v === "none" ? null : Number(v))}
@@ -1366,10 +1450,49 @@ function PushMonitorsFold({ site, nodes, isAdmin }: { site: string; nodes: Node[
       }
       onOpen={load}
     >
+      <div className="rounded-xl border border-sky-500/25 bg-sky-500/[0.04] p-3.5 text-xs leading-relaxed">
+        <div className="mb-2 flex items-center gap-1.5 font-semibold text-foreground">
+          <Sparkles className="size-3.5 text-sky-600 dark:text-sky-400" />
+          <span>配置指南：如何自助添加「顶部关键链路监控」与「节点卡片专属监控」</span>
+        </div>
+        <div className="grid gap-2.5 md:grid-cols-2">
+          <div className="space-y-1 rounded-lg border bg-background/70 p-2.5">
+            <div className="font-medium text-foreground">① 添加首页顶部「关键链路监控」</div>
+            <p className="text-muted-foreground">
+              点击右上角「新建心跳看门狗」→ 开启<strong>公开展示到首页</strong> → 展示位置选
+              <strong>常驻顶部关键链路栏</strong>（不绑节点）。复制生成的 Webhook 地址，在软路由/本机用 Cron 每分钟执行：
+            </p>
+            <code className="block overflow-x-auto rounded bg-muted px-2 py-1 font-mono text-[11px] text-foreground">
+              curl -fsS &quot;{origin}/api/push/&lt;TOKEN&gt;?status=ok&amp;ping=85&amp;msg=OK&quot;
+            </code>
+            <p className="text-[11px] text-muted-foreground">
+              进阶去重：将第 1 条设为<strong>顶部动态主出口</strong>并在请求附加{" "}
+              <code>&amp;title=家庭→当前出口(PO0-HK)</code>，其余出口设为<strong>顶部备用出口</strong>并填相同标签{" "}
+              <code>PO0-HK</code>，切换出口时顶栏自动去重不重复显示。
+            </p>
+          </div>
+          <div className="space-y-1 rounded-lg border bg-background/70 p-2.5">
+            <div className="font-medium text-foreground">② 添加「节点卡片专属监控」（不占顶部栏）</div>
+            <p className="text-muted-foreground">
+              新建看门狗 → 开启<strong>公开展示到首页</strong> → 展示位置选
+              <strong>仅显示在关联节点卡片</strong> → 在「关联节点」选择目标 VPS（如 <code>PO0-HK</code>）。
+            </p>
+            <p className="text-muted-foreground">
+              <strong>免脚本节点互测玩法（如中转机 → 落地机）</strong>：建好卡片监控后记住左侧编号（如{" "}
+              <code>#12</code>），回到上方「新建探测任务」选择 ICMP/TCP、目标填落地机 IP、勾选来源中转机、在「链路路径」填{" "}
+              <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground">push:12</code>
+              ，主控端会自动把实测延迟同步到目标卡片且不污染三网矩阵。
+            </p>
+          </div>
+        </div>
+      </div>
+
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
           <HeartPulse className="size-3.5 shrink-0" />
-          <span>支持附加 <code>?status=ok&amp;ping=120&amp;msg=done</code> 记录执行耗时与状态摘要。</span>
+          <span>
+            上报参数：<code>?status=ok|fail&amp;ping=85&amp;msg=摘要&amp;title=动态标题&amp;node=节点名|none</code>
+          </span>
         </span>
         <div className="flex items-center gap-2">
           <Button size="xs" variant="outline" onClick={load}>
@@ -1432,18 +1555,22 @@ function PushMonitorsFold({ site, nodes, isAdmin }: { site: string; nodes: Node[
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="tnum rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+                        #{m.id}
+                      </span>
                       <span className="text-sm font-medium">{m.name}</span>
                       <Badge variant="outline" className={`font-normal ${statusTone}`}>
                         {statusLabel}
                       </Badge>
-                      {m.public && (
-                        <Badge
-                          variant="outline"
-                          className="border-sky-500/35 bg-sky-500/10 font-normal text-sky-700 dark:text-sky-300"
-                        >
-                          公开
-                        </Badge>
-                      )}
+                      {m.public &&
+                        (() => {
+                          const pb = pushPlacementBadge(m.group_name, m.node_id)
+                          return pb ? (
+                            <Badge variant="outline" className={`font-normal ${pb.cls}`}>
+                              {pb.label}
+                            </Badge>
+                          ) : null
+                        })()}
                       {m.node_id != null && (
                         <Badge variant="secondary" className="font-normal">
                           已绑节点: {boundNode ? boundNode.name : `#${m.node_id}`}
