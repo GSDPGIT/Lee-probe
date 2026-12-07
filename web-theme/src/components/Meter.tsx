@@ -120,22 +120,43 @@ function slaDotTone(sla?: number | null, online = true): string {
   return online ? "bg-online" : "bg-danger"
 }
 
-function slaDayLabel(idx: number): string {
-  const ago = 29 - idx
-  if (ago === 0) return "今天"
+function slaDayLabel(ago: number): string {
+  if (ago <= 0) return "今天"
   if (ago === 1) return "昨天"
   return `${ago} 天前`
 }
 
+type SlaSlotItem = {
+  val: number
+  ago: number
+}
+
+function buildSlaSlots(list30: number[], slots: number): SlaSlotItem[] {
+  const count = Math.min(60, Math.max(7, Math.round(Number.isFinite(slots) ? slots : SLA_DAYS)))
+  if (count <= SLA_DAYS) {
+    const start = SLA_DAYS - count
+    return Array.from({ length: count }, (_, i) => {
+      const dayIdx = start + i
+      return { val: list30[dayIdx], ago: SLA_DAYS - 1 - dayIdx }
+    })
+  }
+  return Array.from({ length: count }, (_, i) => {
+    const dayIdx = Math.min(SLA_DAYS - 1, Math.floor((i * SLA_DAYS) / count))
+    return { val: list30[dayIdx], ago: SLA_DAYS - 1 - dayIdx }
+  })
+}
+
 function SlaTooltip({
   idx,
-  val,
+  total,
+  item,
 }: {
   idx: number
-  val: number
+  total: number
+  item: SlaSlotItem
 }) {
   const alignClass =
-    idx < 8 ? "left-0" : idx > 21 ? "right-0" : "left-1/2 -translate-x-1/2"
+    idx < total * 0.28 ? "left-0" : idx > total * 0.72 ? "right-0" : "left-1/2 -translate-x-1/2"
 
   return (
     <div
@@ -145,20 +166,20 @@ function SlaTooltip({
       )}
     >
       <div className="tnum flex items-center gap-2">
-        <span className="text-muted-foreground">{slaDayLabel(idx)}</span>
+        <span className="text-muted-foreground">{slaDayLabel(item.ago)}</span>
         <span
           className={cn(
             "font-semibold",
-            val === 255
+            item.val === 255
               ? "text-muted-foreground"
-              : val >= 99
+              : item.val >= 99
                 ? "text-online"
-                : val >= 80
+                : item.val >= 80
                   ? "text-warn"
                   : "text-danger",
           )}
         >
-          {val === 255 ? "未接入记录" : `${val}% 在线`}
+          {item.val === 255 ? "未接入记录" : `${item.val}% 在线`}
         </span>
       </div>
     </div>
@@ -167,12 +188,12 @@ function SlaTooltip({
 
 const SLA_VB_W = 300
 const SLA_DAYS = 30
-const SLA_SLOT_W = SLA_VB_W / SLA_DAYS
 
 /**
  * 30-day SLA availability strip (`0..=100`, `255` = unrecorded prior to onboarding).
  * Uses `shape-rendering="geometricPrecision"` SVG for zero subpixel bar-width jitter
- * across all viewport widths and Windows DPI scaling, with 6 selectable visual styles.
+ * across all viewport widths and Windows DPI scaling, with 6 selectable visual styles
+ * and configurable slot density (7–60, default 30).
  */
 export function UptimeBars({
   bars,
@@ -180,41 +201,49 @@ export function UptimeBars({
   online,
   spread = false,
   styleVariant,
+  slots = SLA_DAYS,
 }: {
   bars?: number[] | null
   sla?: number | null
   online: boolean
   spread?: boolean
   styleVariant?: SlaStyle
+  slots?: number
 }) {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null)
 
-  const list =
+  const list30 =
     bars && bars.length === SLA_DAYS
       ? bars
       : Array.from({ length: SLA_DAYS }, (_, i) => (i === 29 ? (online ? 100 : 0) : 255))
 
+  const items = buildSlaSlots(list30, slots)
+  const slotCount = items.length
+  const slotW = SLA_VB_W / slotCount
+  const spanDays = Math.min(SLA_DAYS, slotCount)
   const variant: SlaStyle = styleVariant ?? (spread ? "probe_match" : "classic")
   const pctText = sla != null ? `${sla.toFixed(2)}%` : "—"
   const summaryTip = sla != null ? `近 30 天在线率 ${sla.toFixed(2)}%` : "近 30 天可用性状态"
+  const hovered = hoveredIdx !== null && hoveredIdx < slotCount ? items[hoveredIdx] : null
 
-  // Style 1: `probe_match` — Full-width 30-bar vector strip aligned identically with OpenAI FocusProbeStrip
+  // Style 1: `probe_match` — Full-width vector strip aligned column-for-column with OpenAI FocusProbeStrip
   if (variant === "probe_match") {
     const vbH = 16
-    const gap = SLA_SLOT_W * 0.3
-    const barW = SLA_SLOT_W - gap
+    const gap = slotW * 0.3
+    const barW = slotW - gap
+    const rx = slotCount >= 45 ? 0.85 : 1.3
     return (
       <div
         className="relative w-full space-y-1"
         title={summaryTip}
         onPointerLeave={() => setHoveredIdx(null)}
       >
-        {hoveredIdx !== null && <SlaTooltip idx={hoveredIdx} val={list[hoveredIdx]} />}
+        {hovered && hoveredIdx !== null && <SlaTooltip idx={hoveredIdx} total={slotCount} item={hovered} />}
 
         <div className="tnum flex items-center justify-between gap-2 text-[10.5px]">
           <div className="flex min-w-0 items-center gap-1.5">
             <span className={cn("size-1.5 shrink-0 rounded-full", slaDotTone(sla, online))} />
-            <span className="truncate font-medium text-foreground/90">30 天在线率</span>
+            <span className="truncate font-medium text-foreground/90">{spanDays} 天在线率</span>
           </div>
           <span className={cn("shrink-0 font-semibold", slaTextTone(sla))}>{pctText}</span>
         </div>
@@ -227,20 +256,21 @@ export function UptimeBars({
           role="img"
           aria-label={summaryTip}
         >
-          {list.map((v, idx) => {
+          {items.map((item, idx) => {
+            const v = item.val
             const isEmpty = v === 255
             const hRatio = isEmpty ? 0.36 : v === 0 ? 1 : 0.56 + 0.44 * (Math.min(100, Math.max(0, v)) / 100)
             const barH = vbH * hRatio
             const active = hoveredIdx === idx
             return (
               <g key={idx} onPointerEnter={() => setHoveredIdx(idx)}>
-                <rect x={idx * SLA_SLOT_W} y={0} width={SLA_SLOT_W} height={vbH} fill="transparent" />
+                <rect x={idx * slotW} y={0} width={slotW} height={vbH} fill="transparent" />
                 <rect
-                  x={idx * SLA_SLOT_W + gap / 2}
+                  x={idx * slotW + gap / 2}
                   y={vbH - barH}
                   width={barW}
                   height={barH}
-                  rx={1.3}
+                  rx={rx}
                   className={cn(
                     "transition-opacity duration-100",
                     slaBarFill(v),
@@ -284,41 +314,46 @@ export function UptimeBars({
     )
   }
 
-  // Style 4: `dots` — 30 perfectly circular proportional SVG dots across full width
+  // Style 4: `dots` — Perfectly circular proportional SVG dots across full width
   if (variant === "dots") {
+    const vbH = Math.min(12, Math.max(5, slotW))
+    const cy = vbH / 2
+    const baseR = Math.min(slotW * 0.32, vbH * 0.34)
     return (
       <div
         className="relative w-full space-y-1.5"
         title={summaryTip}
         onPointerLeave={() => setHoveredIdx(null)}
       >
-        {hoveredIdx !== null && <SlaTooltip idx={hoveredIdx} val={list[hoveredIdx]} />}
+        {hovered && hoveredIdx !== null && <SlaTooltip idx={hoveredIdx} total={slotCount} item={hovered} />}
 
         <div className="tnum flex items-center justify-between gap-2 text-[10.5px]">
           <div className="flex min-w-0 items-center gap-1.5">
             <span className={cn("size-1.5 shrink-0 rounded-full", slaDotTone(sla, online))} />
-            <span className="truncate font-medium text-foreground/90">30 天在线率</span>
+            <span className="truncate font-medium text-foreground/90">{spanDays} 天在线率</span>
           </div>
           <span className={cn("shrink-0 font-semibold", slaTextTone(sla))}>{pctText}</span>
         </div>
 
         <svg
-          viewBox={`0 0 ${SLA_VB_W} 10`}
+          viewBox={`0 0 ${SLA_VB_W} ${vbH}`}
           shape-rendering="geometricPrecision"
-          className="block aspect-[30/1] w-full"
+          className="block w-full"
+          style={{ aspectRatio: `${SLA_VB_W} / ${vbH}` }}
           role="img"
           aria-label={summaryTip}
         >
-          {list.map((v, idx) => {
+          {items.map((item, idx) => {
+            const v = item.val
             const active = hoveredIdx === idx
             const isEmpty = v === 255
             return (
               <g key={idx} onPointerEnter={() => setHoveredIdx(idx)}>
-                <rect x={idx * SLA_SLOT_W} y={0} width={SLA_SLOT_W} height={10} fill="transparent" />
+                <rect x={idx * slotW} y={0} width={slotW} height={vbH} fill="transparent" />
                 <circle
-                  cx={idx * SLA_SLOT_W + SLA_SLOT_W / 2}
-                  cy={5}
-                  r={active ? 3.9 : isEmpty ? 2.6 : 3.2}
+                  cx={idx * slotW + slotW / 2}
+                  cy={cy}
+                  r={active ? baseR * 1.2 : isEmpty ? baseR * 0.8 : baseR}
                   className={cn(
                     "transition-opacity duration-100",
                     slaBarFill(v),
@@ -333,43 +368,50 @@ export function UptimeBars({
     )
   }
 
-  // Style 5: `heatmap` — GitHub-contribution style 30 proportional rounded tiles
+  // Style 5: `heatmap` — GitHub-contribution style proportional rounded square tiles
   if (variant === "heatmap") {
+    const vbH = Math.min(12, Math.max(5, slotW))
+    const tile = Math.min(slotW * 0.78, vbH * 0.82)
+    const offsetX = (slotW - tile) / 2
+    const offsetY = (vbH - tile) / 2
+    const tileRx = Math.max(0.8, tile * 0.24)
     return (
       <div
         className="relative w-full space-y-1.5"
         title={summaryTip}
         onPointerLeave={() => setHoveredIdx(null)}
       >
-        {hoveredIdx !== null && <SlaTooltip idx={hoveredIdx} val={list[hoveredIdx]} />}
+        {hovered && hoveredIdx !== null && <SlaTooltip idx={hoveredIdx} total={slotCount} item={hovered} />}
 
         <div className="tnum flex items-center justify-between gap-2 text-[10.5px]">
           <div className="flex min-w-0 items-center gap-1.5">
             <span className={cn("size-1.5 shrink-0 rounded-full", slaDotTone(sla, online))} />
-            <span className="truncate font-medium text-foreground/90">30 天热力格</span>
+            <span className="truncate font-medium text-foreground/90">{spanDays} 天热力格</span>
           </div>
           <span className={cn("shrink-0 font-semibold", slaTextTone(sla))}>{pctText}</span>
         </div>
 
         <svg
-          viewBox={`0 0 ${SLA_VB_W} 10`}
+          viewBox={`0 0 ${SLA_VB_W} ${vbH}`}
           shape-rendering="geometricPrecision"
-          className="block aspect-[30/1] w-full"
+          className="block w-full"
+          style={{ aspectRatio: `${SLA_VB_W} / ${vbH}` }}
           role="img"
           aria-label={summaryTip}
         >
-          {list.map((v, idx) => {
+          {items.map((item, idx) => {
+            const v = item.val
             const active = hoveredIdx === idx
             const isEmpty = v === 255
             return (
               <g key={idx} onPointerEnter={() => setHoveredIdx(idx)}>
-                <rect x={idx * SLA_SLOT_W} y={0} width={SLA_SLOT_W} height={10} fill="transparent" />
+                <rect x={idx * slotW} y={0} width={slotW} height={vbH} fill="transparent" />
                 <rect
-                  x={idx * SLA_SLOT_W + 1.15}
-                  y={1.15}
-                  width={7.7}
-                  height={7.7}
-                  rx={1.9}
+                  x={idx * slotW + offsetX}
+                  y={offsetY}
+                  width={tile}
+                  height={tile}
+                  rx={tileRx}
                   className={cn(
                     "transition-opacity duration-100",
                     slaBarFill(v),
@@ -410,12 +452,13 @@ export function UptimeBars({
     )
   }
 
-  // Style 2: `classic` (also default for inline CompactList / StatusPage) — Uniform 30-bar geometricPrecision SVG
+  // Style 2: `classic` (also default for inline CompactList / StatusPage) — Uniform geometricPrecision SVG
   const classicVbW = 135
   const classicVbH = 12
-  const classicSlot = classicVbW / SLA_DAYS
-  const classicGap = classicSlot * 0.34
+  const classicSlot = classicVbW / slotCount
+  const classicGap = classicSlot * 0.32
   const classicBarW = classicSlot - classicGap
+  const classicRx = slotCount >= 45 ? 0.45 : 0.9
 
   return (
     <div
@@ -426,7 +469,7 @@ export function UptimeBars({
       title={summaryTip}
       onPointerLeave={() => setHoveredIdx(null)}
     >
-      {hoveredIdx !== null && <SlaTooltip idx={hoveredIdx} val={list[hoveredIdx]} />}
+      {hovered && hoveredIdx !== null && <SlaTooltip idx={hoveredIdx} total={slotCount} item={hovered} />}
 
       <svg
         viewBox={`0 0 ${classicVbW} ${classicVbH}`}
@@ -436,7 +479,8 @@ export function UptimeBars({
         role="img"
         aria-label={summaryTip}
       >
-        {list.map((v, idx) => {
+        {items.map((item, idx) => {
+          const v = item.val
           const active = hoveredIdx === idx
           return (
             <g key={idx} onPointerEnter={() => setHoveredIdx(idx)}>
@@ -446,7 +490,7 @@ export function UptimeBars({
                 y={0}
                 width={classicBarW}
                 height={classicVbH}
-                rx={0.9}
+                rx={classicRx}
                 className={cn(
                   "transition-opacity duration-100",
                   slaBarFill(v),

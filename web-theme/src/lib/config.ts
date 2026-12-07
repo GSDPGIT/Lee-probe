@@ -155,8 +155,10 @@ export type ThemeConfig = {
   show_billing: boolean
   target_currency: TargetCurrency
   probe_strip_bars: number
+  push_strip_bars: number
   show_sla: boolean
   sla_style: SlaStyle
+  sla_strip_bars: number
   notice: string
   wallpaper_url: string
   wallpaper_blur: number
@@ -179,12 +181,14 @@ export const DEFAULT_CONFIG: ThemeConfig = {
   show_billing: true,
   target_currency: "CNY",
   probe_strip_bars: 24,
+  push_strip_bars: 24,
   probe_placeholder_enabled: true,
   probe_placeholder_title: "OpenAI 响应",
   probe_placeholder_label: "关闭",
   probe_placeholder_color: "red",
   show_sla: true,
   sla_style: "probe_match",
+  sla_strip_bars: 30,
   hover_enabled: true,
   hover_show_latency: true,
   hover_show_routes: true,
@@ -471,6 +475,7 @@ export function normalizeConfig(saved: Record<string, unknown>): ThemeConfig {
         ? (saved.target_currency as TargetCurrency)
         : DEFAULT_CONFIG.target_currency,
     probe_strip_bars: Math.round(clampNum(saved.probe_strip_bars, DEFAULT_CONFIG.probe_strip_bars, 12, 60)),
+    push_strip_bars: Math.round(clampNum(saved.push_strip_bars, DEFAULT_CONFIG.push_strip_bars, 12, 60)),
     probe_placeholder_enabled: pickBool(saved.probe_placeholder_enabled, DEFAULT_CONFIG.probe_placeholder_enabled),
     probe_placeholder_title: pickNonEmptyString(saved.probe_placeholder_title, DEFAULT_CONFIG.probe_placeholder_title),
     probe_placeholder_label: pickNonEmptyString(saved.probe_placeholder_label, DEFAULT_CONFIG.probe_placeholder_label),
@@ -483,6 +488,7 @@ export function normalizeConfig(saved: Record<string, unknown>): ThemeConfig {
       typeof saved.sla_style === "string" && SLA_STYLES.has(saved.sla_style)
         ? (saved.sla_style as SlaStyle)
         : DEFAULT_CONFIG.sla_style,
+    sla_strip_bars: Math.round(clampNum(saved.sla_strip_bars, DEFAULT_CONFIG.sla_strip_bars, 7, 60)),
     hover_enabled: pickBool(saved.hover_enabled, DEFAULT_CONFIG.hover_enabled),
     hover_show_latency: pickBool(saved.hover_show_latency, DEFAULT_CONFIG.hover_show_latency),
     hover_show_routes: pickBool(saved.hover_show_routes, DEFAULT_CONFIG.hover_show_routes),

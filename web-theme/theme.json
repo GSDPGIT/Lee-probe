@@ -1,8 +1,8 @@
 {
   "name": "Aurora Flagship",
   "short": "default",
-  "description": "新一代极致轻量、高颜值、五视图合一旗舰默认状态监控主题 (v5.3.3)",
-  "version": "5.3.3",
+  "description": "新一代极致轻量、高颜值、五视图合一旗舰默认状态监控主题 (v5.3.4)",
+  "version": "5.3.4",
   "author": "Lee-probe",
   "url": "https://github.com/GSDPGIT/Lee-probe",
   "config": [
@@ -97,12 +97,22 @@
     {
       "key": "probe_strip_bars",
       "type": "number",
-      "label": "卡片探测微柱格数",
+      "label": "节点探测与假卡片微柱格数",
       "default": 24,
       "min": 12,
       "max": 60,
       "step": 1,
-      "help": "统一设置卡片底部真实探测微柱与占位假卡片微柱的显示格数（范围 12–60，默认 24 格宽柱）"
+      "help": "设置卡片底部节点探测（如 OpenAI 响应）与占位假卡片微柱的显示格数（范围 12–60，默认 24）"
+    },
+    {
+      "key": "push_strip_bars",
+      "type": "number",
+      "label": "动态出口推送监控微柱格数",
+      "default": 24,
+      "min": 12,
+      "max": 60,
+      "step": 1,
+      "help": "独立设置动态绑定推送监控（如家庭→当前出口｜OpenAI）微柱的显示格数（范围 12–60，默认 24）"
     },
     {
       "key": "probe_placeholder_enabled",
@@ -162,6 +172,16 @@
         { "value": "heatmap", "label": "热力方块 · GitHub 贡献格" },
         { "value": "badge_only", "label": "极简徽章 · 仅显示百分比" }
       ]
+    },
+    {
+      "key": "sla_strip_bars",
+      "type": "number",
+      "label": "30 天在线率展示格数",
+      "default": 30,
+      "min": 7,
+      "max": 60,
+      "step": 1,
+      "help": "控制 30 天在线率条的柱子/圆点/方块数量（范围 7–60；7–30 显示最近 N 天，31–60 按 30 天比例细分，设为 60 可与 60 格 OpenAI 探测条逐柱对齐）"
     },
     {
       "type": "title",

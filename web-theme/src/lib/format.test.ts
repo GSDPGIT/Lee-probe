@@ -981,21 +981,35 @@ describe("6x6 layout & palette engine, placeholder probe, customizable hover & s
     expect(normalizeConfig({ custom_css: malicious }).custom_css).toBe(cleaned)
   })
 
-  it("normalizes show_sla toggle and all 6 sla_style presets with safe fallback", () => {
+  it("normalizes show_sla toggle, 6 sla_style presets, push_strip_bars & sla_strip_bars with clamping", () => {
     const def = normalizeConfig({})
     expect(def.show_sla).toBe(true)
     expect(def.sla_style).toBe("probe_match")
+    expect(def.push_strip_bars).toBe(24)
+    expect(def.sla_strip_bars).toBe(30)
 
     const styles = ["probe_match", "classic", "pill_bar", "dots", "heatmap", "badge_only"] as const
     for (const s of styles) {
-      const cfg = normalizeConfig({ show_sla: false, sla_style: s })
+      const cfg = normalizeConfig({ show_sla: false, sla_style: s, push_strip_bars: 48, sla_strip_bars: 60 })
       expect(cfg.show_sla).toBe(false)
       expect(cfg.sla_style).toBe(s)
+      expect(cfg.push_strip_bars).toBe(48)
+      expect(cfg.sla_strip_bars).toBe(60)
     }
 
-    const bad = normalizeConfig({ show_sla: "yes", sla_style: "rainbow" })
+    const clampedLow = normalizeConfig({ push_strip_bars: 2, sla_strip_bars: 1 })
+    expect(clampedLow.push_strip_bars).toBe(12)
+    expect(clampedLow.sla_strip_bars).toBe(7)
+
+    const clampedHigh = normalizeConfig({ push_strip_bars: 999, sla_strip_bars: 999 })
+    expect(clampedHigh.push_strip_bars).toBe(60)
+    expect(clampedHigh.sla_strip_bars).toBe(60)
+
+    const bad = normalizeConfig({ show_sla: "yes", sla_style: "rainbow", push_strip_bars: "abc", sla_strip_bars: null })
     expect(bad.show_sla).toBe(true)
     expect(bad.sla_style).toBe("probe_match")
+    expect(bad.push_strip_bars).toBe(24)
+    expect(bad.sla_strip_bars).toBe(30)
   })
 
   it("organizes theme.json into 4 exact titled navigation sections", () => {

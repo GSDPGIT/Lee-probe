@@ -1484,10 +1484,12 @@ export function App() {
                     showBilling={config.show_billing}
                     showSla={config.show_sla}
                     slaStyle={config.sla_style}
+                    slaStripBars={config.sla_strip_bars}
                     targetCurrency={config.target_currency}
                     focusProbes={focusProbes[String(n.id)]}
                     pushMonitors={pushMonitorsByNode.get(n.id)}
                     probeStripBars={config.probe_strip_bars}
+                    pushStripBars={config.push_strip_bars}
                     probePlaceholder={config}
                     onOpen={openNode}
                     onShare={openShare}

@@ -241,10 +241,12 @@ export function NodeCard({
   showBilling,
   showSla = true,
   slaStyle = "probe_match",
+  slaStripBars = 30,
   targetCurrency,
   focusProbes,
   pushMonitors,
   probeStripBars,
+  pushStripBars,
   probePlaceholder,
   onOpen,
   onShare,
@@ -257,10 +259,12 @@ export function NodeCard({
   showBilling: boolean
   showSla?: boolean
   slaStyle?: SlaStyle
+  slaStripBars?: number
   targetCurrency: TargetCurrency
   focusProbes?: FocusProbeItem[]
   pushMonitors?: PublicPushMonitor[]
   probeStripBars?: number
+  pushStripBars?: number
   probePlaceholder?: ProbePlaceholderConfig
   onOpen: (id: number) => void
   onShare: (node: Node) => void
@@ -293,10 +297,12 @@ export function NodeCard({
         showBilling={showBilling}
         showSla={showSla}
         slaStyle={slaStyle}
+        slaStripBars={slaStripBars}
         targetCurrency={targetCurrency}
         focusProbes={focusProbes}
         pushMonitors={pushMonitors}
         probeStripBars={probeStripBars}
+        pushStripBars={pushStripBars}
         probePlaceholder={probePlaceholder}
         onOpen={onOpen}
         onShare={onShare}
@@ -314,10 +320,12 @@ const LiveNodeCard = memo(function LiveNodeCard({
   showBilling,
   showSla,
   slaStyle,
+  slaStripBars,
   targetCurrency,
   focusProbes,
   pushMonitors,
   probeStripBars,
+  pushStripBars,
   probePlaceholder,
   onOpen,
   onShare,
@@ -330,10 +338,12 @@ const LiveNodeCard = memo(function LiveNodeCard({
   showBilling: boolean
   showSla: boolean
   slaStyle: SlaStyle
+  slaStripBars: number
   targetCurrency: TargetCurrency
   focusProbes?: FocusProbeItem[]
   pushMonitors?: PublicPushMonitor[]
   probeStripBars?: number
+  pushStripBars?: number
   probePlaceholder?: ProbePlaceholderConfig
   onOpen: (id: number) => void
   onShare: (node: Node) => void
@@ -447,6 +457,7 @@ const LiveNodeCard = memo(function LiveNodeCard({
           pushMonitors={pushMonitors}
           focusProbes={focusProbes}
           slots={probeStripBars}
+          pushSlots={pushStripBars}
           placeholder={probePlaceholder}
           className={isEditorial ? "border-b border-border px-3.5 py-2.5" : undefined}
         />
@@ -471,6 +482,7 @@ const LiveNodeCard = memo(function LiveNodeCard({
                 online={node.online}
                 spread
                 styleVariant={slaStyle}
+                slots={slaStripBars}
               />
             </div>
           )}

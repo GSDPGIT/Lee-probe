@@ -318,16 +318,22 @@ export function FocusProbeStrip({
   pushMonitors,
   focusProbes,
   slots = 24,
+  pushSlots,
   placeholder,
   className,
 }: {
   pushMonitors?: PublicPushMonitor[]
   focusProbes?: FocusProbeItem[]
   slots?: number
+  pushSlots?: number
   placeholder?: ProbePlaceholderConfig
   className?: string
 }) {
   const barSlots = Math.min(60, Math.max(12, Math.round(Number.isFinite(slots) ? slots : 24)))
+  const pushBarSlots = Math.min(
+    60,
+    Math.max(12, Math.round(Number.isFinite(pushSlots) ? (pushSlots as number) : barSlots)),
+  )
   const strips: NormalizedStrip[] = []
 
   if (pushMonitors && pushMonitors.length > 0) {
@@ -353,10 +359,10 @@ export function FocusProbeStrip({
         down: isDown,
         failRate: computedFailRate,
         failLabel: "请求失败率",
-        slots: barSlots,
+        slots: pushBarSlots,
         bars: padBars(
           samples.map((s) => ({ ts: s.ts, ms: s.ping_ms, ok: s.ok, msg: s.msg })),
-          barSlots,
+          pushBarSlots,
         ),
       })
     }
