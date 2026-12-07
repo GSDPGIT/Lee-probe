@@ -1654,11 +1654,6 @@
   border-color: var(--studio-border, var(--border));
   color: var(--foreground);
 }
-[data-studio="1"][data-layout="s61"] .surface,
-[data-studio="1"][data-layout="s69"] .surface {
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
-}
 [data-studio="1"][data-studio-tone="dark"] [aria-label="关键链路监控"] .rounded-full.border {
   background-color: var(--studio-sub, rgba(255, 255, 255, 0.05)) !important;
   border-color: var(--studio-border, rgba(255, 255, 255, 0.1)) !important;
