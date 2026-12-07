@@ -153,6 +153,8 @@ export type ThemeConfig = {
   show_summary: boolean
   default_view: ViewMode
   show_billing: boolean
+  card_show_routes: boolean
+  card_show_unlocks: boolean
   target_currency: TargetCurrency
   probe_strip_bars: number
   push_strip_bars: number
@@ -179,6 +181,8 @@ export const DEFAULT_CONFIG: ThemeConfig = {
   show_summary: true,
   default_view: "grid",
   show_billing: true,
+  card_show_routes: false,
+  card_show_unlocks: false,
   target_currency: "CNY",
   probe_strip_bars: 24,
   push_strip_bars: 24,
@@ -470,6 +474,8 @@ export function normalizeConfig(saved: Record<string, unknown>): ThemeConfig {
         ? (saved.default_view as ViewMode)
         : DEFAULT_CONFIG.default_view,
     show_billing: pickBool(saved.show_billing, DEFAULT_CONFIG.show_billing),
+    card_show_routes: pickBool(saved.card_show_routes, DEFAULT_CONFIG.card_show_routes),
+    card_show_unlocks: pickBool(saved.card_show_unlocks, DEFAULT_CONFIG.card_show_unlocks),
     target_currency:
       typeof saved.target_currency === "string" && CURRENCIES.has(saved.target_currency)
         ? (saved.target_currency as TargetCurrency)

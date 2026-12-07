@@ -239,6 +239,8 @@ export function NodeCard({
   node,
   layout = "bento",
   showBilling,
+  showCardRoutes = false,
+  showCardUnlocks = false,
   showSla = true,
   slaStyle = "probe_match",
   slaStripBars = 30,
@@ -257,6 +259,8 @@ export function NodeCard({
   node: Node
   layout?: LayoutId
   showBilling: boolean
+  showCardRoutes?: boolean
+  showCardUnlocks?: boolean
   showSla?: boolean
   slaStyle?: SlaStyle
   slaStripBars?: number
@@ -295,6 +299,8 @@ export function NodeCard({
         node={shown}
         layout={layout}
         showBilling={showBilling}
+        showCardRoutes={showCardRoutes}
+        showCardUnlocks={showCardUnlocks}
         showSla={showSla}
         slaStyle={slaStyle}
         slaStripBars={slaStripBars}
@@ -318,6 +324,8 @@ const LiveNodeCard = memo(function LiveNodeCard({
   node,
   layout,
   showBilling,
+  showCardRoutes,
+  showCardUnlocks,
   showSla,
   slaStyle,
   slaStripBars,
@@ -336,6 +344,8 @@ const LiveNodeCard = memo(function LiveNodeCard({
   node: Node
   layout: LayoutId
   showBilling: boolean
+  showCardRoutes: boolean
+  showCardUnlocks: boolean
   showSla: boolean
   slaStyle: SlaStyle
   slaStripBars: number
@@ -542,7 +552,13 @@ const LiveNodeCard = memo(function LiveNodeCard({
             )}
           </div>
           <RemarkPills node={node} />
-          {m && <RouteUnlockPills routes={m.routes} unlocks={m.unlocks} compact />}
+          {m && (showCardRoutes || showCardUnlocks) && (
+            <RouteUnlockPills
+              routes={showCardRoutes ? m.routes : undefined}
+              unlocks={showCardUnlocks ? m.unlocks : undefined}
+              compact
+            />
+          )}
         </div>
       )
     }
@@ -579,7 +595,12 @@ const LiveNodeCard = memo(function LiveNodeCard({
             </div>
           </div>
           <RemarkPills node={node} />
-          {m && <RouteUnlockPills routes={m.routes} unlocks={m.unlocks} />}
+          {m && (showCardRoutes || showCardUnlocks) && (
+            <RouteUnlockPills
+              routes={showCardRoutes ? m.routes : undefined}
+              unlocks={showCardUnlocks ? m.unlocks : undefined}
+            />
+          )}
         </div>
       )
     }
@@ -637,7 +658,12 @@ const LiveNodeCard = memo(function LiveNodeCard({
         </div>
 
         <RemarkPills node={node} />
-        {m && <RouteUnlockPills routes={m.routes} unlocks={m.unlocks} />}
+        {m && (showCardRoutes || showCardUnlocks) && (
+          <RouteUnlockPills
+            routes={showCardRoutes ? m.routes : undefined}
+            unlocks={showCardUnlocks ? m.unlocks : undefined}
+          />
+        )}
       </div>
     )
   }

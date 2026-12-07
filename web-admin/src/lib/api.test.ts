@@ -557,10 +557,10 @@ assert.equal(cycleLabel("6m"), "6月")
     ["布局主题与配色", "探测微条与假卡片", "悬浮浮窗内容", "背景与自定义样式"],
   )
   const realFields = configFields(realTheme.config)
-  assert.equal(realFields.length, 31)
+  assert.equal(realFields.length, 33)
   assert.equal(
     realSections.reduce((sum, s) => sum + s.fields.length, 0),
-    31,
+    33,
   )
 
   for (const [legacySkin, expected] of Object.entries(LEGACY_SKIN_MAP)) {

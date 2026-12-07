@@ -1482,6 +1482,8 @@ export function App() {
                     node={n}
                     layout={activeLayout}
                     showBilling={config.show_billing}
+                    showCardRoutes={config.card_show_routes}
+                    showCardUnlocks={config.card_show_unlocks}
                     showSla={config.show_sla}
                     slaStyle={config.sla_style}
                     slaStripBars={config.sla_strip_bars}

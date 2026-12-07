@@ -1,8 +1,8 @@
 {
   "name": "Aurora Flagship",
   "short": "default",
-  "description": "新一代极致轻量、高颜值、五视图合一旗舰默认状态监控主题 (v5.3.9)",
-  "version": "5.3.9",
+  "description": "新一代极致轻量、高颜值、五视图合一旗舰默认状态监控主题 (v5.3.10)",
+  "version": "5.3.10",
   "author": "Lee-probe",
   "url": "https://github.com/GSDPGIT/Lee-probe",
   "config": [
@@ -67,6 +67,20 @@
       "label": "显示账单与剩余价值",
       "default": true,
       "help": "在卡片底部固定行、列表及汇总看板中显示续费价格、到期倒计时与汇率折算剩余价值徽章"
+    },
+    {
+      "key": "card_show_routes",
+      "type": "boolean",
+      "label": "卡片显示三网回程路由胶囊",
+      "default": false,
+      "help": "是否在首页节点卡片顶部直接展示电信/联通/移动回程胶囊（默认关闭以保持卡片整洁，悬浮浮窗与详情页仍完整展示）"
+    },
+    {
+      "key": "card_show_unlocks",
+      "type": "boolean",
+      "label": "卡片显示流媒体 / AI 解锁胶囊",
+      "default": false,
+      "help": "是否在首页节点卡片顶部直接展示 Netflix/Disney+/ChatGPT 等解锁胶囊（默认关闭以保持卡片整洁，悬浮浮窗与详情页仍完整展示）"
     },
     {
       "key": "target_currency",
