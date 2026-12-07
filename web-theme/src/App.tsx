@@ -558,7 +558,7 @@ function LayoutPaletteSwitcher({
                   tab === "studio" ? "bg-card text-foreground shadow-2xs" : "text-muted-foreground hover:text-foreground",
                 )}
               >
-                精选 45 套
+                精选 53 套
               </button>
               <button
                 type="button"
@@ -585,7 +585,7 @@ function LayoutPaletteSwitcher({
           {tab === "studio" ? (
             <div className="max-h-[24rem] space-y-1.5 overflow-y-auto pr-0.5">
               <div className="flex items-center justify-between text-[10.5px] text-muted-foreground">
-                <span>45 套精选保留皮肤（#06 默认）</span>
+                <span>53 套精选保留皮肤（#06 默认）</span>
                 {activeStudio && <span className="truncate font-semibold text-foreground">{activeStudio.num}</span>}
               </div>
               <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
