@@ -11493,9 +11493,13 @@ mod tests {
 
     #[test]
     fn agent_ping_relay_feeds_push_monitor_and_hides_from_matrix() {
-        let db = Db::open(":memory:").unwrap();
-        let src = db.add_node("PO0-HK", "HK").unwrap().0;
-        let dst = db.add_node("WAP-SG", "SG").unwrap().0;
+        let db = db();
+        let src = db
+            .create_node(&Node { name: "PO0-HK".into(), public: true, ..Default::default() }, "tok-src")
+            .unwrap();
+        let dst = db
+            .create_node(&Node { name: "WAP-SG".into(), public: true, ..Default::default() }, "tok-dst")
+            .unwrap();
         let (pm_id, _) = db
             .create_push_monitor(&PushMonitorInput {
                 name: "PO0HK→WAP-SG出口".into(),
@@ -11510,18 +11514,15 @@ mod tests {
             })
             .unwrap();
         let task_id = db
-            .add_ping_task(
-                "PO0HK→WAP-SG",
-                "23.94.192.251",
-                60,
-                false,
-                &[src],
-                "icmp",
-                0,
-                "",
-                false,
-                &format!("push:{pm_id}"),
-            )
+            .save_ping_task(&PingTask {
+                name: "PO0HK→WAP-SG".into(),
+                target: "23.94.192.251".into(),
+                interval: 60,
+                nodes: vec![src],
+                kind: "icmp".into(),
+                chain: format!("push:{pm_id}"),
+                ..Default::default()
+            })
             .unwrap();
         let now = 1_770_000_600i64;
         db.insert_pings(src, &[(task_id, now, 34)]).unwrap();
