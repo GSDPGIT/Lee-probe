@@ -271,8 +271,8 @@ export const GUIDE_SECTIONS: GuideSection[] = [
         type: "table",
         headers: ["开关名称", "采集频率", "说明与展示位置"],
         rows: [
-          ["三网回程路由", "首报 ~12s，每 12 小时刷新", "自动识别 CN2 GIA / CN2 GT / CU 9929 / CU 4837 / CMIN2 / CMI / 163 骨干"],
-          ["流媒体 / AI 解锁", "首报 ~16s，每 12 小时刷新", "低流量检测 Netflix / YouTube / ChatGPT / Claude 可用性与解锁地区"],
+          ["三网回程路由", "首报 ~12s，每 12 小时刷新", "自动识别 CN2 GIA / CN2 GT / CU 9929 / CU 4837 / CMIN2 / CMI / 163 骨干（v5.3.9+ Linux 原生零依赖，免装 traceroute）"],
+          ["流媒体 / AI 解锁", "首报 ~16s，每 12 小时刷新", "低流量并发检测 12 项：Netflix / Disney+ / YouTube / TikTok / Spotify / Prime Video / ChatGPT / Claude / Gemini / Grok / B站港澳台 / 动画疯"],
           ["SSH 爆破与登录审计", "实时", "统计爆破拦截数，陌生 IP 登录 root 时秒级触发告警"],
           ["宿主机遥测 (Homelab)", "随心跳上报", "采集 Proxmox VE (LXC/QEMU)、ZFS zpool、NUT/apcupsd UPS 指标"],
         ],

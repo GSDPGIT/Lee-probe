@@ -401,7 +401,13 @@ export function unlockShortLabel(u: UnlockInfo): string {
             ? "GPT"
             : u.service === "TikTok"
               ? "TikTok"
-              : u.service
+              : u.service === "Prime Video"
+                ? "Prime"
+                : u.service === "Bilibili 港澳台"
+                  ? "B站港澳台"
+                  : u.service === "Bahamut"
+                    ? "动画疯"
+                    : u.service
   return u.region ? `${svc} ${u.region}` : svc
 }
 
