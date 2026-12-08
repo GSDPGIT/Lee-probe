@@ -155,13 +155,6 @@
   animation: map-flow 1.8s linear infinite;
 }
 
-/* Smooth View Transitions for theme / layout switch */
-::view-transition-old(root),
-::view-transition-new(root) {
-  animation-duration: 200ms;
-  animation-timing-function: ease-out;
-}
-
 /* ============================================================================
  * 6 STRUCTURAL LAYOUT ENGINES × 6 DEDICATED PALETTES = 36 UNIQUE COMBINATIONS
  * ============================================================================ */

@@ -214,24 +214,6 @@ function useNodeRoute() {
 
 const DARK_MQ = typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: dark)") : null
 
-type ViewTransitionLike = {
-  ready?: Promise<unknown>
-  finished?: Promise<unknown>
-  updateCallbackDone?: Promise<unknown>
-}
-
-function runViewTransition(fn: () => void) {
-  const doc = document as Document & { startViewTransition?: (cb: () => void) => ViewTransitionLike }
-  if (typeof doc.startViewTransition !== "function") {
-    fn()
-    return
-  }
-  const vt = doc.startViewTransition(fn)
-  vt?.ready?.catch(() => {})
-  vt?.finished?.catch(() => {})
-  vt?.updateCallbackDone?.catch(() => {})
-}
-
 function useTriTheme() {
   const [pref, setPref] = useState<ThemePref>(() => {
     try {
@@ -257,19 +239,14 @@ function useTriTheme() {
     document.documentElement.classList.toggle("dark", isDark)
   }, [isDark])
 
-  const changeTheme = useCallback((next: ThemePref, animate = true) => {
-    const apply = () => {
-      try {
-        if (next === "system") localStorage.removeItem("theme")
-        else localStorage.setItem("theme", next)
-      } catch {}
-      const nextDark = next === "dark" || (next === "system" && (DARK_MQ?.matches ?? false))
-      document.documentElement.classList.toggle("dark", nextDark)
-      setPref(next)
-    }
-
-    if (animate) runViewTransition(apply)
-    else apply()
+  const changeTheme = useCallback((next: ThemePref) => {
+    try {
+      if (next === "system") localStorage.removeItem("theme")
+      else localStorage.setItem("theme", next)
+    } catch {}
+    const nextDark = next === "dark" || (next === "system" && (DARK_MQ?.matches ?? false))
+    document.documentElement.classList.toggle("dark", nextDark)
+    setPref(next)
   }, [])
 
   return [pref, changeTheme] as const
@@ -381,51 +358,41 @@ function useLayoutPalette(siteLayout: LayoutId, sitePalette: PaletteId) {
     applyLayoutPaletteDom(activeLayout, activePalette)
   }, [activeLayout, activePalette])
 
-  const withTransition = useCallback((fn: () => void) => {
-    runViewTransition(fn)
-  }, [])
-
   const selectLayout = useCallback(
     (nextLayout: LayoutId) => {
-      withTransition(() => {
-        try {
-          localStorage.setItem("lp_layout", nextLayout)
-          if (userPref.palette) localStorage.setItem("lp_palette", userPref.palette)
-          localStorage.removeItem("skin")
-        } catch {}
-        applyLayoutPaletteDom(nextLayout, activePalette)
-        setUserPref((prev) => ({ ...prev, layout: nextLayout }))
-      })
+      try {
+        localStorage.setItem("lp_layout", nextLayout)
+        if (userPref.palette) localStorage.setItem("lp_palette", userPref.palette)
+        localStorage.removeItem("skin")
+      } catch {}
+      applyLayoutPaletteDom(nextLayout, activePalette)
+      setUserPref((prev) => ({ ...prev, layout: nextLayout }))
     },
-    [activePalette, userPref.palette, withTransition],
+    [activePalette, userPref.palette],
   )
 
   const selectPalette = useCallback(
     (nextPalette: PaletteId) => {
-      withTransition(() => {
-        try {
-          if (userPref.layout) localStorage.setItem("lp_layout", userPref.layout)
-          localStorage.setItem("lp_palette", nextPalette)
-          localStorage.removeItem("skin")
-        } catch {}
-        applyLayoutPaletteDom(activeLayout, nextPalette)
-        setUserPref((prev) => ({ ...prev, palette: nextPalette }))
-      })
+      try {
+        if (userPref.layout) localStorage.setItem("lp_layout", userPref.layout)
+        localStorage.setItem("lp_palette", nextPalette)
+        localStorage.removeItem("skin")
+      } catch {}
+      applyLayoutPaletteDom(activeLayout, nextPalette)
+      setUserPref((prev) => ({ ...prev, palette: nextPalette }))
     },
-    [activeLayout, userPref.layout, withTransition],
+    [activeLayout, userPref.layout],
   )
 
   const resetAppearance = useCallback(() => {
-    withTransition(() => {
-      try {
-        localStorage.removeItem("lp_layout")
-        localStorage.removeItem("lp_palette")
-        localStorage.removeItem("skin")
-      } catch {}
-      applyLayoutPaletteDom(siteLayout, sitePalette)
-      setUserPref({})
-    })
-  }, [siteLayout, sitePalette, withTransition])
+    try {
+      localStorage.removeItem("lp_layout")
+      localStorage.removeItem("lp_palette")
+      localStorage.removeItem("skin")
+    } catch {}
+    applyLayoutPaletteDom(siteLayout, sitePalette)
+    setUserPref({})
+  }, [siteLayout, sitePalette])
 
   return { activeLayout, activePalette, isCustom, selectLayout, selectPalette, resetAppearance }
 }
@@ -719,11 +686,11 @@ export function App() {
 
   const handleThemeToggle = useCallback(
     (mode: ThemePref) => {
+      setThemePref(mode)
       const curStudio = getStudioSkin(activeLayout)
+      if (!curStudio) return
       const wantDark = mode === "dark" || (mode === "system" && (DARK_MQ?.matches ?? false))
-      const willSwitchSkin = Boolean(curStudio && curStudio.dark !== wantDark)
-      setThemePref(mode, !willSwitchSkin)
-      if (!willSwitchSkin) return
+      if (curStudio.dark === wantDark) return
       const siteStudio = getStudioSkin(siteLayout)
       const fallbackLight: LayoutId = siteStudio && !siteStudio.dark ? siteLayout : "s317"
       const fallbackDark: LayoutId = siteStudio && siteStudio.dark ? siteLayout : "s516"
