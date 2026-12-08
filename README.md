@@ -1,27 +1,107 @@
-# Lee-probe v5.3
+# Lee-probe
 
 <p align="center">
-  <strong>全维观测的下一代 Rust 服务器探针</strong>
+  <strong>极致轻量 · 零信任安全 · 全维观测 · 14 套高定皮肤的下一代 Rust 服务器探针</strong>
 </p>
 
 <p align="center">
-  <code>Rust + Axum + SQLite (Gorilla TSDB + ChaCha20-Poly1305)</code> · <code>CBOR Binary WS</code> · <code>Preact (~29.8 KiB Gzip)</code>
+  <img alt="Version" src="https://img.shields.io/badge/version-v5.6.6-0284c7?style=flat-square" />
+  <img alt="Stack" src="https://img.shields.io/badge/Rust-Axum_%2B_SQLite_TSDB-0f172a?style=flat-square&logo=rust" />
+  <img alt="Agent" src="https://img.shields.io/badge/Agent-2.5_MB_%7C_~4.5_MB_RAM-059669?style=flat-square" />
+  <img alt="Hub" src="https://img.shields.io/badge/Hub-8.0_MB_%7C_~24_MB_RAM-059669?style=flat-square" />
+  <img alt="Security" src="https://img.shields.io/badge/Security-Ed25519_%2B_ChaCha20-d97706?style=flat-square" />
+  <img alt="Author" src="https://img.shields.io/badge/Author-GSDP-334155?style=flat-square" />
 </p>
 
 <p align="center">
-  <a href="docs/guide/README.md"><strong>📚 完整中文使用指南</strong></a> ·
-  <a href="docs/guide/install.md">安装部署</a> ·
-  <a href="docs/guide/probe-extra.md">三网回程 &amp; 流媒体解锁</a> ·
-  <a href="docs/guide/network-monitors.md">顶栏关键链路 &amp; 卡片监控</a> ·
-  <a href="docs/guide/themes-and-sla.md">主题 &amp; SLA 定制</a> ·
-  <a href="docs/guide/faq.md">常见问题 FAQ</a>
+  <a href="#-界面实拍与高定皮肤">界面预览</a> ·
+  <a href="#-与同类探针面板对比">同类对比</a> ·
+  <a href="#-当前状态与实测数据">当前状态</a> ·
+  <a href="docs/guide/README.md"><strong>📚 完整中文指南</strong></a> ·
+  <a href="#快速安装部署">快速部署</a>
 </p>
+
+<p align="center">
+  <img src="docs/screenshots/dashboard-light.png" alt="Lee-probe 默认浅色主题 · 冰川琉璃" width="100%" />
+</p>
+
+---
+
+## ✨ 界面实拍与高定皮肤
+
+内置 **14 套精雕高定皮肤（6 套浅色 + 8 套深色）**，右侧悬停抽屉支持**无模糊实时原色预览与一键切换**，左上角品牌徽标随主题风格自动适配。
+
+<table>
+  <tr>
+    <td width="50%">
+      <img src="docs/screenshots/dashboard-dark-flighty.png" alt="Flighty 钛银驾驶舱暗夜主题" width="100%" />
+      <p align="center"><sub><strong>Flighty 钛银驾驶舱（暗夜）</strong> · 实切圆孔登机牌与钛银光针</sub></p>
+    </td>
+    <td width="50%">
+      <img src="docs/screenshots/dashboard-dark-terminal.png" alt="Matrix 纯白终端主题" width="100%" />
+      <p align="center"><sub><strong>Matrix 纯白终端（暗夜）</strong> · 纯黑极客风 + 激光渐变光柱</sub></p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="docs/screenshots/hover-panorama.png" alt="悬停全景快览浮窗" width="100%" />
+      <p align="center"><sub><strong>悬停全景快览</strong> · 防误触延迟 + 0ms 预加载曲线、路由与解锁</sub></p>
+    </td>
+    <td width="50%">
+      <img src="docs/screenshots/node-detail-unlock.png" alt="节点深度详情与原生 IP 解锁矩阵" width="100%" />
+      <p align="center"><sub><strong>节点深度详情</strong> · 三网回程指纹 + 原生/非原生 IP 与 DNS 跨区解锁</sub></p>
+    </td>
+  </tr>
+</table>
+
+---
+
+## 📊 与同类探针面板对比
+
+> **设计取向**：主打 **极致轻量、零信任安全、全维功能齐全、高颜值即开即用**。以下数据基于各项目公开架构与 Lee-probe `v5.6.6` 生产环境（12 台全球节点在线）实测。
+
+| 维度 | 对比项 | **Lee-probe (本项目)** | 哪吒监控 (Nezha v1) | Komari | Beszel | ServerStatus-Rust |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **极致轻量** | 核心技术栈 | **Rust 静态单文件（零依赖）** | Go | Go | Go (PocketBase) | Rust |
+| | Agent 体积 / 常驻内存 | **`2.5 MB` / `~4.5 MB` 实测** | ~15–25 MB / ~15–30 MB | ~10–15 MB / ~10–20 MB | ~10–15 MB / ~10–20 MB | ~3–5 MB / ~5–10 MB |
+| | Hub 体积 / 12节点内存 | **`8.0 MB`（含双前端+TSDB）/ `~24 MB`** | ~40–60 MB / ~50–120 MB | ~25–40 MB / ~30–60 MB | ~35–50 MB / ~40–80 MB | ~5–10 MB / ~15–30 MB |
+| | 心跳与时序存储 | **CBOR 二进制 (~50B/s) + Gorilla 60合1 压缩** | gRPC + SQLite | WS/JSON + SQLite | SSH/WS + SQLite | HTTP/gRPC + 内存/文件 |
+| | 高并发连接采集 | **Linux `/proc/net/sockstat` O(1)** | 常规遍历 | 常规遍历 | 常规遍历 | 常规遍历 |
+| **零信任安全** | 发行制品与脚本验签 | **全平台 Ed25519 强制验签 + SHA-256** | SHA-256 校验 | SHA-256 校验 | SHA-256 校验 | SHA-256 校验 |
+| | 数据库静态凭据加密 | **ChaCha20-Poly1305 独立 `.key` 信封加密** | 明文 / 基础哈希 | 基础存储 | PocketBase 存储 | 配置文件 |
+| | 远程命令暴露面 | **零 WebShell；可选 Ed25519 离线签名白名单轻运维** | 内置 WebSSH（高权限面） | 内置终端（可选） | 无远程终端（只读安全） | 无远程终端 |
+| | 登录与权限隔离 | **Passkey + TOTP + GitHub/OIDC + 三角色 RBAC** | OAuth / 密码 + 基础权限 | 密码 / OAuth | OAuth / 密码 | 基础鉴权 |
+| | 加密异地自动灾备 | **S3 / R2 / WebDAV / TG 加密流式备份** | 手动 / 外部脚本 | 手动备份 | 手动备份 | 手动备份 |
+| **功能齐全** | 三网回程 + 流媒体/AI 解锁 | **✅ 原生内置（含 RIR 原生/非原生 IP & DNS 跨区识别）** | 需第三方脚本/插件 | 社区插件/扩展 | ❌ | ❌ |
+| | OpenAI / 关键链路监控 | **✅ 顶栏多出口状态条 + 卡片分级渐变柱 + 零脚本互测** | 基础 TCP/HTTP 监控 | Ping 监控 | ❌ | 基础 Ping |
+| | 跨境阻断诊断 & RBL 黑名单 | **✅ 被墙/端口阻断/宕机三态定性 + DNSBL 巡检** | ❌ | ❌ | ❌ | ❌ |
+| | 硬件与 Homelab 深采 | **Docker / NVML & Apple GPU / SMART / PVE / ZFS / UPS** | Docker / 基础硬件 | 基础硬件 | Docker / GPU / SMART | 基础硬件 |
+| | 资产计费 / DDNS / RDAP | **✅ 实时汇率剩余价值 + CF/DNSPod/阿里云 DDNS + RDAP** | 基础到期展示 | 账单统计 | ❌ | ❌ |
+| **颜值与体验** | 内置主题与视觉定制 | **14 套高定皮肤（6浅+8深）· 右侧无模糊实时切换** | 官方主题 + 社区主题 | 官方 + 社区主题 | 简洁暗/浅双色 | 传统表格风 |
+| | 交互细节 | **悬停全景浮窗（0ms 预加载）· 5 大视图 · 独立 CNAME 状态页 · iOS 小组件** | 卡片/列表 + 详情页 | 卡片/表格 + 详情页 | 卡片 + 历史图表 | 单页表格 |
+
+---
+
+## 🚀 当前状态与实测数据
+
+> 项目目前为私有仓库开发打磨中，由 **GSDP** 持续维护，后续计划正式开源。
+
+- **当前稳定版本**：`v5.6.6`（全平台 CI 自动构建与 Ed25519 签名发布，含 Linux `x86_64/arm64/armv7`、macOS `arm64`、Windows `x86_64/arm64` 与 Docker 便携镜像）。
+- **生产实测指标**（12 台全球节点覆盖 CN / HK / JP / SG / US / TW / KR）：
+  - `monitor-agent`：静态单文件 **`2.5 MB`**，常驻内存 **`~4.5 MB RSS`**；
+  - `monitor-hub`：静态单文件 **`8.0 MB`**（内嵌 14 套前端皮肤、管理后台与完整中文使用指南），12 节点在线常驻内存 **`~24.4 MB RSS`**；
+  - 公开前端主包：**`~63 KiB Gzip`**，历史图表、世界地图、状态页与分享海报均按需懒加载。
+- **近期迭代亮点（v5.6.x）**：
+  - 精雕 14 套浅/深高定皮肤与自适应品牌图标，右侧皮肤栏无模糊实时预览；
+  - 全新悬停全景浮窗状态机（240ms 防误触延迟、离开秒关、卡片专属过渡桥彻底消除闪烁）；
+  - OpenAI 延迟分级渐变柱 + 30 天在线率渐变柱（未满/离线红橙缺口高亮）；
+  - Hub 端自动对接 RIPEstat 官方 RIR 注册地对照，详情页与悬停窗自动标注 **原生 IP / 非原生 IP · 注册国 + DNS 跨区解锁**。
 
 ---
 
 ## 📚 完整操作指南（已同步内置到管理后台）
 
-> 从 `v5.3.7` 起，安装完 Hub 后可直接在管理后台点击顶栏或左侧菜单 **「使用指南」**（`/admin/guide`）离线查阅全套中文手册、全文检索并一键直达对应配置页面。
+> 安装完 Hub 后可直接在管理后台点击顶栏或左侧菜单 **「使用指南」**（`/admin/guide`）离线查阅全套中文手册、全文检索并一键直达对应配置页面。
 
 | 文档章节 | 核心内容 |
 | :--- | :--- |
@@ -30,7 +110,7 @@
 | [**02. 节点管理、流量计费与资产统计**](docs/guide/nodes.md) | 双向/单向流量、账单重置日、剩余价值折算、分组标签与批量编辑 |
 | [**03. 三网回程路由、流媒体解锁与安全深采**](docs/guide/probe-extra.md) | `probe_extra` 开关全解、`traceroute` 补装、RBL 黑名单、原生 DDNS、Proxmox/ZFS/UPS |
 | [**04. 网络监控：三网矩阵、顶栏链路与卡片监控**](docs/guide/network-monitors.md) | 顶栏 5 胶囊动态切换、仅卡片监控 (`card`)、零脚本节点互测 (`push:<ID>`)、软路由上报 |
-| [**05. 主题外观、卡片柱子数、SLA 与状态页**](docs/guide/themes-and-sla.md) | 6 套皮肤、6 种 SLA 样式、悬浮全景卡开关、`/s/<slug>` 独立域名状态页与 iOS 小组件 |
+| [**05. 主题外观、卡片柱子数、SLA 与状态页**](docs/guide/themes-and-sla.md) | 14 套高定皮肤、SLA 样式、悬浮全景卡开关、`/s/<slug>` 独立域名状态页与 iOS 小组件 |
 | [**06. 告警通知、多用户 RBAC 与加密灾备**](docs/guide/notify-security-backup.md) | Telegram/Webhook/Web Push、三角色分权、Ed25519 轻运维、S3/R2/WebDAV 加密备份 |
 | [**07. 常见问题与排障 FAQ**](docs/guide/faq.md) | 回程路由为空、甲骨文禁 Ping 监控、软路由超时下线与 `.key` 迁移避坑 |
 
@@ -39,7 +119,7 @@
 ## 核心特性
 
 ### 1. 物理极限压榨：内核快路 · CBOR 二进制帧 · Gorilla 块压缩 · Worker 渲染
-- **公开页首屏主包仅 ~29.8 KiB Gzip**：采用 **Preact + Web Worker 独立流解码管线 + `OffscreenCanvas` 120Hz 飞线渲染**，多语言包（`zh-CN / en-US / ja-JP`）、状态页订阅器与详情视图全部按需懒加载。
+- **轻量前端与独立线程渲染**：采用 **Preact + Web Worker 独立流解码管线 + `OffscreenCanvas` 120Hz 飞线渲染**，多语言包（`zh-CN / en-US / ja-JP`）、状态页订阅器与详情视图全部按需懒加载。
 - **双端极致省流（CBOR 二进制心跳 + `/api/ws?delta=1` 增量推送）**：Agent 默认启用字典压缩 **CBOR 二进制帧**（每秒上报仅 ~45–60 Bytes，省流 ~65%）；前端通过双 FNV-1a 指纹 `delta` 增量流省流 **~85%**。
 - **Linux `/proc/net/sockstat` O(1) 套接字计数**：20 万并发连接中转机无需扫描 `/proc/net/tcp*`，内核态采集开销降低 **99%**。
 - **SQLite Gorilla XOR + Delta-of-Delta 60合1 时序块压缩 + 静态机密信封加密**：分钟级精细历史自动折叠进紧凑 `metric_chunk` 块（磁盘占用锐减 **80%+**，I/O 降 **60 倍**）；全部敏感凭据经 **`ChaCha20-Poly1305`** 独立 `.key` 信封落盘加密。
@@ -47,16 +127,16 @@
 ### 2. 全平台原生服务化探针 & 云主机/Homelab 全维深采
 - **全系原生后台服务 & 零命令行密钥**：原生支持 **Linux**（`systemd` / `OpenRC` / **OpenWrt `procd`**）、**Windows**（纯 Win32 C API + `StartServiceCtrlDispatcherW` 原生 SCM 服务）、**macOS**（Mach + `IOKit` + `launchd`）与 **FreeBSD**（`rc.d`）；统一通过 `--env-file` 加载凭据。
 - **Docker / GPU / S.M.A.R.T. / Homelab 全覆盖**：支持容器监控、Linux/Windows `NVML` + macOS Apple Silicon `IOKit` GPU、休眠友好型 S.M.A.R.T. 寿命，以及按需开启 **Proxmox VE (`LXC/QEMU`)、NUT/apcupsd `UPS` 不间断电源、ZFS `zpool` 健康度**深采（严守「无硬件不渲染」渐进式铁律）。
-- **三网回程路由 · 流媒体/AI 解锁 · 跨境阻断三态定性 · RBL 黑名单 · SSH 防爆破**：自动识别 `CN2 GIA / 9929 / CMIN2` 与 `Netflix / YouTube / ChatGPT / Claude` 解锁；交叉诊断 **「疑似被墙 / 端口阻断 / 真宕机」**、监测发件 IP RBL 黑名单、统计 SSH 爆破拦截数并秒级捕获陌生 IP 登录 `root` 与内核 `oom_kill`。
+- **三网回程路由 · 流媒体/AI 解锁 · 原生/非原生 IP · 跨境阻断三态定性 · RBL 黑名单 · SSH 防爆破**：自动识别 `CN2 GIA / 9929 / CMIN2`、`Netflix / YouTube / ChatGPT / Claude` 解锁与 RIPEstat RIR 注册地对照（自动区分原生 IP、广播 IP 与 DNS 跨区解锁）；交叉诊断 **「疑似被墙 / 端口阻断 / 真宕机」**、监测发件 IP RBL 黑名单、统计 SSH 爆破拦截数并秒级捕获陌生 IP 登录 `root` 与内核 `oom_kill`。
 - **域名 RDAP 到期 · DNS 防劫持断言 · 完整证书链检测 · Push 看门狗**：内置无依赖 RDAP 域名到期天数巡检、UDP DNS 解析一致性校验、TLS 中间证书链完整性检测，以及监控备份/Cron 定时任务的被动心跳 `/api/push/{token}`。
-- **多节点链路测速**：按顺序选 1–4 个 Agent，逐跳优先走已配置的内网地址，未连通时自动尝试公网或 TCP 中转备用地址，测量整条链路 RTT、出口 ICMP RTT 和限量下载速率。 [配置与指标说明](docs/path-probe.md)
+- **多节点链路测速**：按顺序选 1–4 个 Agent，逐跳优先走已配置的内网地址，未连通时自动尝试公网或 TCP 中转备用地址，测量整条链路 RTT、出口 ICMP RTT 和限量下载速率。[配置与指标说明](docs/path-probe.md)
 
 ### 3. 零信任 Ed25519 轻运维 & 企业级编排与异地灾备
 - **Ed25519 签名轻运维**：使用管理员电脑上的本地签名器。Hub 接收签名请求，锁定公钥的 Agent 校验节点和部署标识，持久化任务记录，并按节点白名单执行进程快照或指定服务重启。
 - **多用户 RBAC 分权 · 原生 DDNS · GitOps YAML · 加密异地灾备**：支持 `Admin / Operator / Viewer` 子账号与节点分组隔离；节点公网 IP 变更秒级同步 **Cloudflare / DNSPod / 阿里云 DDNS**；支持 **YAML / JSON 声明式配置导入导出**，以及每日自动 `VACUUM INTO` + `ChaCha20-Poly1305` 加密流式备份至 **S3 / Cloudflare R2 / WebDAV / Telegram**。
 
 ### 4. 五视图旗舰主题、CNAME 独立状态页、PWA Web Push & iOS 小组件
-- **五大实时视图 + CNAME 独立公开状态页 (`/s/<slug>`)**：支持自定义毛玻璃壁纸工坊、多公开状态页绑定独立自定义域名（`Custom CNAME`）、脱敏客户视图、访客自助 Webhook / **原生 VAPID Web Push 锁屏推送** / RSS 订阅、2x Retina 出鸡海报与 **iOS Scriptable 桌面小组件一键生成**。
+- **五大实时视图 + 14 套高定皮肤 + CNAME 独立公开状态页 (`/s/<slug>`)**：支持自定义毛玻璃壁纸工坊、多公开状态页绑定独立自定义域名（`Custom CNAME`）、脱敏客户视图、访客自助 Webhook / **原生 VAPID Web Push 锁屏推送** / RSS 订阅、2x Retina 出鸡海报与 **iOS Scriptable 桌面小组件一键生成**。
 
 ---
 
@@ -67,7 +147,7 @@
 准备 systemd、curl、OpenSSL 3、coreutils 和 util-linux。从可信项目源取得下列发行公钥，保存为 `leep-release.pem`。将 `VERSION` 换成 GitHub Releases 上实际存在的签名版本。
 
 ```bash
-VERSION=v5.2.1
+VERSION=v5.6.6
 BASE="https://github.com/GSDPGIT/Lee-probe/releases/download/$VERSION"
 cat >leep-release.pem <<'PEM'
 -----BEGIN PUBLIC KEY-----
@@ -106,7 +186,7 @@ docker compose ps
 docker compose logs hub
 ```
 
-若已拥有 GHCR 拉取权限，可设置 `LEE_PROBE_IMAGE=ghcr.io/gsdpgit/lee-probe:5.2.1`，再执行 `docker compose up -d --wait`。
+若已拥有 GHCR 拉取权限，可设置 `LEE_PROBE_IMAGE=ghcr.io/gsdpgit/lee-probe:5.6.6`，再执行 `docker compose up -d --wait`。
 
 首次启动时从日志读取初始密码。升级前先备份数据和密钥，再将 `LEE_PROBE_IMAGE` 固定到目标版本并重新执行 `docker compose up -d --wait`。容器回滚时恢复与旧版相配的卷数据，然后切回旧镜像。更改宿主机监听端口可设置 `LEE_PROBE_PORT`。
 
@@ -139,11 +219,11 @@ Unix 使用 `--admin-pubkey ''` 清除已保存的运维公钥，Windows 使用 
 
 把公钥填入 Hub 的运维设置和节点的 Agent 配置。私钥请保存在只有自己能访问的目录。Agent 本地用配置文件或服务环境一同设置：
 
-- MONITOR_ADMIN_PUBKEY 为管理员公钥。
-- MONITOR_OPS_STATE_DIR 为 Agent 独占的可写目录，安装器会设置。
-- MONITOR_OPS_RESTART_ALLOWLIST 为以逗号分隔的目标，例如 systemd:nginx.service,docker:nginx-proxy。空名单不授权重启。
+- `MONITOR_ADMIN_PUBKEY` 为管理员公钥。
+- `MONITOR_OPS_STATE_DIR` 为 Agent 独占的可写目录，安装器会设置。
+- `MONITOR_OPS_RESTART_ALLOWLIST` 为以逗号分隔的目标，例如 `systemd:nginx.service,docker:nginx-proxy`。空名单不授权重启。
 
-在节点用相同启动配置执行 ops-identity，并通过可信渠道将输出保存为管理员电脑上的 trusted-node-identity.json。以 systemd 安装为例，执行 sudo /opt/monitor/monitor-agent ops-identity --env-file /opt/monitor/agent.env。核对面板中的节点和部署标识后，在管理员电脑运行 ops-sign，以此文件和本机私钥签署所需动作，再将 JSON 签名结果提交到面板。结果未知时保留原请求并重查。已接受的请求可在一天内重查；未接受的签名请求通常两分钟后过期。远程自动升级关闭，请在每个节点安装已验证签名的发布制品。
+在节点用相同启动配置执行 `ops-identity`，并通过可信渠道将输出保存为管理员电脑上的 `trusted-node-identity.json`。以 systemd 安装为例，执行 `sudo /opt/monitor/monitor-agent ops-identity --env-file /opt/monitor/agent.env`。核对面板中的节点和部署标识后，在管理员电脑运行 `ops-sign`，以此文件和本机私钥签署所需动作，再将 JSON 签名结果提交到面板。结果未知时保留原请求并重查。已接受的请求可在一天内重查；未接受的签名请求通常两分钟后过期。远程自动升级关闭，请在每个节点安装已验证签名的发布制品。
 
 ### 3. 恢复异地备份
 
@@ -171,10 +251,16 @@ cargo build --release --locked --workspace
 
 ### 发行签名
 
-GitHub 环境 `release-signing` 需要配置 `RELEASE_ED25519_PRIVATE_KEY_PEM`，内容为与内置发行公钥匹配的 Ed25519 PKCS#8 PEM 私钥。为每个已复审的版本添加精确标签规则（例如 `v5.2.1`）。工作流在密钥缺失或与固定公钥不符时会停止，发行密钥由维护者在仓库外保管。
+GitHub 环境 `release-signing` 需要配置 `RELEASE_ED25519_PRIVATE_KEY_PEM`，内容为与内置发行公钥匹配的 Ed25519 PKCS#8 PEM 私钥。为每个已复审的版本添加精确标签规则（例如 `v5.6.6`）。工作流在密钥缺失或与固定公钥不符时会停止，发行密钥由维护者在仓库外保管。
 
 ---
 
 ## 感谢名单
 
 感谢 [monitor-probe](https://github.com/monitor-probe/monitor)、[Beszel](https://github.com/henrygd/beszel)、[哪吒监控](https://github.com/nezhahq/nezha)、[Komari](https://github.com/komari-monitor/komari) 和 [ServerStatus-Rust](https://github.com/zdz/ServerStatus-Rust)，排名不分先后。
+
+---
+
+<p align="center">
+  <sub>© 2026 <strong>GSDP</strong> · <a href="https://github.com/GSDPGIT/Lee-probe">GSDPGIT/Lee-probe</a></sub>
+</p>
