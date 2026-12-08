@@ -531,12 +531,12 @@ function SkinDrawerPanel({
           <div
             aria-hidden="true"
             onClick={() => setOpen(false)}
-            className="fixed inset-0 z-[48] bg-black/20 backdrop-blur-[1px]"
+            className="fixed inset-0 z-[48] bg-transparent"
           />
           <aside
             role="dialog"
             aria-label="右侧精选皮肤切换栏"
-            className="fixed inset-y-0 right-0 z-50 flex h-[100dvh] w-[min(22rem,92vw)] flex-col border-l border-border/80 shadow-2xl"
+            className="fixed inset-y-0 right-0 z-50 flex h-[100dvh] w-[min(22rem,92vw)] flex-col border-l border-border/80 shadow-[-12px_0_32px_rgba(0,0,0,0.14)]"
             style={{ backgroundColor: "var(--popover)" }}
           >
             <div className="flex items-center justify-between gap-2 border-b border-border/70 px-3.5 py-3">

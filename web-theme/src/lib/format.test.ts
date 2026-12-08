@@ -40,6 +40,7 @@ import { formatIncidentTimestamp, incidentSeverityMeta, incidentStatusMeta } fro
 import { selectTopStripMonitors } from "../components/LinkHealthStrip"
 import { readStatusSlug } from "../App"
 import { computeHoverPopoverLayout, isHeadingTowardPopover } from "./hoverIntent"
+import { buildSlaSamples, latencyGradientFor, normalizeLatencySamples, slaBarStyle } from "./telemetryBars"
 import {
   applyRatesPayload,
   baseOf,
@@ -1157,5 +1158,44 @@ describe("hover intent popover layout & directional bridge", () => {
     expect(isHeadingTowardPopover(card, pop, "below", 435, 382)).toBe(false)
     // Moving outside horizontal bounds -> instant close
     expect(isHeadingTowardPopover(card, pop, "below", 980, 382)).toBe(false)
+  })
+})
+
+describe("OpenAI latency & 30d SLA gradient telemetry bars", () => {
+  it("scales latency bar height and gradient tier across 50ms / 200ms / 320ms / 500ms", () => {
+    const low = normalizeLatencySamples([{ ms: 55, ok: true }], 1)[0]
+    const mid = normalizeLatencySamples([{ ms: 200, ok: true }], 1)[0]
+    const high = normalizeLatencySamples([{ ms: 340, ok: true }], 1)[0]
+    const severe = normalizeLatencySamples([{ ms: 500, ok: true }], 1)[0]
+    expect(low.pct).toBeLessThan(mid.pct)
+    expect(mid.pct).toBeLessThan(high.pct)
+    expect(high.pct).toBeLessThan(severe.pct)
+
+    const cLow = latencyGradientFor(55, true, "2,132,199", "16,185,129")
+    const cMid = latencyGradientFor(200, true, "2,132,199", "16,185,129")
+    const cHigh = latencyGradientFor(340, true, "2,132,199", "16,185,129")
+    const cSevere = latencyGradientFor(500, true, "2,132,199", "16,185,129")
+    expect(cLow.topRgb).not.toBe(cMid.topRgb)
+    expect(cMid.topRgb).toBe("2,132,199")
+    expect(cHigh.topRgb).toBe("245,158,11")
+    expect(cSevere.topRgb).toBe("239,68,68")
+  })
+
+  it("distinguishes 100% online gradient days from partial (<99.9%) and offline (0%) days", () => {
+    const samples = buildSlaSamples([100, 98.2, 82, 0], 4, 100)
+    expect(samples[0].pct).toBe(100)
+    expect(samples[1].pct).toBeLessThan(85)
+    expect(samples[2].pct).toBeLessThan(samples[1].pct)
+    expect(samples[3].pct).toBe(30)
+
+    const fullStyle = slaBarStyle(100, "2,132,199", "16,185,129")
+    const partialStyle = slaBarStyle(98.2, "2,132,199", "16,185,129")
+    const degradedStyle = slaBarStyle(82, "2,132,199", "16,185,129")
+    const downStyle = slaBarStyle(0, "2,132,199", "16,185,129")
+    expect(fullStyle.ghostBg).toBeNull()
+    expect(partialStyle.ghostBg).not.toBeNull()
+    expect(partialStyle.topRgb).toBe("245,158,11")
+    expect(degradedStyle.topRgb).toBe("249,115,22")
+    expect(downStyle.topRgb).toBe("248,113,113")
   })
 })

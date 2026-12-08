@@ -30,8 +30,13 @@ import {
   uptime,
 } from "@/lib/format"
 import { IconShare } from "@/components/Icons"
-
-type BarSample = { pct: number; ok: boolean; tip: string }
+import {
+  buildSlaSamples,
+  latencyGradientFor,
+  normalizeLatencySamples,
+  slaBarStyle,
+  type TelemetryBarSample as BarSample,
+} from "@/lib/telemetryBars"
 
 const PLACEHOLDER_RGB: Record<string, { hex: string; rgb: string }> = {
   red: { hex: "#f87171", rgb: "248,113,113" },
@@ -65,26 +70,10 @@ function normalizeSamples(
     return {
       pct: Math.max(14, Math.min(98, p)),
       ok: b.ok,
+      ms: b.ms,
       tip: b.ok ? `${b.ms} ms` : "失败",
     }
   })
-}
-
-function buildSlaSamples(uptimeBars: number[] | undefined, slots: number, fallbackPct: number): BarSample[] {
-  const src = uptimeBars && uptimeBars.length > 0 ? uptimeBars : Array.from({ length: slots }, () => fallbackPct)
-  const out: BarSample[] = []
-  for (let i = 0; i < slots; i++) {
-    const idx = Math.min(src.length - 1, Math.floor((i / Math.max(1, slots)) * src.length))
-    const val = src[idx]
-    const v = typeof val === "number" && val >= 0 ? val : fallbackPct
-    const ok = v >= 95
-    out.push({
-      pct: v <= 0 ? 18 : Math.max(24, Math.min(100, Math.round(v))),
-      ok,
-      tip: `${v.toFixed(1)}%`,
-    })
-  }
-  return out
 }
 
 function StudioNeedles({
@@ -95,6 +84,7 @@ function StudioNeedles({
   height = 34,
   widthPx = 3,
   sharp = false,
+  latencyColored = false,
   dangerRgb = "248,113,113",
 }: {
   samples: BarSample[]
@@ -104,6 +94,7 @@ function StudioNeedles({
   height?: number
   widthPx?: number
   sharp?: boolean
+  latencyColored?: boolean
   dangerRgb?: string
 }) {
   const n = Math.max(1, samples.length)
@@ -112,13 +103,14 @@ function StudioNeedles({
       {samples.map((b, i) => {
         const t = n > 1 ? i / (n - 1) : 1
         const ease = Math.pow(t, 1.35)
-        const a1 = (0.16 + 0.84 * ease).toFixed(2)
-        const a2 = (0.06 + 0.46 * ease).toFixed(2)
-        const top = b.ok ? rgbTop : dangerRgb
-        const bot = b.ok ? rgbBot : dangerRgb
+        const a1 = (0.2 + 0.8 * ease).toFixed(2)
+        const a2 = (0.08 + 0.48 * ease).toFixed(2)
+        const tone = latencyColored ? latencyGradientFor(b.ms, b.ok, rgbTop, rgbBot, dangerRgb) : null
+        const top = tone ? tone.topRgb : b.ok ? rgbTop : dangerRgb
+        const bot = tone ? tone.botRgb : b.ok ? rgbBot : dangerRgb
         const glow =
           b.ok && glowRgb && t > 0.62 && b.pct > 44
-            ? `0 0 ${Math.round(5 + t * 8)}px rgba(${glowRgb},${(0.22 + t * 0.42).toFixed(2)})`
+            ? `0 0 ${Math.round(5 + t * 8)}px rgba(${tone ? tone.topRgb : glowRgb},${(0.22 + t * 0.42).toFixed(2)})`
             : undefined
         return (
           <div
@@ -146,6 +138,7 @@ function StudioBoldBars({
   glowRgb,
   height = 28,
   sharp = false,
+  latencyColored = false,
   dangerRgb = "248,113,113",
 }: {
   samples: BarSample[]
@@ -154,6 +147,7 @@ function StudioBoldBars({
   glowRgb: string | null
   height?: number
   sharp?: boolean
+  latencyColored?: boolean
   dangerRgb?: string
 }) {
   const n = Math.max(1, samples.length)
@@ -162,13 +156,14 @@ function StudioBoldBars({
       {samples.map((b, i) => {
         const t = n > 1 ? i / (n - 1) : 1
         const ease = Math.pow(t, 1.3)
-        const a1 = (0.18 + 0.82 * ease).toFixed(2)
-        const a2 = (0.09 + 0.52 * ease).toFixed(2)
-        const top = b.ok ? rgbTop : dangerRgb
-        const bot = b.ok ? rgbBot : dangerRgb
+        const a1 = (0.22 + 0.78 * ease).toFixed(2)
+        const a2 = (0.1 + 0.54 * ease).toFixed(2)
+        const tone = latencyColored ? latencyGradientFor(b.ms, b.ok, rgbTop, rgbBot, dangerRgb) : null
+        const top = tone ? tone.topRgb : b.ok ? rgbTop : dangerRgb
+        const bot = tone ? tone.botRgb : b.ok ? rgbBot : dangerRgb
         const glow =
           b.ok && glowRgb && t > 0.68 && b.pct > 48
-            ? `0 0 8px rgba(${glowRgb},${(0.2 + t * 0.34).toFixed(2)})`
+            ? `0 0 8px rgba(${tone ? tone.topRgb : glowRgb},${(0.2 + t * 0.34).toFixed(2)})`
             : undefined
         return (
           <div
@@ -182,6 +177,57 @@ function StudioBoldBars({
               boxShadow: glow,
             }}
           />
+        )
+      })}
+    </div>
+  )
+}
+
+function StudioSlaBars({
+  samples,
+  rgbTop,
+  rgbBot,
+  height = 13,
+  sharp = false,
+  dangerRgb = "248,113,113",
+}: {
+  samples: BarSample[]
+  rgbTop: string
+  rgbBot: string
+  height?: number
+  sharp?: boolean
+  dangerRgb?: string
+}) {
+  const n = Math.max(1, samples.length)
+  return (
+    <div className="flex w-full items-end gap-[2.5px]" style={{ height: `${height}px` }}>
+      {samples.map((b, i) => {
+        const t = n > 1 ? i / (n - 1) : 1
+        const ease = Math.pow(t, 1.15)
+        const st = slaBarStyle(b.sla, rgbTop, rgbBot, dangerRgb)
+        const isPartialOrDown = st.ghostBg !== null
+        const a1 = isPartialOrDown ? "0.96" : (0.38 + 0.62 * ease).toFixed(2)
+        const a2 = isPartialOrDown ? "0.78" : (0.22 + 0.56 * ease).toFixed(2)
+        const rad = sharp ? "1.5px" : "3px"
+        return (
+          <div
+            key={i}
+            title={b.tip}
+            className="flex h-full flex-1 items-end overflow-hidden"
+            style={{
+              borderRadius: rad,
+              backgroundColor: st.ghostBg ?? "transparent",
+            }}
+          >
+            <div
+              className="w-full transition-transform duration-150 hover:scale-y-105"
+              style={{
+                height: `${b.pct}%`,
+                borderRadius: rad,
+                background: `linear-gradient(180deg, rgba(${st.topRgb},${a1}) 0%, rgba(${st.botRgb},${a2}) 100%)`,
+              }}
+            />
+          </div>
         )
       })}
     </div>
@@ -217,43 +263,6 @@ function StudioCapsules({
             className="h-full flex-1"
             style={{
               borderRadius: sharp ? "1.5px" : "3px",
-              backgroundColor: `rgba(${c},${a})`,
-            }}
-          />
-        )
-      })}
-    </div>
-  )
-}
-
-function StudioRulerTicks({
-  samples,
-  rgb,
-  height = 14,
-  dangerRgb = "248,113,113",
-}: {
-  samples: BarSample[]
-  rgb: string
-  height?: number
-  dangerRgb?: string
-}) {
-  const n = Math.max(1, samples.length)
-  return (
-    <div className="flex w-full items-end justify-between" style={{ height: `${height}px` }}>
-      {samples.map((b, i) => {
-        const t = n > 1 ? i / (n - 1) : 1
-        const tall = i % 5 === 4 || i === n - 1
-        const h = b.ok ? (tall ? 100 : 62) : 88
-        const a = (0.22 + 0.78 * Math.pow(t, 1.15)).toFixed(2)
-        const c = b.ok ? rgb : dangerRgb
-        return (
-          <div
-            key={i}
-            title={b.tip}
-            style={{
-              width: "2.5px",
-              height: `${h}%`,
-              borderRadius: "999px",
               backgroundColor: `rgba(${c},${a})`,
             }}
           />
@@ -481,7 +490,7 @@ export const StudioNodeCard = memo(function StudioNodeCard({
   const row2RightText = row2Active ? `请求失败率 ${(secondaryProbe!.fail_rate ?? 0).toFixed(1)}%` : phLabel
   const row2Slots = Math.max(12, Math.min(36, probeStripBars))
   const row2Samples: BarSample[] = secondaryProbe
-    ? normalizeSamples(
+    ? normalizeLatencySamples(
         (secondaryProbe.bars ?? []).map((b) => ({ ms: b.ms, ok: b.ok })),
         row2Slots,
       )
@@ -490,8 +499,11 @@ export const StudioNodeCard = memo(function StudioNodeCard({
         ok: true,
         tip: phLabel,
       }))
-  const row2Rgb = row2Active ? skin.okRgb : phTone.rgb
-  const row2Hex = row2Active ? skin.okHex : phTone.hex
+  const row2LatestTone = row2Active
+    ? latencyGradientFor(secondaryProbe!.latest_ms, true, skin.barTopRgb, skin.barBotRgb, "248,113,113", skin.dark)
+    : null
+  const row2Rgb = row2LatestTone ? row2LatestTone.topRgb : phTone.rgb
+  const row2Hex = row2LatestTone ? row2LatestTone.hex : phTone.hex
 
   const slaSlots = Math.max(12, Math.min(36, slaStripBars))
   const slaVal = node.sla_30d ?? (node.online ? 100 : 0)
@@ -507,16 +519,19 @@ export const StudioNodeCard = memo(function StudioNodeCard({
       return <StudioNeedles samples={row1Samples} rgbTop={skin.barTopRgb} rgbBot={skin.barBotRgb} glowRgb={skin.glowRgb} height={32} widthPx={3.2} sharp />
     }
     const renderG2 = () => {
-      if (mode === "m2") return <StudioNeedles samples={row2Samples} rgbTop={row2Rgb} rgbBot={row2Rgb} glowRgb={row2Active ? row2Rgb : null} height={18} widthPx={2.6} sharp={skin.sharp} />
-      if (mode === "m5") return <StudioNeedles samples={row2Samples} rgbTop={row2Rgb} rgbBot={row2Rgb} glowRgb={null} height={18} widthPx={2.5} sharp={skin.sharp} />
-      if (mode === "m7") return <StudioBoldBars samples={row2Samples} rgbTop={row2Rgb} rgbBot={row2Rgb} glowRgb={null} height={15} sharp />
-      return <StudioCapsules samples={row2Samples} rgb={row2Rgb} height={10} sharp={skin.sharp} ramp={row2Active} />
+      if (!row2Active) {
+        return <StudioCapsules samples={row2Samples} rgb={row2Rgb} height={10} sharp={skin.sharp} ramp={false} />
+      }
+      if (mode === "m2") return <StudioNeedles samples={row2Samples} rgbTop={skin.barTopRgb} rgbBot={skin.barBotRgb} glowRgb={skin.glowRgb} height={22} widthPx={2.6} sharp={skin.sharp} latencyColored />
+      if (mode === "m5") return <StudioNeedles samples={row2Samples} rgbTop={skin.barTopRgb} rgbBot={skin.barBotRgb} glowRgb={null} height={20} widthPx={2.5} sharp={skin.sharp} latencyColored />
+      if (mode === "m7") return <StudioBoldBars samples={row2Samples} rgbTop={skin.barTopRgb} rgbBot={skin.barBotRgb} glowRgb={skin.glowRgb} height={20} sharp latencyColored />
+      return <StudioBoldBars samples={row2Samples} rgbTop={skin.barTopRgb} rgbBot={skin.barBotRgb} glowRgb={skin.glowRgb} height={22} sharp={skin.sharp} latencyColored />
     }
     const renderG3 = () => {
-      if (mode === "m1" || mode === "m5") return <StudioRulerTicks samples={slaSamples} rgb={skin.slaRgb} height={13} />
-      if (mode === "m2") return <StudioNeedles samples={slaSamples} rgbTop={skin.slaRgb} rgbBot={skin.slaRgb} glowRgb={skin.slaRgb} height={15} widthPx={2.5} sharp={skin.sharp} />
-      if (mode === "m7") return <StudioCapsules samples={slaSamples} rgb={skin.slaRgb} height={9} sharp ramp />
-      return <StudioCapsules samples={slaSamples} rgb={skin.slaRgb} height={10} sharp={skin.sharp} ramp />
+      if (mode === "m1" || mode === "m5") return <StudioSlaBars samples={slaSamples} rgbTop={skin.barTopRgb} rgbBot={skin.slaRgb} height={14} sharp={skin.sharp} />
+      if (mode === "m2") return <StudioSlaBars samples={slaSamples} rgbTop={skin.barTopRgb} rgbBot={skin.slaRgb} height={14} sharp={skin.sharp} />
+      if (mode === "m7") return <StudioSlaBars samples={slaSamples} rgbTop={skin.barTopRgb} rgbBot={skin.slaRgb} height={11} sharp />
+      return <StudioSlaBars samples={slaSamples} rgbTop={skin.barTopRgb} rgbBot={skin.slaRgb} height={13} sharp={skin.sharp} />
     }
 
     return (
