@@ -329,6 +329,36 @@ export function LatencyMatrix({
                   <th className="sticky left-0 z-10 bg-card/95 px-3.5 py-3 text-left font-semibold text-foreground backdrop-blur-xs">
                     监控节点 ({sortedNodes.length})
                   </th>
+                  <th
+                    aria-sort={effectiveSortKey === "avg" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}
+                    className="min-w-26 border-r border-border/60 bg-muted/45 px-2.5 py-2.5 text-center align-top"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => toggleSort("avg")}
+                      title="点击按各节点综合均延迟排序"
+                      className={cn(
+                        "group mx-auto flex w-full flex-col items-center gap-0.5 rounded-md px-1 py-0.5 transition-colors hover:bg-accent/70",
+                        effectiveSortKey === "avg" && "bg-brand/10 ring-1 ring-inset ring-brand/25",
+                      )}
+                    >
+                      <span className="flex items-center gap-1 font-semibold text-foreground">
+                        <span>综合均值</span>
+                        <span
+                          aria-hidden="true"
+                          className={cn(
+                            "text-[10px] leading-none transition-opacity",
+                            effectiveSortKey === "avg"
+                              ? "font-bold text-brand opacity-100"
+                              : "text-muted-foreground/45 opacity-0 group-hover:opacity-100",
+                          )}
+                        >
+                          {effectiveSortKey === "avg" ? (sortDir === "asc" ? "↑" : "↓") : "↕"}
+                        </span>
+                      </span>
+                      <span className="text-[10px] font-normal text-muted-foreground">跨线路平均</span>
+                    </button>
+                  </th>
                   {visibleTasks.map((task) => {
                     const isSorted = effectiveSortKey === task.id
                     return (
@@ -404,36 +434,6 @@ export function LatencyMatrix({
                       </th>
                     )
                   })}
-                  <th
-                    aria-sort={effectiveSortKey === "avg" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}
-                    className="min-w-26 border-l border-border/60 bg-muted/45 px-2.5 py-2.5 text-center align-top"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => toggleSort("avg")}
-                      title="点击按各节点综合均延迟排序"
-                      className={cn(
-                        "group mx-auto flex w-full flex-col items-center gap-0.5 rounded-md px-1 py-0.5 transition-colors hover:bg-accent/70",
-                        effectiveSortKey === "avg" && "bg-brand/10 ring-1 ring-inset ring-brand/25",
-                      )}
-                    >
-                      <span className="flex items-center gap-1 font-semibold text-foreground">
-                        <span>综合均值</span>
-                        <span
-                          aria-hidden="true"
-                          className={cn(
-                            "text-[10px] leading-none transition-opacity",
-                            effectiveSortKey === "avg"
-                              ? "font-bold text-brand opacity-100"
-                              : "text-muted-foreground/45 opacity-0 group-hover:opacity-100",
-                          )}
-                        >
-                          {effectiveSortKey === "avg" ? (sortDir === "asc" ? "↑" : "↓") : "↕"}
-                        </span>
-                      </span>
-                      <span className="text-[10px] font-normal text-muted-foreground">跨线路平均</span>
-                    </button>
-                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/60">
@@ -470,6 +470,27 @@ export function LatencyMatrix({
                         </div>
                       </td>
 
+                      <td className="border-r border-border/60 bg-muted/15 p-1.5 text-center">
+                        {rowAvg ? (
+                          <div
+                            onClick={() => onOpen(node.id)}
+                            title={
+                              rowAvg.validCount > 0
+                                ? `${node.name} 综合均延迟: ${Math.round(rowAvg.avg)} ms (${rowAvg.validCount}/${rowAvg.totalCount} 条有效线路 · 平均丢包 ${rowAvg.loss.toFixed(1)}%)`
+                                : `${node.name} 所有已绑定线路均超时`
+                            }
+                            className={cn(
+                              "tnum mx-auto flex cursor-pointer items-center justify-center gap-1 rounded-md px-2 py-1.5 font-semibold ring-1 ring-inset transition-transform hover:scale-[1.02]",
+                              cellTone(avgToneCell),
+                            )}
+                          >
+                            <span>{rowAvg.validCount > 0 ? `${Math.round(rowAvg.avg)} ms` : "超时"}</span>
+                          </div>
+                        ) : (
+                          <span className="text-muted-foreground/45">—</span>
+                        )}
+                      </td>
+
                       {visibleTasks.map((task) => {
                         const c = cells[String(task.id)]
                         const hasValid = c && c.latest !== null && c.latest >= 0 && c.loss < 100
@@ -502,27 +523,6 @@ export function LatencyMatrix({
                           </td>
                         )
                       })}
-
-                      <td className="border-l border-border/60 bg-muted/15 p-1.5 text-center">
-                        {rowAvg ? (
-                          <div
-                            onClick={() => onOpen(node.id)}
-                            title={
-                              rowAvg.validCount > 0
-                                ? `${node.name} 综合均延迟: ${Math.round(rowAvg.avg)} ms (${rowAvg.validCount}/${rowAvg.totalCount} 条有效线路 · 平均丢包 ${rowAvg.loss.toFixed(1)}%)`
-                                : `${node.name} 所有已绑定线路均超时`
-                            }
-                            className={cn(
-                              "tnum mx-auto flex cursor-pointer items-center justify-center gap-1 rounded-md px-2 py-1.5 font-semibold ring-1 ring-inset transition-transform hover:scale-[1.02]",
-                              cellTone(avgToneCell),
-                            )}
-                          >
-                            <span>{rowAvg.validCount > 0 ? `${Math.round(rowAvg.avg)} ms` : "超时"}</span>
-                          </div>
-                        ) : (
-                          <span className="text-muted-foreground/45">—</span>
-                        )}
-                      </td>
                     </tr>
                   )
                 })}
