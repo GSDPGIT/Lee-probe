@@ -249,7 +249,7 @@ function useTriTheme() {
     setPref(next)
   }, [])
 
-  return [pref, changeTheme] as const
+  return [pref, changeTheme, isDark] as const
 }
 
 const STUDIO_CSS_VARS = [
@@ -350,6 +350,30 @@ function useLayoutPalette(siteLayout: LayoutId, sitePalette: PaletteId) {
     }
   })
 
+  const [toneSkins, setToneSkins] = useState<{ light?: LayoutId; dark?: LayoutId }>(() => {
+    try {
+      const readTone = (key: string, wantDark: boolean): LayoutId | undefined => {
+        const v = localStorage.getItem(key)
+        if (!v || !LAYOUT_IDS.has(v)) return undefined
+        const s = getStudioSkin(v as LayoutId)
+        return s && s.dark === wantDark ? (v as LayoutId) : undefined
+      }
+      const initial: { light?: LayoutId; dark?: LayoutId } = {
+        light: readTone("lp_layout_light", false),
+        dark: readTone("lp_layout_dark", true),
+      }
+      // Seed remembered tone slot from existing custom lp_layout for returning visitors
+      if (userPref.layout) {
+        const s = getStudioSkin(userPref.layout)
+        if (s?.dark && !initial.dark) initial.dark = userPref.layout
+        if (s && !s.dark && !initial.light) initial.light = userPref.layout
+      }
+      return initial
+    } catch {
+      return {}
+    }
+  })
+
   const activeLayout: LayoutId = userPref.layout ?? siteLayout
   const activePalette: PaletteId = userPref.palette ?? sitePalette
   const isCustom = userPref.layout !== undefined || userPref.palette !== undefined
@@ -360,13 +384,20 @@ function useLayoutPalette(siteLayout: LayoutId, sitePalette: PaletteId) {
 
   const selectLayout = useCallback(
     (nextLayout: LayoutId) => {
+      const studio = getStudioSkin(nextLayout)
       try {
         localStorage.setItem("lp_layout", nextLayout)
+        if (studio) {
+          localStorage.setItem(studio.dark ? "lp_layout_dark" : "lp_layout_light", nextLayout)
+        }
         if (userPref.palette) localStorage.setItem("lp_palette", userPref.palette)
         localStorage.removeItem("skin")
       } catch {}
       applyLayoutPaletteDom(nextLayout, activePalette)
       setUserPref((prev) => ({ ...prev, layout: nextLayout }))
+      if (studio) {
+        setToneSkins((prev) => (studio.dark ? { ...prev, dark: nextLayout } : { ...prev, light: nextLayout }))
+      }
     },
     [activePalette, userPref.palette],
   )
@@ -387,14 +418,17 @@ function useLayoutPalette(siteLayout: LayoutId, sitePalette: PaletteId) {
   const resetAppearance = useCallback(() => {
     try {
       localStorage.removeItem("lp_layout")
+      localStorage.removeItem("lp_layout_light")
+      localStorage.removeItem("lp_layout_dark")
       localStorage.removeItem("lp_palette")
       localStorage.removeItem("skin")
     } catch {}
     applyLayoutPaletteDom(siteLayout, sitePalette)
     setUserPref({})
+    setToneSkins({})
   }, [siteLayout, sitePalette])
 
-  return { activeLayout, activePalette, isCustom, selectLayout, selectPalette, resetAppearance }
+  return { activeLayout, activePalette, isCustom, toneSkins, selectLayout, selectPalette, resetAppearance }
 }
 
 function SkinDrawerTrigger({
@@ -657,7 +691,7 @@ function SkinDrawerPanel({
 
 export function App() {
   const { t } = useI18n()
-  const [themePref, setThemePref] = useTriTheme()
+  const [themePref, setThemePref, isDarkTheme] = useTriTheme()
   const [statusSlug, setStatusSlug] = useState<string | null>(() => readStatusSlug())
   const [StatusComp, setStatusComp] = useState<ComponentType<StatusPageProps> | null>(null)
 
@@ -680,9 +714,30 @@ export function App() {
   const {
     activeLayout,
     isCustom: isCustomAppearance,
+    toneSkins,
     selectLayout,
     resetAppearance,
   } = useLayoutPalette(siteLayout, config?.palette ?? "p1")
+
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+  const mobileMenuRef = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    if (!mobileMenuOpen) return
+    const onDocDown = (e: PointerEvent) => {
+      if (mobileMenuRef.current && !mobileMenuRef.current.contains(e.target as globalThis.Node)) {
+        setMobileMenuOpen(false)
+      }
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMobileMenuOpen(false)
+    }
+    document.addEventListener("pointerdown", onDocDown)
+    document.addEventListener("keydown", onKey)
+    return () => {
+      document.removeEventListener("pointerdown", onDocDown)
+      document.removeEventListener("keydown", onKey)
+    }
+  }, [mobileMenuOpen])
 
   const handleThemeToggle = useCallback(
     (mode: ThemePref) => {
@@ -691,13 +746,31 @@ export function App() {
       if (!curStudio) return
       const wantDark = mode === "dark" || (mode === "system" && (DARK_MQ?.matches ?? false))
       if (curStudio.dark === wantDark) return
+      // Remember current skin in its own tone slot before toggling away
+      try {
+        localStorage.setItem(curStudio.dark ? "lp_layout_dark" : "lp_layout_light", activeLayout)
+      } catch {}
       const siteStudio = getStudioSkin(siteLayout)
-      const fallbackLight: LayoutId = siteStudio && !siteStudio.dark ? siteLayout : "s317"
-      const fallbackDark: LayoutId = siteStudio && siteStudio.dark ? siteLayout : "s516"
+      const fallbackLight: LayoutId = toneSkins.light ?? (siteStudio && !siteStudio.dark ? siteLayout : "s317")
+      const fallbackDark: LayoutId = toneSkins.dark ?? (siteStudio && siteStudio.dark ? siteLayout : "s516")
       selectLayout(wantDark ? fallbackDark : fallbackLight)
     },
-    [activeLayout, selectLayout, setThemePref, siteLayout],
+    [activeLayout, selectLayout, setThemePref, siteLayout, toneSkins.dark, toneSkins.light],
   )
+
+  // Sync Studio Skin dynamically when OS theme flips while in "system" mode (never on initial mount)
+  const prevDarkThemeRef = useRef(isDarkTheme)
+  useEffect(() => {
+    if (prevDarkThemeRef.current === isDarkTheme) return
+    prevDarkThemeRef.current = isDarkTheme
+    if (themePref !== "system") return
+    const curStudio = getStudioSkin(activeLayout)
+    if (!curStudio || curStudio.dark === isDarkTheme) return
+    const siteStudio = getStudioSkin(siteLayout)
+    const fallbackLight: LayoutId = toneSkins.light ?? (siteStudio && !siteStudio.dark ? siteLayout : "s317")
+    const fallbackDark: LayoutId = toneSkins.dark ?? (siteStudio && siteStudio.dark ? siteLayout : "s516")
+    selectLayout(isDarkTheme ? fallbackDark : fallbackLight)
+  }, [isDarkTheme, themePref, activeLayout, siteLayout, toneSkins.dark, toneSkins.light, selectLayout])
   const { nodes, incidents, error, closed, lastSyncedAt, syncDegraded, retryNow } = useNodes(!statusSlug)
 
   // Inject sanitized admin custom CSS cleanly via `<style id="leeprobe-custom-css">`
@@ -1494,11 +1567,11 @@ export function App() {
               onToggle={() => setSkinDrawerOpen((v) => !v)}
             />
 
-            {/* Tri-state Theme Switcher (Light / Dark / System) */}
+            {/* Tri-state Theme Switcher (Desktop sm+) */}
             <div
               role="group"
               aria-label="Theme"
-              className="inline-flex h-8 items-center rounded-lg border bg-muted/60 p-0.5"
+              className="hidden h-8 items-center rounded-lg border bg-muted/60 p-0.5 sm:inline-flex"
             >
               {(
                 [
@@ -1525,13 +1598,75 @@ export function App() {
               ))}
             </div>
 
+            {/* Compact 1-tap Light/Dark Cycle Button (Mobile <sm) */}
+            {(() => {
+              const curDark = getStudioSkin(activeLayout)?.dark ?? isDarkTheme
+              return (
+                <button
+                  type="button"
+                  title={curDark ? t("themeLight") : t("themeDark")}
+                  aria-label={curDark ? t("themeLight") : t("themeDark")}
+                  onClick={() => handleThemeToggle(curDark ? "light" : "dark")}
+                  className="inline-flex size-8 items-center justify-center rounded-lg border bg-card text-foreground shadow-2xs transition-colors hover:bg-accent sm:hidden"
+                >
+                  {curDark ? <IconSun className="size-3.5 text-warn" /> : <IconMoon className="size-3.5 text-brand" />}
+                </button>
+              )
+            })()}
+
             <a
               href="/admin/"
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border bg-card px-2.5 text-xs leading-none font-medium text-foreground shadow-2xs transition-colors hover:bg-accent"
+              className="hidden h-8 items-center gap-1.5 rounded-lg border bg-card px-2.5 text-xs leading-none font-medium text-foreground shadow-2xs transition-colors hover:bg-accent sm:inline-flex"
             >
               <IconSettings className="size-3.5 text-muted-foreground" />
-              <span className="hidden sm:inline">{me.authed ? t("console") : t("login")}</span>
+              <span>{me.authed ? t("console") : t("login")}</span>
             </a>
+
+            {/* Compact More Menu (Mobile <sm): Language + Status Badge + Console */}
+            <div ref={mobileMenuRef} className="relative sm:hidden">
+              <button
+                type="button"
+                aria-label="更多操作"
+                aria-expanded={mobileMenuOpen}
+                onClick={() => setMobileMenuOpen((v) => !v)}
+                className="inline-flex size-8 items-center justify-center rounded-lg border bg-card text-foreground shadow-2xs transition-colors hover:bg-accent"
+              >
+                <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" className="size-3.5">
+                  <circle cx="3" cy="8" r="1.4" />
+                  <circle cx="8" cy="8" r="1.4" />
+                  <circle cx="13" cy="8" r="1.4" />
+                </svg>
+              </button>
+              {mobileMenuOpen && (
+                <div className="absolute right-0 top-10 z-50 w-48 space-y-2 rounded-xl border bg-popover p-2.5 text-xs shadow-lg">
+                  <div className="flex items-center justify-between gap-2 px-1">
+                    <span className="text-[11px] text-muted-foreground">语言</span>
+                    <LangSwitcher />
+                  </div>
+                  {openId === null && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileMenuOpen(false)
+                        openShare(null)
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left font-medium text-foreground transition-colors hover:bg-accent"
+                    >
+                      <IconShare className="size-3.5 text-brand" />
+                      <span>{t("statusBadge")}</span>
+                    </button>
+                  )}
+                  <a
+                    href="/admin/"
+                    onClick={() => setMobileMenuOpen(false)}
+                    className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 font-medium text-foreground transition-colors hover:bg-accent"
+                  >
+                    <IconSettings className="size-3.5 text-muted-foreground" />
+                    <span>{me.authed ? t("console") : t("login")}</span>
+                  </a>
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </header>

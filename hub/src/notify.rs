@@ -75,7 +75,7 @@ pub const DEFAULT_BODY: &str =
 pub const DEFAULT_TEXT: &str = "{{title}}\n{{message}}";
 
 /// Numeric settings as `(key, min, max, default, the panel's name for it)`.
-const NUMBERS: [(&str, i64, i64, i64, &str); 9] = [
+const NUMBERS: [(&str, i64, i64, i64, &str); 11] = [
     // Minutes a node may stay away before it is reported. Agents reconnect within
     // seconds of a network or hub interruption, which one minute already covers.
     // Capped at FLAP_GRACE: a longer grace would outwait a flapping node too, and
@@ -93,6 +93,8 @@ const NUMBERS: [(&str, i64, i64, i64, &str); 9] = [
     ("notify_mem", 0, 100, 0, "内存告警阈值"),
     ("notify_disk", 0, 100, 0, "磁盘告警阈值"),
     ("notify_loss", 0, 100, 0, "丢包告警阈值"),
+    ("notify_loss_mins", 0, 30, 0, "丢包防抖时长"),
+    ("notify_metric_mins", 0, 30, 0, "负载防抖时长"),
     ("notify_cert", 0, 365, 14, "证书到期提醒"),
     ("digest_hour", 0, 23, 9, "简报推送时间"),
 ];
@@ -147,6 +149,7 @@ pub fn settings(app: &App, out: &mut serde_json::Map<String, Value>) {
                 .unwrap_or_else(|| "off".into())
         ),
     );
+    out.insert("notify_groups".into(), json!(app.db.get("notify_groups").unwrap_or_default()));
     out.insert("notify_telegram_chat".into(), json!(app.db.get("notify_telegram_chat").unwrap_or_default()));
     out.insert("notify_telegram_text".into(), json!(template(app, "notify_telegram_text", DEFAULT_TEXT)));
     out.insert("notify_webhook_body".into(), json!(template(app, "notify_webhook_body", DEFAULT_BODY)));
@@ -199,6 +202,10 @@ pub fn setting_error(key: &str, value: &str) -> Option<String> {
         "notify_domain" => (!matches!(value, "on" | "off")).then_some("域名与证书提醒只能是 on 或 off"),
         "notify_push" => (!matches!(value, "on" | "off")).then_some("心跳看门狗提醒只能是 on 或 off"),
         "notify_homelab" => (!matches!(value, "on" | "off")).then_some("Homelab 硬件提醒只能是 on 或 off"),
+        "notify_groups" => {
+            (value.len() > 512 || value.chars().any(char::is_control))
+                .then_some("告警生效分组列表过长或包含非法控制字符")
+        }
         "digest_schedule" => {
             (!matches!(value, "off" | "daily" | "weekly")).then_some("定期简报周期只能是 off、daily 或 weekly")
         }
@@ -1321,10 +1328,12 @@ pub fn expiry_digest(app: &App, now: DateTime<impl TimeZone>) -> Result<Option<N
     {
         return Ok(None);
     }
+    let allowed_groups = parse_notify_groups(app);
     let mut soon: Vec<(NaiveDate, i64, String, String)> = app
         .db
         .nodes()?
         .into_iter()
+        .filter(|n| alert_group_allowed(&allowed_groups, &n.group))
         .filter_map(|n| {
             let date = n.expires_at.as_deref()?.parse::<NaiveDate>().ok()?;
             let left = (date - Zone::billing(&n.billing_timezone, &hub).date(now)).num_days();
@@ -1559,9 +1568,10 @@ struct ThresholdState {
 
 impl ThresholdState {
     /// Feeds one sample `pct` against `threshold` (`1..=100`). Returns `Some(true)`
-    /// when crossing into alert after `HYSTERESIS_SWEEPS` consecutive samples,
+    /// when crossing into alert after `required_sweeps` consecutive samples,
     /// `Some(false)` when recovering below the deadband, or `None` otherwise.
-    fn step(&mut self, pct: f64, threshold: i64) -> Option<bool> {
+    fn step(&mut self, pct: f64, threshold: i64, required_sweeps: u8) -> Option<bool> {
+        let req = required_sweeps.max(1);
         if self.alerting {
             let clear_below = if threshold > HYSTERESIS_DEADBAND {
                 (threshold - HYSTERESIS_DEADBAND) as f64
@@ -1576,7 +1586,7 @@ impl ThresholdState {
             None
         } else if pct >= threshold as f64 {
             self.consecutive = self.consecutive.saturating_add(1);
-            if self.consecutive >= HYSTERESIS_SWEEPS {
+            if self.consecutive >= req {
                 self.alerting = true;
                 return Some(true);
             }
@@ -1585,6 +1595,39 @@ impl ThresholdState {
             self.consecutive = 0;
             None
         }
+    }
+}
+
+fn alert_group_allowed(allowlist: &[String], group: &str) -> bool {
+    if allowlist.is_empty() {
+        return true;
+    }
+    let g = group.trim();
+    !g.is_empty() && allowlist.iter().any(|allowed| allowed.eq_ignore_ascii_case(g))
+}
+
+fn parse_notify_groups(app: &App) -> Vec<String> {
+    app.db
+        .get("notify_groups")
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+pub(crate) fn group_allowed(app: &App, group: &str) -> bool {
+    let allowlist = parse_notify_groups(app);
+    alert_group_allowed(&allowlist, group)
+}
+
+fn debounce_sweeps(mins: i64) -> u8 {
+    if mins <= 0 {
+        HYSTERESIS_SWEEPS
+    } else {
+        let step_secs = SWEEP.as_secs().max(1) as i64;
+        (((mins * 60) / step_secs).max(i64::from(HYSTERESIS_SWEEPS))).clamp(1, 60) as u8
     }
 }
 
@@ -1727,6 +1770,7 @@ fn sweep(app: &App, watch: &mut Watch, now: i64, steady: i64) -> Result<Vec<Note
     watch.homelab_alerted.retain(|id, _| ids.contains(id));
     let grace = number(app, "notify_grace") * 60;
     let armed = has_any_channel(app);
+    let allowed_groups = parse_notify_groups(app);
     // Taken after the reads above, which a vacuum can hold for minutes: a list
     // taken before them would announce as back a node that dropped meanwhile.
     let live_reports: HashMap<i64, Option<crate::agent_ws::Report>> = app
@@ -1740,13 +1784,14 @@ fn sweep(app: &App, watch: &mut Watch, now: i64, steady: i64) -> Result<Vec<Note
     let (mut down, mut up) = (Vec::new(), Vec::new());
     for node in &nodes {
         let muted = node.mute_until > now;
+        let in_group = alert_group_allowed(&allowed_groups, &node.group);
         if online.contains(&node.id) {
             if watch.absent.remove(&node.id).is_some_and(|since| steady - since >= grace) {
                 watch.returned.insert(node.id, steady);
             }
             if node.down_since > 0 {
                 app.db.set_down_since(node.id, 0)?;
-                if !muted {
+                if !muted && in_group {
                     up.push((
                         node.name.as_str(),
                         node.group.as_str(),
@@ -1757,7 +1802,7 @@ fn sweep(app: &App, watch: &mut Watch, now: i64, steady: i64) -> Result<Vec<Note
             continue;
         }
         // Planned maintenance window: suppress offline tracking and alerts.
-        if muted {
+        if muted || !in_group {
             watch.absent.remove(&node.id);
             continue;
         }
@@ -1810,7 +1855,10 @@ fn sweep(app: &App, watch: &mut Watch, now: i64, steady: i64) -> Result<Vec<Note
     let primed = alerted.is_some();
     let mut alerted = alerted.unwrap_or_default();
     alerted.retain(|id, _| ids.contains(id));
-    for node in nodes.iter().filter(|n| n.traffic_limit > 0 && n.mute_until <= now) {
+    for node in nodes
+        .iter()
+        .filter(|n| n.traffic_limit > 0 && n.mute_until <= now && alert_group_allowed(&allowed_groups, &n.group))
+    {
         let Some(t) = traffic.get(&node.id) else { continue };
         let used = t.month_used(&node.traffic_mode);
         // i128: 100 × a limit near i64::MAX would overflow.
@@ -1900,6 +1948,14 @@ fn sweep_thresholds(
     let mem_th = number(app, "notify_mem");
     let disk_th = number(app, "notify_disk");
     let loss_th = number(app, "notify_loss");
+    let loss_mins = number(app, "notify_loss_mins");
+    let metric_mins = number(app, "notify_metric_mins");
+    let loss_sweeps = debounce_sweeps(loss_mins);
+    let metric_sweeps = debounce_sweeps(metric_mins);
+    // Keep loss sample window short & responsive (180s min) so `notify_loss_mins`
+    // controls sustained consecutive sweep confirmation without double-delaying alerts.
+    let loss_window = 180;
+    let allowed_groups = parse_notify_groups(app);
     let cert_th = number(app, "notify_cert");
     let check_containers = container_alerts(app);
     let check_smart = smart_alerts(app);
@@ -1936,7 +1992,7 @@ fn sweep_thresholds(
     }
 
     for node in nodes {
-        if !node.notify {
+        if !node.notify || !alert_group_allowed(&allowed_groups, &node.group) {
             for kind in [MetricKind::Cpu, MetricKind::Mem, MetricKind::Disk, MetricKind::Loss] {
                 watch.thresholds.remove(&(node.id, kind));
             }
@@ -1964,14 +2020,17 @@ fn sweep_thresholds(
     let mut oom_bad = Vec::new();
     let (mut homelab_bad, mut homelab_ok) = (Vec::new(), Vec::new());
 
-    for node in nodes.iter().filter(|n| n.notify && n.mute_until <= now) {
+    for node in nodes
+        .iter()
+        .filter(|n| n.notify && n.mute_until <= now && alert_group_allowed(&allowed_groups, &n.group))
+    {
         let Some(Some(rep)) = live_reports.get(&node.id) else { continue };
         let grp = node.group.as_str();
 
         if cpu_th > 0 {
             if let Some(pct) = rep.figure("cpu").and_then(serde_json::Number::as_f64) {
                 let state = watch.thresholds.entry((node.id, MetricKind::Cpu)).or_default();
-                match state.step(pct, cpu_th) {
+                match state.step(pct, cpu_th, metric_sweeps) {
                     Some(true) => {
                         cpu_hi.push((node.name.as_str(), grp, format!("当前 {pct:.1}%（阈值 {cpu_th}%）")));
                     }
@@ -1990,7 +2049,7 @@ fn sweep_thresholds(
             if let (Some(used), Some(total)) = (used, total.filter(|&t| t > 0.0)) {
                 let pct = used * 100.0 / total;
                 let state = watch.thresholds.entry((node.id, MetricKind::Mem)).or_default();
-                match state.step(pct, mem_th) {
+                match state.step(pct, mem_th, metric_sweeps) {
                     Some(true) => {
                         mem_hi.push((node.name.as_str(), grp, format!("当前 {pct:.1}%（阈值 {mem_th}%）")));
                     }
@@ -2022,7 +2081,7 @@ fn sweep_thresholds(
             }
             if let Some((pct, mount)) = best {
                 let state = watch.thresholds.entry((node.id, MetricKind::Disk)).or_default();
-                match state.step(pct, disk_th) {
+                match state.step(pct, disk_th, metric_sweeps) {
                     Some(true) => {
                         let detail = match mount {
                             Some(m) => format!("分区 {m} 已用 {pct:.1}%（阈值 {disk_th}%）"),
@@ -2193,16 +2252,24 @@ fn sweep_thresholds(
     if loss_th > 0 {
         let candidates: Vec<i64> = nodes
             .iter()
-            .filter(|n| n.notify && n.mute_until <= now && live_reports.contains_key(&n.id))
+            .filter(|n| {
+                n.notify
+                    && n.mute_until <= now
+                    && alert_group_allowed(&allowed_groups, &n.group)
+                    && live_reports.contains_key(&n.id)
+            })
             .map(|n| n.id)
             .collect();
-        if let Ok(losses) = app.db.recent_ping_loss(&candidates, now) {
-            for node in
-                nodes.iter().filter(|n| n.notify && n.mute_until <= now && live_reports.contains_key(&n.id))
-            {
+        if let Ok(losses) = app.db.recent_ping_loss_window(&candidates, now, loss_window) {
+            for node in nodes.iter().filter(|n| {
+                n.notify
+                    && n.mute_until <= now
+                    && alert_group_allowed(&allowed_groups, &n.group)
+                    && live_reports.contains_key(&n.id)
+            }) {
                 if let Some((probe_name, pct)) = losses.get(&node.id) {
                     let state = watch.thresholds.entry((node.id, MetricKind::Loss)).or_default();
-                    match state.step(*pct, loss_th) {
+                    match state.step(*pct, loss_th, loss_sweeps) {
                         Some(true) => loss_hi.push((
                             node.name.as_str(),
                             node.group.as_str(),
@@ -3057,5 +3124,64 @@ mod tests {
         assert_eq!(digest.event, "digest");
         assert!(digest.message.contains("USD 12.00"));
         assert!(fleet_digest(&app, at_hour).unwrap().is_none(), "sent at most once per day");
+    }
+
+    #[test]
+    fn loss_debounce_duration_and_notify_groups_filter_work() {
+        let app = app();
+        with_channel(&app);
+        app.db.set("notify_loss", "25").unwrap();
+        app.db.set("notify_loss_mins", "2").unwrap(); // 2 min / 30s = 4 consecutive sweeps
+        app.db.set("notify_groups", "主力线路").unwrap();
+
+        let now = 1_700_100_000;
+        let main_id = node(&app, "hk-main", true, now);
+        app.db
+            .update_node(
+                main_id,
+                &crate::db::NodePatch { group: Some("主力线路".into()), ..Default::default() },
+            )
+            .unwrap();
+        let test_id = node(&app, "jp-test", true, now);
+        app.db
+            .update_node(
+                test_id,
+                &crate::db::NodePatch { group: Some("测试节点".into()), ..Default::default() },
+            )
+            .unwrap();
+        connect(&app, main_id);
+        connect(&app, test_id);
+
+        let task = app
+            .db
+            .save_ping_task(&crate::db::PingTask {
+                name: "广州移动".into(),
+                target: "120.196.165.24:80".into(),
+                interval: 60,
+                kind: "tcp".into(),
+                nodes: vec![main_id, test_id],
+                ..Default::default()
+            })
+            .unwrap();
+        for nid in [main_id, test_id] {
+            app.db
+                .insert_pings(nid, &[(task, now - 60, -1), (task, now - 30, -1), (task, now - 10, 20)])
+                .unwrap();
+            let rep: crate::agent_ws::Report = serde_json::from_value(json!({"cpu": 5.0})).unwrap();
+            app.agents.write().unwrap().get_mut(&nid).unwrap().metrics = Some(rep);
+        }
+
+        let mut watch = Watch::default();
+        // Sweeps 1..3: below 4-sweep (2-minute) debounce -> no alert yet!
+        assert!(sweep(&app, &mut watch, now, 0).unwrap().is_empty());
+        assert!(sweep(&app, &mut watch, now + 30, 30).unwrap().is_empty());
+        assert!(sweep(&app, &mut watch, now + 60, 60).unwrap().is_empty());
+
+        // Sweep 4: fires ONLY for hk-main (in 主力线路); jp-test is suppressed by notify_groups!
+        let n4 = sweep(&app, &mut watch, now + 90, 90).unwrap();
+        assert_eq!(n4.len(), 1);
+        assert_eq!(n4[0].event, "loss");
+        assert!(n4[0].message.contains("hk-main"));
+        assert!(!n4[0].message.contains("jp-test"));
     }
 }

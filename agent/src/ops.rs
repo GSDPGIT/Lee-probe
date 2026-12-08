@@ -9,23 +9,48 @@
 //! - The agent can inspect processes or restart a resource on its local allowlist.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::{STANDARD as B64_STD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use ring::rand::{SecureRandom, SystemRandom};
 use ring::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
+use rustls::pki_types::ServerName;
 use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 use tokio::process::Command;
+use tokio_rustls::TlsConnector;
 
 const JOURNAL_LIMIT: usize = 4096;
 const JOURNAL_RETENTION_SECS: i64 = 86_400;
 const MAX_CLOCK_SKEW_SECS: i64 = 30;
 const MAX_TTL_SECS: i64 = 300;
+const MAX_AGENT_BINARY: usize = 16 << 20;
+const UPGRADE_FETCH_DEADLINE: Duration = Duration::from_secs(45);
+
+/// Pinned Ed25519 Release Signing Key (identical to Hub `AGENT_SIGNING_KEY` and CI signer).
+/// An agent will NEVER install an update whose binary and release manifest do not verify
+/// cryptographically under this embedded key.
+const RELEASE_SIGNING_KEY: [u8; 32] = [
+    0x5c, 0x09, 0x70, 0x7d, 0x14, 0x8f, 0x3c, 0xe0, 0x9a, 0x90, 0xf7, 0xbb, 0x05, 0xfd, 0x2d, 0xcb,
+    0xf5, 0x2c, 0x77, 0x84, 0x70, 0x55, 0xfe, 0x2f, 0x79, 0x2c, 0xfe, 0x14, 0x57, 0xeb, 0x1b, 0xa5,
+];
+
+#[derive(Clone)]
+pub struct UpgradeContext {
+    pub host: String,
+    pub port: u16,
+    pub is_tls: bool,
+    pub base_path: String,
+    pub tls_cfg: Arc<rustls::ClientConfig>,
+}
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct OpsExecParams {
@@ -386,7 +411,8 @@ pub fn sign_operation(key: &Path, identity_path: &Path, action: &str, target: &s
         (action == "inspect_top" && target.is_empty()) ||
             (action == "restart_unit" && target.split_once(':').is_some_and(|(kind, name)| {
                 matches!(kind, "docker" | "systemd" | "win_svc") && valid_unit_token(name) && !name.starts_with('-')
-            })),
+            })) ||
+            (action == "upgrade_agent" && (target.is_empty() || parse_semver(target).is_some())),
         "unsupported operation or target"
     );
     let text = fs::read_to_string(key)?;
@@ -435,16 +461,25 @@ impl Drop for JournalLockGuard {
     }
 }
 
+#[cfg(test)]
 pub async fn handle_ops_exec(verifier: &OpsVerifier, params: OpsExecParams) -> OpsResult {
+    handle_ops_exec_with_upgrade(verifier, params, None).await.0
+}
+
+pub async fn handle_ops_exec_with_upgrade(
+    verifier: &OpsVerifier,
+    params: OpsExecParams,
+    upgrade_ctx: Option<&UpgradeContext>,
+) -> (OpsResult, bool) {
     let now_unix = unix_now();
 
     let payload = match verifier.verify(&params, now_unix) {
         Ok(p) => p,
-        Err(res) => return res,
+        Err(res) => return (res, false),
     };
 
     let Some(dir) = verifier.state_dir.as_ref().filter(|p| p.is_absolute() && p.is_dir()) else {
-        return OpsResult::err(&payload.req_id, "Agent operation state directory is unavailable");
+        return (OpsResult::err(&payload.req_id, "Agent operation state directory is unavailable"), false);
     };
     let mut lock_options = OpenOptions::new();
     lock_options.write(true).create(true).truncate(false);
@@ -455,37 +490,37 @@ pub async fn handle_ops_exec(verifier: &OpsVerifier, params: OpsExecParams) -> O
     }
     let lock = match lock_options.open(dir.join("ops-journal.lock")) {
         Ok(lock) => lock,
-        Err(err) => return OpsResult::err(&payload.req_id, format!("cannot open operation lock: {err}")),
+        Err(err) => return (OpsResult::err(&payload.req_id, format!("cannot open operation lock: {err}")), false),
     };
     if lock.try_lock().is_err() {
-        return unknown(&payload.req_id, "Another operation is updating the journal. Retry the same request");
+        return (unknown(&payload.req_id, "Another operation is updating the journal. Retry the same request"), false);
     }
     let _lock_guard = JournalLockGuard(lock);
     let journal_path = dir.join("ops-journal.json");
     let mut journal = match read_journal(&journal_path) {
         Ok(journal) => journal,
-        Err(err) => return OpsResult::err(&payload.req_id, format!("cannot read operations journal: {err}")),
+        Err(err) => return (OpsResult::err(&payload.req_id, format!("cannot read operations journal: {err}")), false),
     };
     journal.retain(|_, entry| entry.payload.exp.saturating_add(JOURNAL_RETENTION_SECS) >= now_unix);
     if let Some(entry) = journal.get(&payload.req_id) {
         if entry.payload != payload {
-            return OpsResult::err(&payload.req_id, "Request ID already belongs to a different operation");
+            return (OpsResult::err(&payload.req_id, "Request ID already belongs to a different operation"), false);
         }
-        return entry.result.clone().unwrap_or_else(|| unknown(&payload.req_id, "Operation was recorded, outcome is unknown"));
+        return (entry.result.clone().unwrap_or_else(|| unknown(&payload.req_id, "Operation was recorded, outcome is unknown")), false);
     }
     if payload.exp < now_unix.saturating_sub(MAX_CLOCK_SKEW_SECS) {
-        return OpsResult::err(&payload.req_id, "Signed operation expired");
+        return (OpsResult::err(&payload.req_id, "Signed operation expired"), false);
     }
     if journal.len() >= JOURNAL_LIMIT {
-        return OpsResult::err(&payload.req_id, "Operations journal is full");
+        return (OpsResult::err(&payload.req_id, "Operations journal is full"), false);
     }
     let req_id = payload.req_id.clone();
     journal.insert(req_id.clone(), JournalEntry { payload: payload.clone(), result: None });
     if let Err(err) = write_state(&journal_path, &journal) {
-        return OpsResult::err(req_id, format!("cannot persist operation: {err}"));
+        return (OpsResult::err(req_id, format!("cannot persist operation: {err}")), false);
     }
 
-    let mut result = execute_ops(payload, &verifier.restart_allowlist).await;
+    let (mut result, should_restart) = execute_ops(payload, &verifier.restart_allowlist, upgrade_ctx).await;
     if result.status == "rejected" {
         result.status = "finished".into();
     }
@@ -493,41 +528,396 @@ pub async fn handle_ops_exec(verifier: &OpsVerifier, params: OpsExecParams) -> O
         entry.result = Some(result.clone());
     }
     if write_state(&journal_path, &journal).is_err() {
-        return unknown(&req_id, "Operation result could not be saved. Check the node state before retrying");
+        return (unknown(&req_id, "Operation result could not be saved. Check the node state before retrying"), false);
     }
-    result
+    (result, should_restart)
 }
 
-async fn execute_ops(payload: OpsPayload, restart_allowlist: &[String]) -> OpsResult {
+async fn execute_ops(
+    payload: OpsPayload,
+    restart_allowlist: &[String],
+    upgrade_ctx: Option<&UpgradeContext>,
+) -> (OpsResult, bool) {
     match payload.action.as_str() {
         "inspect_top" => {
             let (processes, ports) = inspect_top_and_ports().await;
-            OpsResult::ok(
-                payload.req_id,
-                OpsData {
-                    processes,
-                    ports,
-                    message: String::new(),
-                },
+            (
+                OpsResult::ok(
+                    payload.req_id,
+                    OpsData {
+                        processes,
+                        ports,
+                        message: String::new(),
+                    },
+                ),
+                false,
             )
         }
         "restart_unit" => match restart_whitelisted_unit(&payload.target, restart_allowlist).await {
-            Ok(msg) => OpsResult::ok(
-                payload.req_id,
-                OpsData {
-                    message: msg,
-                    ..OpsData::default()
-                },
+            Ok(msg) => (
+                OpsResult::ok(
+                    payload.req_id,
+                    OpsData {
+                        message: msg,
+                        ..OpsData::default()
+                    },
+                ),
+                false,
             ),
-            Err(RestartFailure::Failed(err)) => OpsResult::err(payload.req_id, err),
-            Err(RestartFailure::Unknown(err)) => unknown(&payload.req_id, &err),
+            Err(RestartFailure::Failed(err)) => (OpsResult::err(payload.req_id, err), false),
+            Err(RestartFailure::Unknown(err)) => (unknown(&payload.req_id, &err), false),
         },
-        "upgrade_agent" => OpsResult::err(
-            payload.req_id,
-            "No independent privileged updater is configured. Install a locally verified release artifact on the node",
-        ),
-        other => OpsResult::err(payload.req_id, format!("未知的受控动作: {other}")),
+        "upgrade_agent" => {
+            let Some(ctx) = upgrade_ctx else {
+                return (OpsResult::err(payload.req_id, "当前连接上下文不支持远程自升级"), false);
+            };
+            match perform_signed_self_upgrade(ctx, &payload.target).await {
+                Ok((msg, installed)) => (
+                    OpsResult::ok(
+                        payload.req_id,
+                        OpsData {
+                            message: msg,
+                            ..OpsData::default()
+                        },
+                    ),
+                    installed,
+                ),
+                Err(err) => (OpsResult::err(payload.req_id, err), false),
+            }
+        }
+        other => (OpsResult::err(payload.req_id, format!("未知的受控动作: {other}")), false),
     }
+}
+
+fn current_agent_target() -> Option<(&'static str, &'static str)> {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    return Some(("x86_64", "monitor-agent-x86_64-unknown-linux-musl"));
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    return Some(("aarch64", "monitor-agent-aarch64-unknown-linux-musl"));
+    #[cfg(all(target_os = "linux", target_arch = "arm"))]
+    return Some(("armv7", "monitor-agent-armv7-unknown-linux-musleabihf"));
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    return Some(("darwin-x86_64", "monitor-agent-x86_64-apple-darwin"));
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    return Some(("darwin-aarch64", "monitor-agent-aarch64-apple-darwin"));
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    return Some(("windows-x86_64", "monitor-agent-x86_64-pc-windows-msvc.exe"));
+    #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+    return Some(("windows-aarch64", "monitor-agent-aarch64-pc-windows-msvc.exe"));
+    #[allow(unreachable_code)]
+    None
+}
+
+fn parse_semver(raw: &str) -> Option<(u32, u32, u32)> {
+    let trimmed = raw.trim().strip_prefix('v').unwrap_or(raw.trim());
+    let mut parts = trimmed.split('.');
+    let parse_part = |s: &str| -> Option<u32> {
+        if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) || (s.len() > 1 && s.starts_with('0')) {
+            return None;
+        }
+        s.parse::<u32>().ok()
+    };
+    let major = parse_part(parts.next()?)?;
+    let minor = parse_part(parts.next()?)?;
+    let patch = parse_part(parts.next()?)?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    let digest = ring::digest::digest(&ring::digest::SHA256, data);
+    let mut out = String::with_capacity(64);
+    for b in digest.as_ref() {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+fn verify_signed_release(
+    key: &[u8; 32],
+    binary: &[u8],
+    sig: &[u8],
+    manifest: &[u8],
+    manifest_sig: &[u8],
+    expected_asset: &str,
+) -> Result<(String, (u32, u32, u32)), String> {
+    let pubkey = UnparsedPublicKey::new(&ED25519, key);
+    pubkey
+        .verify(binary, sig)
+        .map_err(|_| "Agent 二进制 Ed25519 发布签名校验失败".to_owned())?;
+    pubkey
+        .verify(manifest, manifest_sig)
+        .map_err(|_| "Agent 发布清单 (.release) Ed25519 签名校验失败".to_owned())?;
+    let text = std::str::from_utf8(manifest).map_err(|_| "发布清单编码无效".to_owned())?;
+    let mut lines = text.lines();
+    let ver_line = lines.next().ok_or_else(|| "发布清单缺少版本号".to_owned())?;
+    let version = ver_line.strip_prefix('v').ok_or_else(|| "发布清单版本格式无效".to_owned())?;
+    let semver = parse_semver(version).ok_or_else(|| "发布清单语义版本号无效".to_owned())?;
+    let expected_digest = format!("{}  {expected_asset}", sha256_hex(binary));
+    if lines.next() != Some(expected_digest.as_str()) || lines.next().is_some() {
+        return Err("Agent 二进制 SHA-256 与签名清单不匹配".to_owned());
+    }
+    Ok((version.to_owned(), semver))
+}
+
+fn decode_chunked_body(raw: &[u8], max_len: usize) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < raw.len() {
+        let crlf = raw[i..]
+            .windows(2)
+            .position(|w| w == b"\r\n")
+            .ok_or_else(|| "分块响应缺少长度换行".to_owned())?;
+        let line = std::str::from_utf8(&raw[i..i + crlf]).map_err(|_| "分块长度非法".to_owned())?;
+        let size_hex = line.split(';').next().unwrap_or("").trim();
+        let size = usize::from_str_radix(size_hex, 16).map_err(|_| "分块大小解析失败".to_owned())?;
+        i += crlf + 2;
+        if size == 0 {
+            return Ok(out);
+        }
+        if out.len().saturating_add(size) > max_len {
+            return Err("下载体积超过安全上限 (16 MiB)".to_owned());
+        }
+        if i.saturating_add(size + 2) > raw.len() || &raw[i + size..i + size + 2] != b"\r\n" {
+            return Err("分块响应被提前截断或格式异常".to_owned());
+        }
+        out.extend_from_slice(&raw[i..i + size]);
+        i += size + 2;
+    }
+    Err("分块响应未正常结束".to_owned())
+}
+
+async fn read_http_bounded<S: tokio::io::AsyncRead + Unpin>(
+    mut stream: S,
+    max_total: usize,
+) -> Result<Vec<u8>, String> {
+    let mut buf = Vec::with_capacity(64 * 1024);
+    let mut chunk = [0u8; 16 * 1024];
+    loop {
+        let n = stream
+            .read(&mut chunk)
+            .await
+            .map_err(|e| format!("读取升级包网络流失败: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        if buf.len().saturating_add(n) > max_total {
+            return Err("下载体积超过安全上限 (16 MiB)".to_owned());
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    }
+    Ok(buf)
+}
+
+async fn fetch_hub_agent_release(
+    ctx: &UpgradeContext,
+    route_arch: &str,
+) -> Result<(Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>), String> {
+    let default_port = if ctx.is_tls { 443 } else { 80 };
+    let host_part = if ctx.host.contains(':') {
+        format!("[{}]", ctx.host)
+    } else {
+        ctx.host.clone()
+    };
+    let host_hdr = if ctx.port == default_port {
+        host_part
+    } else {
+        format!("{host_part}:{}", ctx.port)
+    };
+    let base_prefix = ctx.base_path.trim_end_matches('/');
+    let req = format!(
+        "GET {base_prefix}/agent/{route_arch} HTTP/1.1\r\nHost: {host_hdr}\r\nUser-Agent: monitor-agent/{}\r\nConnection: close\r\n\r\n",
+        env!("CARGO_PKG_VERSION")
+    );
+    let max_total = MAX_AGENT_BINARY + 32 * 1024;
+
+    let raw = tokio::time::timeout(UPGRADE_FETCH_DEADLINE, async {
+        let tcp = TcpStream::connect((ctx.host.as_str(), ctx.port))
+            .await
+            .map_err(|e| format!("连接 Hub 下载升级包失败: {e}"))?;
+        if ctx.is_tls {
+            let server_name = ServerName::try_from(ctx.host.clone())
+                .map_err(|_| "Hub 主机名无法用于 TLS 校验".to_owned())?;
+            let connector = TlsConnector::from(Arc::clone(&ctx.tls_cfg));
+            let mut tls = connector
+                .connect(server_name, tcp)
+                .await
+                .map_err(|e| format!("Hub TLS 握手失败: {e}"))?;
+            tls.write_all(req.as_bytes())
+                .await
+                .map_err(|e| format!("发送下载请求失败: {e}"))?;
+            let _ = tls.flush().await;
+            read_http_bounded(tls, max_total).await
+        } else {
+            let mut tcp = tcp;
+            tcp.write_all(req.as_bytes())
+                .await
+                .map_err(|e| format!("发送下载请求失败: {e}"))?;
+            let _ = tcp.flush().await;
+            read_http_bounded(tcp, max_total).await
+        }
+    })
+    .await
+    .map_err(|_| "从 Hub 拉取签名升级包超时 (45s)".to_owned())??;
+
+    let sep = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or_else(|| "Hub 升级响应头格式无效".to_owned())?;
+    let head = std::str::from_utf8(&raw[..sep]).map_err(|_| "Hub 响应头编码无效".to_owned())?;
+    let mut lines = head.lines();
+    let status_line = lines.next().unwrap_or("");
+    let status_code = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(0);
+    if status_code != 200 {
+        return Err(format!("Hub 返回异常状态码 HTTP {status_code}"));
+    }
+
+    let mut chunked = false;
+    let mut content_length: Option<usize> = None;
+    let mut sig_b64 = None;
+    let mut rel_b64 = None;
+    let mut rel_sig_b64 = None;
+    for line in lines {
+        let Some((k, v)) = line.split_once(':') else { continue };
+        let val = v.trim();
+        if k.eq_ignore_ascii_case("transfer-encoding") && val.to_ascii_lowercase().contains("chunked") {
+            chunked = true;
+        } else if k.eq_ignore_ascii_case("content-length") {
+            content_length = val.parse::<usize>().ok();
+        } else if k.eq_ignore_ascii_case("x-lee-probe-signature") {
+            sig_b64 = Some(val.to_owned());
+        } else if k.eq_ignore_ascii_case("x-lee-probe-release") {
+            rel_b64 = Some(val.to_owned());
+        } else if k.eq_ignore_ascii_case("x-lee-probe-release-signature") {
+            rel_sig_b64 = Some(val.to_owned());
+        }
+    }
+
+    let body_raw = &raw[sep + 4..];
+    let binary = if chunked {
+        decode_chunked_body(body_raw, MAX_AGENT_BINARY)?
+    } else if body_raw.len() > MAX_AGENT_BINARY {
+        return Err("下载体积超过安全上限 (16 MiB)".to_owned());
+    } else if let Some(expected_len) = content_length.filter(|&len| body_raw.len() != len) {
+        return Err(format!("下载被截断：期望 {expected_len} 字节，实际收到 {} 字节", body_raw.len()));
+    } else {
+        body_raw.to_vec()
+    };
+
+    let decode_hdr = |opt: Option<String>, name: &str| -> Result<Vec<u8>, String> {
+        let raw = opt.ok_or_else(|| format!("Hub 响应缺少签名头 {name}"))?;
+        B64_STD
+            .decode(raw.as_bytes())
+            .map_err(|_| format!("Hub 响应签名头 {name} Base64 无效"))
+    };
+    let sig = decode_hdr(sig_b64, "x-lee-probe-signature")?;
+    let manifest = decode_hdr(rel_b64, "x-lee-probe-release")?;
+    let manifest_sig = decode_hdr(rel_sig_b64, "x-lee-probe-release-signature")?;
+    Ok((binary, sig, manifest, manifest_sig))
+}
+
+fn install_binary_atomically(binary: &[u8]) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("无法定位当前可执行文件: {e}"))?;
+    let parent = exe
+        .parent()
+        .ok_or_else(|| "可执行文件缺少父目录".to_owned())?;
+    let fname = exe
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| "可执行文件名无效".to_owned())?;
+    let staging = parent.join(format!(".{fname}.new"));
+    let _ = fs::remove_file(&staging);
+
+    {
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o755);
+        }
+        let mut file = opts.open(&staging).map_err(|e| {
+            if matches!(e.kind(), std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem) {
+                format!("当前 Agent 运行在只读/降权目录，无权自替换二进制（请给目录写权限或用安装脚本升级）: {e}")
+            } else {
+                format!("无法写入临时升级文件: {e}")
+            }
+        })?;
+        file.write_all(binary)
+            .and_then(|()| file.sync_all())
+            .map_err(|e| {
+                let _ = fs::remove_file(&staging);
+                format!("写入新版本二进制失败: {e}")
+            })?;
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&staging, fs::Permissions::from_mode(0o755)).map_err(|e| {
+            let _ = fs::remove_file(&staging);
+            format!("设置可执行权限失败: {e}")
+        })?;
+        fs::rename(&staging, &exe).map_err(|e| {
+            let _ = fs::remove_file(&staging);
+            format!("原子替换可执行文件失败: {e}")
+        })?;
+        if let Ok(dir) = fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
+    }
+    #[cfg(windows)]
+    {
+        let backup = parent.join(format!("{fname}.old"));
+        let _ = fs::remove_file(&backup);
+        fs::rename(&exe, &backup).map_err(|e| {
+            let _ = fs::remove_file(&staging);
+            format!("备份旧版可执行文件失败: {e}")
+        })?;
+        if let Err(e) = fs::rename(&staging, &exe) {
+            let _ = fs::rename(&backup, &exe);
+            let _ = fs::remove_file(&staging);
+            return Err(format!("替换新版可执行文件失败: {e}"));
+        }
+    }
+    Ok(())
+}
+
+async fn perform_signed_self_upgrade(ctx: &UpgradeContext, target: &str) -> Result<(String, bool), String> {
+    let (route_arch, expected_asset) =
+        current_agent_target().ok_or_else(|| "当前平台架构暂不支持远程自升级".to_owned())?;
+    let (binary, sig, manifest, manifest_sig) = fetch_hub_agent_release(ctx, route_arch).await?;
+    let (new_ver_str, new_semver) =
+        verify_signed_release(&RELEASE_SIGNING_KEY, &binary, &sig, &manifest, &manifest_sig, expected_asset)?;
+
+    let wanted = target.trim();
+    if !wanted.is_empty() {
+        let wanted_ver = parse_semver(wanted).ok_or_else(|| "期望目标版本号格式无效（应为如 5.7.0）".to_owned())?;
+        if wanted_ver != new_semver {
+            let wanted_clean = wanted.strip_prefix('v').unwrap_or(wanted);
+            return Err(format!(
+                "Hub 中继的签名版本为 v{new_ver_str}，与目标版本 v{wanted_clean} 不一致"
+            ));
+        }
+    }
+
+    let cur_ver_str = env!("CARGO_PKG_VERSION");
+    let cur_semver = parse_semver(cur_ver_str).unwrap_or((0, 0, 0));
+    if new_semver < cur_semver {
+        return Err(format!("拒绝降级：远端版本 v{new_ver_str} 低于当前 v{cur_ver_str}"));
+    }
+    if new_semver == cur_semver {
+        return Ok((format!("当前已是最新签名版本 v{cur_ver_str}，无需重启"), false));
+    }
+
+    install_binary_atomically(&binary)?;
+    Ok((format!("已验证 Ed25519 签名并升级至 v{new_ver_str}，Agent 将在 1 秒后自动重启生效"), true))
 }
 
 // ---- Action 1: Read-Only Top 15 Processes & Listening Ports ----
@@ -1064,5 +1454,53 @@ mod tests {
         assert!(!valid_unit_token(""));
         assert!(!valid_unit_token("."));
         assert!(!valid_unit_token(".."));
+    }
+
+    #[test]
+    fn signed_release_verifier_enforces_ed25519_sha256_and_semver() {
+        let rng = SystemRandom::new();
+        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+        let kp = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        let pub_bytes: [u8; 32] = kp.public_key().as_ref().try_into().unwrap();
+
+        let binary = b"\x7fELFfake-monitor-agent-binary";
+        let asset = "monitor-agent-x86_64-unknown-linux-musl";
+        let manifest = format!("v9.9.9\n{}  {asset}\n", sha256_hex(binary));
+        let bin_sig = kp.sign(binary);
+        let man_sig = kp.sign(manifest.as_bytes());
+
+        let (ver, semver) = verify_signed_release(
+            &pub_bytes,
+            binary,
+            bin_sig.as_ref(),
+            manifest.as_bytes(),
+            man_sig.as_ref(),
+            asset,
+        )
+        .unwrap();
+        assert_eq!(ver, "9.9.9");
+        assert_eq!(semver, (9, 9, 9));
+
+        // Wrong asset name or tampered binary fails verification.
+        assert!(verify_signed_release(
+            &pub_bytes,
+            binary,
+            bin_sig.as_ref(),
+            manifest.as_bytes(),
+            man_sig.as_ref(),
+            "monitor-agent-aarch64-unknown-linux-musl",
+        )
+        .is_err());
+        assert!(verify_signed_release(
+            &pub_bytes,
+            b"tampered",
+            bin_sig.as_ref(),
+            manifest.as_bytes(),
+            man_sig.as_ref(),
+            asset,
+        )
+        .is_err());
+        assert_eq!(parse_semver("v5.7.0"), Some((5, 7, 0)));
+        assert_eq!(parse_semver("invalid"), None);
     }
 }

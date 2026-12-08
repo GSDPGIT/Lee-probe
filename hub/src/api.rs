@@ -3082,6 +3082,8 @@ pub struct BatchActionRequest {
     watch_targets: Option<String>,
     #[serde(default)]
     probe_extra: Option<i64>,
+    #[serde(default)]
+    task_ids: Vec<i64>,
 }
 
 /// `POST /api/nodes/batch`: action-based batch management (`delete`,
@@ -3142,6 +3144,82 @@ pub async fn batch_nodes_as(
             }
             Err(e) => return fail(e),
         }
+    }
+
+    if req.action == "bind_ping_tasks" || req.action == "unbind_ping_tasks" {
+        let bind = req.action == "bind_ping_tasks";
+        if req.ids.len() > 256 {
+            return bad("单次批量绑定最多选择 256 台节点");
+        }
+        let mut task_ids = req.task_ids;
+        task_ids.sort_unstable();
+        task_ids.dedup();
+        if task_ids.is_empty() || task_ids.len() > 256 {
+            return bad("请选择 1 到 256 个探测任务");
+        }
+        let ids_for_db = req.ids.clone();
+        let hub = app.clone();
+        let res = tokio::task::spawn_blocking(move || {
+            hub.db.batch_bind_ping_tasks(&ids_for_db, &task_ids, bind)
+        })
+        .await;
+        return match res.map_err(anyhow::Error::from).and_then(|r| r) {
+            Ok(affected) => {
+                agent_ws::push_ping_tasks(&app, None);
+                invalidate_snapshot(&app);
+                Json(json!({"ok": true, "affected": affected})).into_response()
+            }
+            Err(e) => fail(e),
+        };
+    }
+
+    if req.action == "reprobe" {
+        if req.ids.len() > 64 {
+            return bad("单次最多同时重测 64 台节点");
+        }
+        let hub_check = app.clone();
+        let req_ids = req.ids.clone();
+        let existing_ids: Vec<i64> = match tokio::task::spawn_blocking(move || {
+            let all = hub_check.db.nodes()?;
+            let present: std::collections::HashSet<i64> = all.into_iter().map(|n| n.id).collect();
+            anyhow::Ok(req_ids.into_iter().filter(|id| present.contains(id)).collect::<Vec<_>>())
+        })
+        .await
+        .map_err(anyhow::Error::from)
+        .and_then(|r| r)
+        {
+            Ok(v) if !v.is_empty() => v,
+            Ok(_) => return answer(StatusCode::NOT_FOUND, "选中的节点不存在或已被删除"),
+            Err(e) => return fail(e),
+        };
+        let agent_notified = agent_ws::push_reprobe(&app, &existing_ids);
+        let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
+        let mut tasks = Vec::with_capacity(existing_ids.len());
+        for id in existing_ids.iter().copied() {
+            let hub = app.clone();
+            let gate = std::sync::Arc::clone(&sem);
+            tasks.push(tokio::spawn(async move {
+                let _permit = gate.acquire_owned().await.ok();
+                agent_ws::refresh_node_rir_country(&hub, id).await.is_some()
+            }));
+        }
+        let mut rir_updated = 0usize;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            for h in tasks {
+                if matches!(h.await, Ok(true)) {
+                    rir_updated += 1;
+                }
+            }
+        })
+        .await;
+        invalidate_snapshot(&app);
+        return Json(json!({
+            "ok": true,
+            "affected": existing_ids.len(),
+            "rir_updated": rir_updated,
+            "agent_notified": agent_notified,
+        }))
+        .into_response();
     }
 
     let mut patch = match req.action.as_str() {
@@ -3558,6 +3636,23 @@ pub async fn update_ping_task(
 pub struct NodeProbes {
     tasks: Vec<i64>,
     base: Vec<i64>,
+}
+
+pub async fn reprobe_node(_: Admin, State(app): State<Shared>, Path(id): Path<i64>) -> Response {
+    match app.db.node(id) {
+        Ok(Some(_)) => {}
+        Ok(None) => return no_such_node(),
+        Err(e) => return fail(e),
+    }
+    let agent_notified = agent_ws::push_reprobe(&app, &[id]) > 0;
+    let ip_rir_country = agent_ws::refresh_node_rir_country(&app, id).await;
+    invalidate_snapshot(&app);
+    Json(json!({
+        "ok": true,
+        "ip_rir_country": ip_rir_country.unwrap_or_default(),
+        "agent_notified": agent_notified,
+    }))
+    .into_response()
 }
 
 pub async fn set_node_ping_tasks(
@@ -6078,6 +6173,7 @@ struct SignedOpsPayload {
 
 struct VerifiedOpsCall {
     req_id: String,
+    action: String,
     identity: agent_ws::OpsIdentity,
     payload_b64: String,
     sig_b64: String,
@@ -6126,7 +6222,7 @@ fn verify_ops_envelope(app: &App, req: &OpsRequest) -> Result<VerifiedOpsCall, (
         || !req_id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_') {
         return Err((StatusCode::BAD_REQUEST, "指令 req_id 不合法".into()));
     }
-    if !matches!(parsed.action.as_str(), "inspect_top" | "restart_unit") {
+    if !matches!(parsed.action.as_str(), "inspect_top" | "restart_unit" | "upgrade_agent") {
         return Err((StatusCode::BAD_REQUEST, "不支持的受控运维动作（仅允许白名单动作）".into()));
     }
     if parsed.target.len() > 128 || parsed.target.chars().any(char::is_control) {
@@ -6140,6 +6236,7 @@ fn verify_ops_envelope(app: &App, req: &OpsRequest) -> Result<VerifiedOpsCall, (
     let sig_norm = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sig_bytes);
     Ok(VerifiedOpsCall {
         req_id,
+        action: parsed.action,
         identity: agent_ws::OpsIdentity { node: parsed.node, deployment: parsed.deployment },
         payload_b64: payload_trimmed.to_owned(),
         sig_b64: sig_norm,
@@ -6178,7 +6275,8 @@ async fn dispatch_ops_to_node(app: Shared, node_id: i64, call: VerifiedOpsCall) 
         crate::db::lock(&app.ops_waiters).remove(&key);
         return make_reply("not_dispatched", "节点通道繁忙或已断开");
     }
-    match tokio::time::timeout(std::time::Duration::from_secs(15), rx).await {
+    let wait_secs = if call.action == "upgrade_agent" { 60 } else { 15 };
+    match tokio::time::timeout(std::time::Duration::from_secs(wait_secs), rx).await {
         Ok(Ok(reply)) => reply,
         Ok(Err(_)) => make_reply("unknown", "节点已断开。请保留原签名并重查执行结果"),
         Err(_) => {

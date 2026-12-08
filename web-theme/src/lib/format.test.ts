@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { computeRowAverage, sortMatrixNodes } from "@/components/LatencyMatrix"
 import { createElement } from "preact"
 import {
   applyWsFrame,
@@ -1245,5 +1246,53 @@ describe("Native vs Non-Native IP & DNS cross-region unlock classification", () 
         { service: "ChatGPT", status: "ok", region: "JP" },
       ]),
     ).toBe(false)
+  })
+})
+
+describe("latency matrix row average & sorting", () => {
+  const cellMap = new Map([
+    [
+      1,
+      {
+        "10": { latest: 80, avg: 82, loss: 0, jitter: 4 },
+        "20": { latest: 40, avg: 41, loss: 2, jitter: 2 },
+      },
+    ],
+    [
+      2,
+      {
+        "10": { latest: 25, avg: 26, loss: 0, jitter: 1 },
+        "20": { latest: 155, avg: 160, loss: 0, jitter: 8 },
+      },
+    ],
+    [
+      3,
+      {
+        "10": { latest: -1, avg: null, loss: 100, jitter: null },
+        "20": { latest: 30, avg: 30, loss: 0, jitter: 1 },
+      },
+    ],
+  ])
+  const nodes = [{ id: 1 }, { id: 2 }, { id: 3 }]
+
+  it("computes valid row average and mean loss across visible tasks", () => {
+    const avg1 = computeRowAverage(cellMap.get(1), [10, 20])
+    expect(avg1).toEqual({ avg: 60, loss: 1, validCount: 2, totalCount: 2 })
+    const avg3 = computeRowAverage(cellMap.get(3), [10, 20])
+    expect(avg3).toEqual({ avg: 30, loss: 50, validCount: 1, totalCount: 2 })
+    expect(computeRowAverage(undefined, [10, 20])).toBeNull()
+  })
+
+  it("sorts nodes asc/desc by task column and avg column with timeouts ordered properly", () => {
+    // Task 10 asc: node 2 (25ms), node 1 (80ms), node 3 (timeout sinks to bottom)
+    expect(sortMatrixNodes(nodes, cellMap, [10, 20], 10, "asc").map((n) => n.id)).toEqual([2, 1, 3])
+    // Task 10 desc: timeout rises to top, then highest latency
+    expect(sortMatrixNodes(nodes, cellMap, [10, 20], 10, "desc").map((n) => n.id)).toEqual([3, 1, 2])
+    // Avg asc: fully reachable nodes (1: 60ms, 2: 90ms) rank ahead of partially timed-out node 3
+    expect(sortMatrixNodes(nodes, cellMap, [10, 20], "avg", "asc").map((n) => n.id)).toEqual([1, 2, 3])
+    // Avg desc: partially timed-out node 3 rises first, then slower avg
+    expect(sortMatrixNodes(nodes, cellMap, [10, 20], "avg", "desc").map((n) => n.id)).toEqual([3, 2, 1])
+    // Default keeps original order
+    expect(sortMatrixNodes(nodes, cellMap, [10, 20], "default", "asc").map((n) => n.id)).toEqual([1, 2, 3])
   })
 })

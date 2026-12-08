@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { BellRing, CalendarClock, ChevronRight, FileText, Pencil, Plus, RefreshCw, RotateCcw, Route, Send, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 
@@ -1133,6 +1133,8 @@ function WebPushFold() {
 
 export function Notify() {
   const { s, set, save } = useSettings()
+  const { nodes: allNodes } = useStaticNodes()
+  const allGroups = useMemo(() => groupsOf(allNodes), [allNodes])
   const [view, setView] = useState<"config" | "logs">("config")
   const [testing, setTesting] = useState(false)
   const [digestTesting, setDigestTesting] = useState(false)
@@ -1205,6 +1207,7 @@ export function Notify() {
     save(
       {
         ...res.patch,
+        notify_groups: Array.from(new Set(parseCsv(text("notify_groups")))).join(","),
         notify_service: s?.notify_service === "off" ? "off" : "on",
         notify_oom: s?.notify_oom === "off" ? "off" : "on",
         notify_container: s?.notify_container === "on" ? "on" : "off",
@@ -1409,6 +1412,28 @@ export function Notify() {
               placeholder="0"
             />
           </Field>
+          <Field label="丢包持续防抖（分钟）" hint="0–30，填 0 默认 90 秒 / 3 次连续确认，填 2–15 分钟可有效过滤短时波动">
+            <Input
+              type="number"
+              min={0}
+              max={30}
+              className="tnum"
+              value={text("notify_loss_mins", "0")}
+              onChange={(e) => set("notify_loss_mins", e.target.value)}
+              placeholder="0"
+            />
+          </Field>
+          <Field label="CPU / 内存 / 磁盘防抖（分钟）" hint="0–30，填 0 默认 90 秒 / 3 次连续确认，避免瞬时飙高误报">
+            <Input
+              type="number"
+              min={0}
+              max={30}
+              className="tnum"
+              value={text("notify_metric_mins", "0")}
+              onChange={(e) => set("notify_metric_mins", e.target.value)}
+              placeholder="0"
+            />
+          </Field>
           <Field label="HTTPS 证书到期预警（天）" hint="0–365，SSL 证书剩余天数不足时提醒，默认 14，填 0 关闭">
             <Input
               type="number"
@@ -1421,6 +1446,56 @@ export function Notify() {
             />
           </Field>
         </div>
+
+        <Field
+          label="全局告警生效节点分组（留空表示全部节点分组）"
+          hint="逗号分隔分组名；仅属于所选分组的节点会触发离线、流量、丢包与负载告警（点击下方胶囊快速切换）"
+        >
+          <div className="space-y-2">
+            <Input
+              value={text("notify_groups")}
+              onChange={(e) => set("notify_groups", e.target.value)}
+              placeholder="留空 = 全部节点分组，如 主力线路,香港节点"
+            />
+            {allGroups.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {allGroups.map((g) => {
+                  const current = parseCsv(text("notify_groups"))
+                  const active = current.some((x) => x.toLowerCase() === g.toLowerCase())
+                  return (
+                    <button
+                      key={g}
+                      type="button"
+                      onClick={() => {
+                        const next = active
+                          ? current.filter((x) => x.toLowerCase() !== g.toLowerCase())
+                          : [...current, g]
+                        set("notify_groups", next.join(","))
+                      }}
+                      className={`rounded-full border px-2.5 py-0.5 text-[11px] transition-colors ${
+                        active
+                          ? "border-primary/40 bg-primary/12 font-medium text-primary"
+                          : "border-border bg-muted/40 text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {active ? "✓ " : "+ "}
+                      {g}
+                    </button>
+                  )
+                })}
+                {text("notify_groups").trim() !== "" && (
+                  <button
+                    type="button"
+                    onClick={() => set("notify_groups", "")}
+                    className="rounded-full px-2 py-0.5 text-[11px] text-muted-foreground underline hover:text-foreground"
+                  >
+                    清空（全部分组）
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        </Field>
 
         <div className="grid gap-3 pt-1 sm:grid-cols-2">
           <OptionRow

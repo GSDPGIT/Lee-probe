@@ -346,7 +346,16 @@ export type LatencyMatrixResponse = {
   }[]
 }
 
-export type BatchAction = "delete" | "set_public" | "set_group" | "set_notify" | "set_billing" | "set_mute"
+export type BatchAction =
+  | "delete"
+  | "set_public"
+  | "set_group"
+  | "set_notify"
+  | "set_billing"
+  | "set_mute"
+  | "bind_ping_tasks"
+  | "unbind_ping_tasks"
+  | "reprobe"
 
 export type BatchNodesRequest =
   | { ids: number[]; action: "delete" }
@@ -355,6 +364,22 @@ export type BatchNodesRequest =
   | { ids: number[]; action: "set_notify"; notify: boolean }
   | { ids: number[]; action: "set_billing"; billing_cycle: string; currency: string }
   | { ids: number[]; action: "set_mute"; mute_until: number }
+  | { ids: number[]; action: "bind_ping_tasks"; task_ids: number[] }
+  | { ids: number[]; action: "unbind_ping_tasks"; task_ids: number[] }
+  | { ids: number[]; action: "reprobe" }
+
+export type BatchNodesResponse = {
+  ok?: boolean
+  affected?: number
+  rir_updated?: number
+  agent_notified?: number
+}
+
+export type ReprobeNodeResponse = {
+  ok: boolean
+  ip_rir_country: string
+  agent_notified: boolean
+}
 
 export type NotifyChannelKind = "telegram" | "bark" | "feishu" | "dingtalk" | "wecom" | "discord" | "webhook"
 
@@ -1175,8 +1200,12 @@ export async function upload<T>(
   return json<T>(last!)
 }
 
-export async function batchNodes(body: BatchNodesRequest): Promise<void> {
-  await api("/nodes/batch", { method: "POST", body: JSON.stringify(body) })
+export async function batchNodes(body: BatchNodesRequest): Promise<BatchNodesResponse> {
+  return api<BatchNodesResponse>("/nodes/batch", { method: "POST", body: JSON.stringify(body) })
+}
+
+export async function reprobeNode(id: number): Promise<ReprobeNodeResponse> {
+  return api<ReprobeNodeResponse>(`/nodes/${id}/reprobe`, { method: "POST", body: "{}" })
 }
 
 /** v5.0: Login with primary emergency password or RBAC sub-account (`username`). */

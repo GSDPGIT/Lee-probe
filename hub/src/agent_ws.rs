@@ -2057,7 +2057,7 @@ fn emit_root_login(app: &App, node_id: i64, ip: &str, now: i64) {
         return;
     }
     if let Ok(Some(n)) = app.db.node(node_id) {
-        if n.probe_extra & 4 != 0 && n.mute_until <= now {
+        if n.probe_extra & 4 != 0 && n.mute_until <= now && crate::notify::group_allowed(app, &n.group) {
             crate::notify::emit(
                 app,
                 "ssh",
@@ -2164,6 +2164,49 @@ async fn send_node_config(app: &App, node_id: i64, socket: &mut WebSocket, ack: 
         Err(e) => warn!("node {node_id}: reading node_config failed: {e:#}"),
     }
     Ok(())
+}
+
+/// Refreshes a single node's WHOIS `inetnum`/`NetRange` registration country immediately.
+/// Domestic China (`CN`) nodes have `ip_rir_country` cleared so relay/NAT exit IPs never mislabel them.
+pub async fn refresh_node_rir_country(app: &Shared, node_id: i64) -> Option<String> {
+    let hub = app.clone();
+    let node = tokio::task::spawn_blocking(move || hub.db.node(node_id))
+        .await
+        .ok()?
+        .ok()??;
+    let eff_cc = if node.country_pin.is_empty() { &node.country } else { &node.country_pin };
+    if eff_cc.eq_ignore_ascii_case("CN") {
+        let hub = app.clone();
+        let _ = tokio::task::spawn_blocking(move || hub.db.clear_ip_rir_country(node_id)).await;
+        return Some("CN".into());
+    }
+    let source = country_source(&node.ip, &node.ipv4, &node.ipv6)?.to_string();
+    let url = format!("https://stat.ripe.net/data/whois/data.json?resource={source}");
+    let body = app.http.get(url).send().await.ok()?.error_for_status().ok()?.text().await.ok()?;
+    let rir_cc = parse_ripestat_whois_country(&body)?;
+    let hub = app.clone();
+    let cc_save = rir_cc.clone();
+    let updated = tokio::task::spawn_blocking(move || hub.db.force_set_ip_rir_country(node_id, &cc_save, &source))
+        .await
+        .ok()?
+        .ok()?;
+    updated.then_some(rir_cc)
+}
+
+/// Pushes an immediate `reprobe` RPC frame to connected agents so route and streaming/AI
+/// unlock checks run immediately instead of waiting for the 12-hour background interval.
+pub fn push_reprobe(app: &App, ids: &[i64]) -> usize {
+    let frame = json!({"jsonrpc": "2.0", "method": "reprobe", "params": {}}).to_string();
+    let agents = app.agents.read().unwrap_or_else(|e| e.into_inner());
+    let mut sent = 0usize;
+    for id in ids {
+        if let Some(cmd_tx) = agents.get(id).and_then(|a| a.cmd_tx.as_ref()) {
+            if cmd_tx.try_send(frame.clone()).is_ok() {
+                sent += 1;
+            }
+        }
+    }
+    sent
 }
 
 /// Pushes updated `node_config` frames to the given connected nodes after an

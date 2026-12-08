@@ -2,7 +2,7 @@ import { fromBase64Url } from "./webauthn.ts"
 
 const SESSION_STORAGE_KEY = "lp_ops_ed25519_privkey"
 
-export type OpsAction = "inspect_top" | "restart_unit"
+export type OpsAction = "inspect_top" | "restart_unit" | "upgrade_agent"
 
 export type OpsIdentity = { node: string; deployment: string }
 

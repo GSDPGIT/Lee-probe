@@ -1005,6 +1005,13 @@ async fn session(
         .trim_end_matches(']')
         .to_owned();
     let port = uri.port_u16().unwrap_or(if is_tls { 443 } else { 80 });
+    let base_path = uri
+        .path()
+        .strip_suffix("/api/agent/ws")
+        .unwrap_or("")
+        .trim_end_matches('/')
+        .to_owned();
+    let (restart_tx, mut restart_rx) = mpsc::channel::<()>(1);
 
     let mut facts = collector.facts();
     let behind_nat = facts.ipv4.parse().is_ok_and(|ip| !collect::is_public(ip));
@@ -1132,6 +1139,14 @@ async fn session(
             Some(msg) = result_rx.recv() => {
                 if let Err(e) = send(&mut ws, msg, remaining(last_frame)).await { break Err(e); }
             }
+            Some(()) = restart_rx.recv() => {
+                // Drain any pending ops_result frame and close WS cleanly before exiting for service restart.
+                while let Ok(msg) = result_rx.try_recv() {
+                    let _ = send(&mut ws, msg, Duration::from_secs(3)).await;
+                }
+                let _ = tokio::time::timeout(Duration::from_secs(2), ws.close(None)).await;
+                std::process::exit(0);
+            }
             incoming = ws.next() => {
                 last_frame = Instant::now();
                 let inbound_rpc = match incoming {
@@ -1174,6 +1189,7 @@ async fn session(
                                     cfg,
                                     &inspector_state,
                                     &shared_tls,
+                                    false,
                                 );
                                 if lab_changed {
                                     homelab::respawn_homelab(
@@ -1221,16 +1237,44 @@ async fn session(
                                 }
                             }
                         }
+                    } else if rpc.method == "reprobe" {
+                        if let Some(cfg) = last_node_cfg.clone() {
+                            if cfg.enable_route_check || cfg.enable_unlock_check {
+                                inspect::respawn_inspector(
+                                    &mut inspector_handles,
+                                    cfg,
+                                    &inspector_state,
+                                    &shared_tls,
+                                    true,
+                                );
+                            }
+                        }
                     } else if rpc.method == "ops_exec" {
                         if let Ok(params) = serde_json::from_value::<ops::OpsExecParams>(rpc.params) {
                             if let Ok(permit) = Arc::clone(ops_slots).try_acquire_owned() {
                                 let verifier = Arc::clone(ops_verifier);
                                 let replies = result_tx.clone();
+                                let upgrade_ctx = ops::UpgradeContext {
+                                    host: host.clone(),
+                                    port,
+                                    is_tls,
+                                    base_path: base_path.clone(),
+                                    tls_cfg: Arc::clone(&shared_tls),
+                                };
+                                let restart_sig = restart_tx.clone();
                                 tokio::spawn(async move {
-                                    let reply = ops::handle_ops_exec(&verifier, params).await;
+                                    let (reply, should_restart) = ops::handle_ops_exec_with_upgrade(
+                                        &verifier,
+                                        params,
+                                        Some(&upgrade_ctx),
+                                    )
+                                    .await;
                                     drop(permit);
                                     if let Ok(msg) = notify("ops_result", &reply, use_cbor) {
                                         let _ = replies.send(msg).await;
+                                    }
+                                    if should_restart {
+                                        let _ = restart_sig.send(()).await;
                                     }
                                 });
                             } else if let Ok(msg) = notify("ops_result", ops::busy_result(&params), use_cbor) {

@@ -14,6 +14,8 @@ export type NotifySettingKey =
   | "notify_mem"
   | "notify_disk"
   | "notify_loss"
+  | "notify_loss_mins"
+  | "notify_metric_mins"
   | "notify_cert"
   | "notify_container"
   | "notify_smart"
@@ -54,12 +56,14 @@ export const NOTIFY_BASE_RULES: ThresholdRule<"notify_grace" | "notify_traffic" 
 ]
 
 export const NOTIFY_RESOURCE_RULES: ThresholdRule<
-  "notify_cpu" | "notify_mem" | "notify_disk" | "notify_loss" | "notify_cert"
+  "notify_cpu" | "notify_mem" | "notify_disk" | "notify_loss" | "notify_loss_mins" | "notify_metric_mins" | "notify_cert"
 >[] = [
   { key: "notify_cpu", label: "CPU 高负载阈值", min: 0, max: 100, fallback: "0" },
   { key: "notify_mem", label: "内存高占用阈值", min: 0, max: 100, fallback: "0" },
   { key: "notify_disk", label: "磁盘满载阈值", min: 0, max: 100, fallback: "0" },
   { key: "notify_loss", label: "探测丢包率阈值", min: 0, max: 100, fallback: "0" },
+  { key: "notify_loss_mins", label: "丢包防抖时长", min: 0, max: 30, fallback: "0" },
+  { key: "notify_metric_mins", label: "负载防抖时长", min: 0, max: 30, fallback: "0" },
   { key: "notify_cert", label: "HTTPS 证书到期预警", min: 0, max: 365, fallback: "14" },
 ]
 

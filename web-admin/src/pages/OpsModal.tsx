@@ -48,10 +48,11 @@ export function OpsModal({ node, onClose }: { node: Node; onClose: () => void })
   const [procSort, setProcSort] = useState<ProcSort>("cpu")
   const [portFilter, setPortFilter] = useState("")
 
-  // restart_unit state
+  // restart_unit & upgrade_agent state
   const isWin = /windows/i.test(node.os)
   const [unitKind, setUnitKind] = useState<"docker" | "systemd" | "win_svc">(isWin ? "win_svc" : "systemd")
   const [unitName, setUnitName] = useState("")
+  const [upgradeTarget, setUpgradeTarget] = useState("")
   const [resultMsg, setResultMsg] = useState("")
 
   const quickTargets = useMemo(() => {
@@ -94,7 +95,9 @@ export function OpsModal({ node, onClose }: { node: Node; onClose: () => void })
     try {
       const envelope = JSON.parse(signedInput) as SignedOpsEnvelope
       const payload = await verifyOpsEnvelope(envelope)
-      if (payload.v !== 2 || payload.action !== action || payload.target !== target
+      const normTarget = action === "upgrade_agent" ? target.trim().replace(/^v/i, "") : target
+      const payloadTarget = action === "upgrade_agent" ? payload.target.trim().replace(/^v/i, "") : payload.target
+      if (payload.v !== 2 || payload.action !== action || payloadTarget !== normTarget
           || payload.node !== identity.node || payload.deployment !== identity.deployment) {
         throw new Error("签名请求与当前节点、部署或运维动作不匹配")
       }
@@ -114,6 +117,10 @@ export function OpsModal({ node, onClose }: { node: Node; onClose: () => void })
         toast.success("已获取实时 Top 15 进程与监听端口快照")
       } else if (action === "restart_unit") {
         const msg = res.data?.message || `已成功重启 ${target}`
+        setResultMsg(msg)
+        toast.success(msg)
+      } else if (action === "upgrade_agent") {
+        const msg = res.data?.message || "Agent 已验证 Ed25519 发布签名并完成自升级，即将重启生效"
         setResultMsg(msg)
         toast.success(msg)
       }
@@ -141,7 +148,7 @@ export function OpsModal({ node, onClose }: { node: Node; onClose: () => void })
         </DialogHeader>
 
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1 [scrollbar-gutter:stable]">
-          {identity && tab !== "upgrade" && (
+          {identity && (
             <div className="space-y-2 rounded-xl border p-3 text-xs">
               <p>
                 通过可信渠道从节点导出 <code>/opt/monitor/monitor-agent ops-identity --env-file /opt/monitor/agent.env</code>
@@ -151,8 +158,11 @@ export function OpsModal({ node, onClose }: { node: Node; onClose: () => void })
               <p className="break-all">部署标识 <code>{identity.deployment}</code></p>
               <code className="block break-all select-all">
                 monitor-agent ops-sign ops-key.pem trusted-node-identity.json{" "}
-                {tab === "inspect" ? "inspect_top" : "restart_unit " + unitKind + ":" +
-                  (UNIT_NAME_RE.test(unitName.trim()) ? unitName.trim() : "服务名称")}
+                {tab === "inspect"
+                  ? "inspect_top"
+                  : tab === "restart"
+                    ? "restart_unit " + unitKind + ":" + (UNIT_NAME_RE.test(unitName.trim()) ? unitName.trim() : "服务名称")
+                    : "upgrade_agent" + (upgradeTarget.trim() ? ` ${upgradeTarget.trim().replace(/^v/i, "")}` : "")}
               </code>
               <label className="block" htmlFor="signed-ops-envelope">本地签名产生的 JSON</label>
               <textarea
@@ -165,7 +175,7 @@ export function OpsModal({ node, onClose }: { node: Node; onClose: () => void })
               />
             </div>
           )}
-          {identityError && tab !== "upgrade" && <p role="alert" className="text-xs text-destructive">{identityError}</p>}
+          {identityError && <p role="alert" className="text-xs text-destructive">{identityError}</p>}
 
           <div className="flex flex-wrap items-center justify-between gap-2">
             <Segments
@@ -402,7 +412,27 @@ export function OpsModal({ node, onClose }: { node: Node; onClose: () => void })
                 <p>
                   当前运行版本：<strong className="tnum text-foreground">{node.agent_version ? `v${node.agent_version}` : "未知"}</strong>
                 </p>
-                <p>请在节点上安装已验证发布签名的 Agent 制品。远程自动升级需要独立授权的本地更新服务。</p>
+                <p>
+                  双重零信任校验：Agent 先校验您的管理员 Ed25519 签名指令，再直接从 Hub 拉取对应架构的发布二进制，并强制校验内置 Release 公钥签名、SHA-256 与版本号防降级后原子替换重启。
+                </p>
+              </div>
+              <Field label="期望目标版本（可选）" hint="留空表示升级到 Hub 当前中继的最新签名版，填写如 5.7.0 可锁定版本">
+                <Input
+                  value={upgradeTarget}
+                  onChange={(e) => setUpgradeTarget(e.target.value)}
+                  placeholder="留空默认最新签名版（如 5.7.0）"
+                  className="bg-background font-mono text-xs"
+                />
+              </Field>
+              <div>
+                <Button
+                  size="sm"
+                  disabled={busy || !identity || !signedInput.trim() || !node.online}
+                  onClick={() => execSigned("upgrade_agent", upgradeTarget.trim().replace(/^v/i, ""))}
+                >
+                  <RefreshCw className={`size-3.5 ${busy ? "animate-spin" : ""}`} />
+                  {busy ? "正在下发并校验签名升级…" : "Ed25519 签名远程自升级"}
+                </Button>
               </div>
             </div>
           )}
@@ -418,25 +448,246 @@ export function OpsModal({ node, onClose }: { node: Node; onClose: () => void })
   )
 }
 
+type RollingRowState = {
+  status: "idle" | "queued" | "running" | "ok" | "error"
+  message: string
+}
+
 export function BatchOpsUpgradeModal({
   nodes,
   onClose,
+  onDone,
 }: {
   nodes: Node[]
   onClose: () => void
   onDone: () => void
 }) {
+  const [identities, setIdentities] = useState<Record<number, OpsIdentity | null>>({})
+  const [loadingIds, setLoadingIds] = useState(true)
+  const [envelopesInput, setEnvelopesInput] = useState("")
+  const [running, setRunning] = useState(false)
+  const [rows, setRows] = useState<Record<number, RollingRowState>>({})
+
+  const fetchKey = useMemo(
+    () => nodes.map((n) => `${n.id}:${n.online ? 1 : 0}`).join(","),
+    [nodes],
+  )
+
+  useEffect(() => {
+    let active = true
+    const targetList = fetchKey
+      .split(",")
+      .filter(Boolean)
+      .map((pair) => {
+        const [idStr, onlineStr] = pair.split(":")
+        return { id: Number(idStr), online: onlineStr === "1" }
+      })
+    setLoadingIds((prev) => (Object.keys(identities).length === 0 ? true : prev))
+    Promise.all(
+      targetList.map(async (n) => {
+        if (!n.online) return [n.id, null] as const
+        try {
+          const id = await api<OpsIdentity>(`/nodes/${n.id}/ops`)
+          return [n.id, id] as const
+        } catch {
+          return [n.id, null] as const
+        }
+      }),
+    ).then((pairs) => {
+      if (!active) return
+      setIdentities(Object.fromEntries(pairs))
+      setLoadingIds(false)
+    })
+    return () => {
+      active = false
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fetchKey])
+
+  const eligibleNodes = useMemo(() => nodes.filter((n) => Boolean(identities[n.id])), [nodes, identities])
+
+  async function runRollingUpgrade() {
+    const raw = envelopesInput.trim()
+    if (!raw) return toast.error("请粘贴每台节点对应的本地 Ed25519 签名 JSON（支持 JSON 数组、单对象或每行一条 JSON）")
+
+    let parsed: SignedOpsEnvelope[] = []
+    try {
+      const whole = JSON.parse(raw) as SignedOpsEnvelope | SignedOpsEnvelope[]
+      parsed = Array.isArray(whole) ? whole : [whole]
+    } catch {
+      try {
+        parsed = raw
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean)
+          .map((l) => JSON.parse(l) as SignedOpsEnvelope)
+      } catch {
+        return toast.error("签名 JSON 解析失败：请粘贴 JSON 数组、单个签名对象或每行一条完整签名对象")
+      }
+    }
+
+    const byKey = new Map<string, { node: Node; envelope: SignedOpsEnvelope }>()
+    for (const env of parsed) {
+      try {
+        const payload = await verifyOpsEnvelope(env)
+        if (payload.v !== 2 || payload.action !== "upgrade_agent") continue
+        const match = eligibleNodes.find((n) => {
+          const id = identities[n.id]
+          return id && id.node === payload.node && id.deployment === payload.deployment
+        })
+        if (match) byKey.set(String(match.id), { node: match, envelope: env })
+      } catch {
+        // Ignore invalid envelopes; user sees unmatched nodes clearly
+      }
+    }
+
+    const queue = [...byKey.values()]
+    if (!queue.length) {
+      return toast.error("未找到与已选节点匹配的 upgrade_agent 有效 Ed25519 签名请求")
+    }
+
+    setRunning(true)
+    const init: Record<number, RollingRowState> = {}
+    for (const item of queue) init[item.node.id] = { status: "queued", message: "等待灰度批次…" }
+    setRows(init)
+
+    // Rolling concurrency = 2 so the fleet upgrades smoothly without simultaneous blackout
+    const CONCURRENCY = 2
+    let cursor = 0
+    let okCount = 0
+    const worker = async () => {
+      while (cursor < queue.length) {
+        const item = queue[cursor++]
+        setRows((prev) => ({ ...prev, [item.node.id]: { status: "running", message: "校验签名并下载中…" } }))
+        try {
+          const res = await api<OpsExecResponse>(`/nodes/${item.node.id}/ops`, {
+            method: "POST",
+            body: JSON.stringify(item.envelope),
+          })
+          if (res.ok) {
+            okCount++
+            setRows((prev) => ({
+              ...prev,
+              [item.node.id]: { status: "ok", message: res.data?.message || "升级指令已生效" },
+            }))
+          } else {
+            const errMsg =
+              res.status === "unknown"
+                ? "执行结果未知，请保留原签名稍后重试查询"
+                : res.error || "节点拒绝升级"
+            setRows((prev) => ({
+              ...prev,
+              [item.node.id]: { status: "error", message: errMsg },
+            }))
+          }
+        } catch (err) {
+          setRows((prev) => ({
+            ...prev,
+            [item.node.id]: { status: "error", message: (err as Error).message },
+          }))
+        }
+      }
+    }
+
+    await Promise.all(Array.from({ length: Math.min(CONCURRENCY, queue.length) }, () => worker()))
+    setRunning(false)
+    if (okCount === 0) {
+      toast.error(`灰度滚动升级失败：0 / ${queue.length} 台成功`)
+    } else if (okCount < queue.length) {
+      toast.warning(`灰度滚动升级部分完成：成功 ${okCount} / ${queue.length} 台`)
+    } else {
+      toast.success(`灰度滚动升级完成：成功 ${okCount} / ${queue.length} 台`)
+    }
+    if (okCount > 0) onDone()
+  }
+
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent>
+    <Dialog open onOpenChange={(open) => !open && !running && onClose()}>
+      <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col gap-4 overflow-hidden sm:max-w-2xl">
         <DialogHeader>
-          <DialogTitle>升级 Agent</DialogTitle>
+          <DialogTitle>灰度滚动升级 Agent（Ed25519 零信任双重校验）</DialogTitle>
           <DialogDescription>
-            已选中 {nodes.length} 台节点。请在节点上安装已验证发布签名的 Agent 制品。
+            已选中 {nodes.length} 台节点，每次并发 2 台滚动升级。每台 Agent 会独立校验管理员签名与内置 Release 公钥后原子替换重启。
           </DialogDescription>
         </DialogHeader>
-        <DialogFooter>
-          <Button type="button" variant="ghost" onClick={onClose}>关闭</Button>
+
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1 text-xs">
+          <div className="rounded-lg border divide-y">
+            {nodes.map((n) => {
+              const id = identities[n.id]
+              const st = rows[n.id]
+              return (
+                <div key={n.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="font-medium text-foreground">{nameText(n.name)}</span>
+                      <span className="tnum text-[11px] text-muted-foreground">
+                        {n.agent_version ? `v${n.agent_version}` : "未知版本"}
+                      </span>
+                    </div>
+                    {st?.message && (
+                      <p className={`mt-0.5 text-[11px] ${st.status === "error" ? "text-destructive" : "text-muted-foreground"}`}>
+                        {st.message}
+                      </p>
+                    )}
+                  </div>
+                  <div className="shrink-0">
+                    {st ? (
+                      <Badge
+                        variant="outline"
+                        className={`text-[10px] ${
+                          st.status === "ok"
+                            ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                            : st.status === "error"
+                              ? "border-destructive/40 bg-destructive/10 text-destructive"
+                              : "border-primary/40 bg-primary/10 text-primary"
+                        }`}
+                      >
+                        {st.status === "queued" ? "排队中" : st.status === "running" ? "升级中…" : st.status === "ok" ? "已完成" : "失败"}
+                      </Badge>
+                    ) : loadingIds ? (
+                      <Badge variant="outline" className="text-[10px]">检测中…</Badge>
+                    ) : !n.online ? (
+                      <Badge variant="secondary" className="text-[10px]">离线</Badge>
+                    ) : id ? (
+                      <Badge variant="outline" className="border-emerald-500/30 text-[10px] text-emerald-700 dark:text-emerald-300">
+                        就绪
+                      </Badge>
+                    ) : (
+                      <Badge variant="secondary" className="text-[10px]">未配签名公钥</Badge>
+                    )}
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+
+          <Field
+            label={`粘贴本地批量签名的 upgrade_agent JSON（${eligibleNodes.length} 台就绪）`}
+            hint="支持 JSON 数组 [...] 或每行一条由 monitor-agent ops-sign ... upgrade_agent 生成的签名 JSON；系统会自动按节点标识精确匹配。"
+          >
+            <textarea
+              rows={5}
+              className={TEXTAREA}
+              placeholder='[{"payload_b64":"...","sig_b64":"...","pubkey_b64":"..."}]'
+              value={envelopesInput}
+              onChange={(e) => setEnvelopesInput(e.target.value)}
+            />
+          </Field>
+        </div>
+
+        <DialogFooter className="border-t pt-3">
+          <Button type="button" variant="ghost" disabled={running} onClick={onClose}>
+            关闭
+          </Button>
+          <Button
+            type="button"
+            disabled={running || loadingIds || eligibleNodes.length === 0 || !envelopesInput.trim()}
+            onClick={runRollingUpgrade}
+          >
+            <RefreshCw className={`size-3.5 ${running ? "animate-spin" : ""}`} />
+            {running ? "灰度升级执行中…" : "开始并发灰度升级 (×2)"}
+          </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

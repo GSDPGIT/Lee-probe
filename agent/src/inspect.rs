@@ -55,11 +55,14 @@ pub fn read_snapshot(shared: &SharedInspector) -> InspectorSnapshot {
 }
 
 /// Spawns or replaces the background inspector tasks for the active `NodeConfig`.
+/// When `immediate` is true (e.g. on an admin `reprobe` RPC), route and unlock
+/// checks start immediately without the initial startup stagger delay.
 pub fn respawn_inspector(
     handles: &mut Vec<tokio::task::JoinHandle<()>>,
     cfg: NodeConfig,
     shared: &SharedInspector,
     tls_cfg: &Arc<rustls::ClientConfig>,
+    immediate: bool,
 ) {
     for h in handles.drain(..) {
         h.abort();
@@ -95,7 +98,9 @@ pub fn respawn_inspector(
     if cfg.enable_route_check {
         let state = Arc::clone(shared);
         handles.push(tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_secs(12)).await;
+            if !immediate {
+                tokio::time::sleep(Duration::from_secs(12)).await;
+            }
             let mut ticker = tokio::time::interval(DEEP_PROBE_INTERVAL);
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
@@ -116,7 +121,9 @@ pub fn respawn_inspector(
         let state = Arc::clone(shared);
         let tls = Arc::clone(tls_cfg);
         handles.push(tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_secs(16)).await;
+            if !immediate {
+                tokio::time::sleep(Duration::from_secs(16)).await;
+            }
             let mut ticker = tokio::time::interval(DEEP_PROBE_INTERVAL);
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {

@@ -12,11 +12,13 @@ import {
   EyeOff,
   FolderInput,
   Layers,
+  Link2,
   Pencil,
   Plus,
   Server,
   Share2,
   ShieldCheck,
+  Sparkles,
   Terminal,
   Trash2,
   Wallet,
@@ -42,7 +44,7 @@ import { bytes, cycleLabel, estimateMonthlySpend, FOREVER, money, rate, uptime }
 import { useSettings } from "@/lib/settings"
 import { InstallDialog, RegisterDialog, useRegisterWindow } from "@/pages/Install"
 import { CreateNode, GroupDialog, NodeForm } from "@/pages/NodeDialogs"
-import { BatchBillingModal, BatchGroupModal, NodeMonitorDrawer } from "@/pages/NodeMonitor"
+import { BatchBillingModal, BatchGroupModal, BatchPingBindModal, NodeMonitorDrawer } from "@/pages/NodeMonitor"
 import { BatchOpsUpgradeModal, OpsModal } from "@/pages/OpsModal"
 
 const SOURCES: Record<Source, string> = {
@@ -610,7 +612,7 @@ export function Nodes({
 
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const lastClickedId = useRef<number | null>(null)
-  const [batchModal, setBatchModal] = useState<"group" | "billing" | "delete" | "ops-upgrade" | null>(null)
+  const [batchModal, setBatchModal] = useState<"group" | "billing" | "ping-bind" | "delete" | "ops-upgrade" | null>(null)
   const [batchMuteOpen, setBatchMuteOpen] = useState(false)
   const [batchBusy, setBatchBusy] = useState(false)
 
@@ -1322,11 +1324,27 @@ export function Nodes({
 
           {isAdmin && (
             <>
+              <Button size="xs" variant="outline" disabled={batchBusy} onClick={() => setBatchModal("ping-bind")}>
+                <Link2 className="size-3.5" /> 绑定探测
+              </Button>
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={batchBusy}
+                onClick={() =>
+                  runQuickBatch(
+                    { ids: selectedIds, action: "reprobe" },
+                    `已触发 ${selectedIds.length} 台节点的 IP 原生归属与流媒体解锁重测`,
+                  )
+                }
+              >
+                <Sparkles className="size-3.5" /> 重测 IP/解锁
+              </Button>
               <Button size="xs" variant="outline" disabled={batchBusy} onClick={() => setBatchModal("billing")}>
                 <CreditCard className="size-3.5" /> 计费/币种
               </Button>
               <Button size="xs" variant="outline" disabled={batchBusy} onClick={() => setBatchModal("ops-upgrade")}>
-                <ShieldCheck className="size-3.5" /> 查看 Agent 升级方式
+                <ShieldCheck className="size-3.5" /> 滚动升级 Agent
               </Button>
               <Button size="xs" variant="destructive" disabled={batchBusy} onClick={() => setBatchModal("delete")}>
                 <Trash2 className="size-3.5" /> 删除
@@ -1351,6 +1369,7 @@ export function Nodes({
                 }
               : undefined
           }
+          onRefresh={refresh}
           onClose={() => setMonitoring(null)}
         />
       )}
@@ -1362,6 +1381,17 @@ export function Nodes({
           nodes={nodes.filter((n) => selectedSet.has(n.id))}
           onClose={() => setBatchModal(null)}
           onDone={refresh}
+        />
+      )}
+
+      {batchModal === "ping-bind" && (
+        <BatchPingBindModal
+          ids={selectedIds}
+          onClose={() => setBatchModal(null)}
+          onDone={() => {
+            setBatchModal(null)
+            refresh()
+          }}
         />
       )}
 

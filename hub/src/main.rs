@@ -1044,6 +1044,7 @@ fn router(app: Shared) -> Router {
         .route("/api/nodes/{id}", put(api::update_node_as).delete(api::delete_node))
         .route("/api/nodes/{id}/ops", get(api::ops_identity).post(api::exec_node_ops))
         .route("/api/nodes/{id}/rbl-check", post(netdiag::check_node_rbl_now))
+        .route("/api/nodes/{id}/reprobe", post(api::reprobe_node))
         .route("/api/nodes/{id}/token", get(api::node_token).post(api::reset_token))
         .route("/api/nodes/{id}/traffic", put(api::patch_traffic))
         .route("/api/nodes/{id}/ping-tasks", put(api::set_node_ping_tasks))

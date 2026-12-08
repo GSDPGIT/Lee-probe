@@ -296,7 +296,11 @@ pub async fn run_node_rbl_check(app: &Shared, node: &Node) -> Result<(Option<Ipv
         app.bust_snapshot();
     }
     let new_hits: Vec<&str> = hits.iter().map(String::as_str).filter(|h| !prev_hits.contains(*h)).collect();
-    if !new_hits.is_empty() && node.mute_until <= now && app.db.get("notify_rbl").as_deref() != Some("off") {
+    if !new_hits.is_empty()
+        && node.mute_until <= now
+        && app.db.get("notify_rbl").as_deref() != Some("off")
+        && crate::notify::group_allowed(app, &node.group)
+    {
         crate::notify::emit(
             app,
             "rbl",

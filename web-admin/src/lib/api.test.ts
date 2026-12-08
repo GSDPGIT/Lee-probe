@@ -478,15 +478,20 @@ assert.equal(cycleLabel("6m"), "6月")
 
   const resOk = normalizeNotifyPatch(
     NOTIFY_RESOURCE_RULES,
-    (k) => ({ notify_cpu: "90", notify_mem: "85", notify_disk: "92", notify_loss: "", notify_cert: "14" })[k] ?? "",
+    (k) => ({ notify_cpu: "90", notify_mem: "85", notify_disk: "92", notify_loss: "", notify_loss_mins: "", notify_metric_mins: "", notify_cert: "14" })[k] ?? "",
   )
   assert.deepEqual(resOk.patch, {
     notify_cpu: "90",
     notify_mem: "85",
     notify_disk: "92",
     notify_loss: "0",
+    notify_loss_mins: "0",
+    notify_metric_mins: "0",
     notify_cert: "14",
   })
+
+  const resBadDebounce = normalizeNotifyPatch(NOTIFY_RESOURCE_RULES, (k) => (k === "notify_loss_mins" ? "45" : "0"))
+  assert.ok(resBadDebounce.error?.includes("丢包防抖"))
 
   const resBadCpu = normalizeNotifyPatch(NOTIFY_RESOURCE_RULES, (k) => (k === "notify_cpu" ? "101" : "0"))
   assert.ok(resBadCpu.error?.includes("CPU"))

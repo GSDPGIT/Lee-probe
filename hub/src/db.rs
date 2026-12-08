@@ -3120,6 +3120,21 @@ impl Db {
         Ok(())
     }
 
+    /// Clears `ip_rir_country` for `id` (used when re-probing domestic CN nodes).
+    pub fn clear_ip_rir_country(&self, id: i64) -> Result<()> {
+        self.conn().execute("UPDATE node SET ip_rir_country='' WHERE id=?1", [id])?;
+        Ok(())
+    }
+
+    /// Force-updates `ip_rir_country` and syncs `country_ip` for an explicit admin reprobe.
+    pub fn force_set_ip_rir_country(&self, id: i64, cc: &str, source: &str) -> Result<bool> {
+        let rows = self.conn().execute(
+            "UPDATE node SET ip_rir_country=?2, country_ip=?3 WHERE id=?1",
+            params![id, cc, source],
+        )?;
+        Ok(rows > 0)
+    }
+
     // ---- traffic ----
 
     /// Every node's counters in one query, because the node list renders a row per
@@ -4358,6 +4373,46 @@ impl Db {
         Self::refuse_crowded(&tx, Some(node))?;
         tx.commit()?;
         Ok(true)
+    }
+
+    /// Atomically binds or unbinds `task_ids` across every node in `node_ids`.
+    /// Returns the number of `ping_node` rows inserted or deleted.
+    pub fn batch_bind_ping_tasks(&self, node_ids: &[i64], task_ids: &[i64], bind: bool) -> Result<usize> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        for &node_id in node_ids {
+            if tx.query_row("SELECT 1 FROM node WHERE id=?1", [node_id], |_| Ok(())).optional()?.is_none() {
+                return Err(anyhow::Error::new(crate::Shown("有节点已被删除，刷新后重试".into())));
+            }
+        }
+        let mut affected = 0usize;
+        if bind {
+            for &task_id in task_ids {
+                if tx.query_row("SELECT 1 FROM ping_task WHERE id=?1", [task_id], |_| Ok(())).optional()?.is_none() {
+                    return Err(anyhow::Error::new(crate::Shown("有监控已被删除，刷新后重试".into())));
+                }
+            }
+            for &node_id in node_ids {
+                for &task_id in task_ids {
+                    affected += tx.execute(
+                        "INSERT OR IGNORE INTO ping_node (task_id, node_id) VALUES (?1,?2)",
+                        params![task_id, node_id],
+                    )?;
+                }
+                Self::refuse_crowded(&tx, Some(node_id))?;
+            }
+        } else {
+            for &node_id in node_ids {
+                for &task_id in task_ids {
+                    affected += tx.execute(
+                        "DELETE FROM ping_node WHERE task_id=?1 AND node_id=?2",
+                        params![task_id, node_id],
+                    )?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(affected)
     }
 
     /// Deletes a probe and the results filed under it.
@@ -5793,9 +5848,20 @@ impl Db {
     /// for each given `node_id`, evaluated over a recent window scaled to each
     /// probe's interval (`clamp(interval * 3, 180, 900)` seconds).
     pub fn recent_ping_loss(&self, node_ids: &[i64], now: i64) -> Result<HashMap<i64, (String, f64)>> {
+        self.recent_ping_loss_window(node_ids, now, 180)
+    }
+
+    pub fn recent_ping_loss_window(
+        &self,
+        node_ids: &[i64],
+        now: i64,
+        min_window_secs: i64,
+    ) -> Result<HashMap<i64, (String, f64)>> {
         if node_ids.is_empty() {
             return Ok(HashMap::new());
         }
+        let min_win = min_window_secs.clamp(60, 1_800);
+        let max_win = min_win.max(900);
         let mut reader = self.reader();
         let conn = reader.transaction()?;
         let mut tasks_stmt = conn.prepare_cached(
@@ -5816,7 +5882,7 @@ impl Db {
                 .collect::<Result<_, _>>()?;
             let mut worst: Option<(String, f64)> = None;
             for (task_id, name, interval) in tasks {
-                let window = (interval.saturating_mul(3)).clamp(180, 900);
+                let window = (interval.saturating_mul(3)).clamp(min_win, max_win);
                 let since = now.saturating_sub(window);
                 let mut rows = rec_stmt.query(params![node_id, since, task_id])?;
                 let mut total = 0u64;
