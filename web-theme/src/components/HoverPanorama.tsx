@@ -5,6 +5,9 @@ import type { HoverPopoverLayout } from "@/lib/hoverIntent"
 import {
   carrierName,
   CountryFlag,
+  IpNativeBadge,
+  ipNativeStatus,
+  isCrossRegionUnlock,
   RemarkPills,
   routePillClass,
   StatusBadge,
@@ -45,18 +48,23 @@ const RANGES = [
 function SectionCard({
   title,
   badge,
+  extra,
   children,
   className,
 }: {
   title: string
   badge?: string | null
+  extra?: preact.ComponentChildren
   children: preact.ComponentChildren
   className?: string
 }) {
   return (
     <div className={cn("rounded-lg border border-border/70 bg-card/70 p-3", className)}>
-      <div className="mb-2 flex items-center justify-between gap-2">
-        <span className="text-[11px] font-semibold tracking-tight text-foreground">{title}</span>
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[11px] font-semibold tracking-tight text-foreground">{title}</span>
+          {extra}
+        </div>
         {badge && <span className="tnum text-[10px] text-muted-foreground">{badge}</span>}
       </div>
       {children}
@@ -340,6 +348,7 @@ export function HoverPanorama({
             {hoverConfig.hover_show_unlocks && (
               <SectionCard
                 title="流媒体 / AI 解锁"
+                extra={<IpNativeBadge node={node} compact />}
                 badge={
                   unlocks.length > 0
                     ? `${unlocks.filter((u) => u.status === "ok" || u.status === "org").length}/${unlocks.length} 可用`
@@ -351,14 +360,27 @@ export function HoverPanorama({
                     {unlocks.map((u, i) => {
                       const isOk = u.status === "ok"
                       const isOrg = u.status === "org"
+                      const cross = isCrossRegionUnlock(node, u)
+                      const isNative = ipNativeStatus(node)?.kind === "native"
+                      const tipDesc = isOk
+                        ? cross
+                          ? "跨区 / DNS 解锁"
+                          : isNative
+                            ? "原生全量解锁"
+                            : "全量解锁"
+                        : isOrg
+                          ? "仅自制剧解锁"
+                          : "未解锁"
                       return (
                         <span
                           key={`${u.service}-${i}`}
-                          title={`${u.service}${u.region ? ` (${u.region})` : ""}: ${isOk ? "原生全量解锁" : isOrg ? "仅自制剧解锁" : "未解锁"}`}
+                          title={`${u.service}${u.region ? ` (${u.region})` : ""}: ${tipDesc}`}
                           className={cn(
                             "inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10.5px] font-medium ring-1 ring-inset",
                             isOk
-                              ? "bg-online/12 text-online ring-online/28"
+                              ? cross
+                                ? "bg-brand/12 text-brand ring-brand/28"
+                                : "bg-online/12 text-online ring-online/28"
                               : isOrg
                                 ? "bg-warn/12 text-warn ring-warn/28"
                                 : "bg-muted/70 text-muted-foreground line-through opacity-75 ring-border",

@@ -223,6 +223,9 @@ CREATE TABLE IF NOT EXISTS node (
   -- Set in the panel. When not empty it is the country shown, in place of the
   -- looked-up one, which goes on updating underneath.
   country_pin TEXT NOT NULL DEFAULT '',
+  -- RIR delegated registration country (ISO alpha-2 from RIPEstat) paired with
+  -- `country_ip`, used to distinguish Native IP (RIR == Geo) from Broadcast / Non-Native IP.
+  ip_rir_country TEXT NOT NULL DEFAULT '',
   -- Set in the panel and shown on the status page, where a theme may divide the
   -- node list by it. Empty is ungrouped. Not `group`, a reserved word.
   group_name TEXT NOT NULL DEFAULT '',
@@ -574,7 +577,7 @@ CREATE TABLE IF NOT EXISTS agent_event (
 /// cannot: `open` runs `SCHEMA` before migrating, and on an older file the
 /// column is not there yet. `an_upgraded_release_matches_a_fresh_database`
 /// holds every migration to these rules, starting from v1.0.0's schema.
-const SCHEMA_VERSION: i64 = 24;
+const SCHEMA_VERSION: i64 = 25;
 
 /// Adds a column older databases lack. A duplicate column indicates the
 /// migration has already run; every other error must propagate.
@@ -1085,6 +1088,9 @@ fn migrate(conn: &Connection, from: i64, keyring: &Keyring) -> Result<()> {
 ) WITHOUT ROWID;",
         )?;
     }
+    if from < 25 {
+        add_column(&tx, "node", "ip_rir_country TEXT NOT NULL DEFAULT ''")?;
+    }
     if columns_of(&tx, "node")?.contains("token_hash") {
         tx.execute_batch(
             "CREATE INDEX IF NOT EXISTS idx_node_token_hash ON node(token_hash);",
@@ -1361,6 +1367,10 @@ pub struct Node {
     /// `country`. What the status page shows is this when present.
     #[serde(default)]
     pub country_pin: String,
+    /// RIR delegated registration country (two uppercase letters, or empty when
+    /// unknown). Public like `country`: never reveals the IP address itself.
+    #[serde(default)]
+    pub ip_rir_country: String,
     /// Set in the panel; empty is ungrouped. Public, like the name.
     #[serde(default)]
     pub group: String,
@@ -3040,6 +3050,7 @@ impl Db {
                              cpu_cores=?8, agent_version=?9, ip=?10, ipv4=?11, ipv6=?12, country_ip=?13,
                              country=CASE WHEN country_ip=?13 THEN country
                                           WHEN country_prev_ip=?13 THEN country_prev ELSE '' END,
+                             ip_rir_country=CASE WHEN country_ip=?13 THEN ip_rir_country ELSE '' END,
                              country_prev_ip=CASE WHEN country_ip=?13 OR country='' THEN country_prev_ip
                                                   ELSE country_ip END,
                              country_prev=CASE WHEN country_ip=?13 OR country='' THEN country_prev
@@ -3097,6 +3108,15 @@ impl Db {
     pub fn set_country(&self, id: i64, cc: &str, source: &str) -> Result<()> {
         self.conn()
             .execute("UPDATE node SET country=?2 WHERE id=?1 AND country_ip=?3", params![id, cc, source])?;
+        Ok(())
+    }
+
+    /// Records the RIR delegated registration country for `source`.
+    pub fn set_ip_rir_country(&self, id: i64, cc: &str, source: &str) -> Result<()> {
+        self.conn().execute(
+            "UPDATE node SET ip_rir_country=?2 WHERE id=?1 AND (country_ip=?3 OR country_ip='')",
+            params![id, cc, source],
+        )?;
         Ok(())
     }
 
@@ -8098,7 +8118,7 @@ fn put_setting(conn: &Connection, key: &str, value: &str) -> Result<()> {
 /// maps all rows.
 const NODE_COLUMNS: &str = "id, name, public, sort, price, currency, billing_cycle, expires_at, remark, \
      public_remark, traffic_limit, traffic_base, traffic_mode, traffic_reset_day, traffic_reset_time, billing_timezone, hostname, os, kernel, arch, virt, cpu_name, \
-     cpu_cores, mem_total, swap_total, disk_total, agent_version, ip, ip_other, ipv4, ipv6, country, country_pin, \
+     cpu_cores, mem_total, swap_total, disk_total, agent_version, ip, ip_other, ipv4, ipv6, country, country_pin, ip_rir_country, \
      group_name, ipv4_pin, ipv6_pin, last_seen, notify, down_since, token, mute_until, watch_targets, probe_extra, \
      rbl_hits, rbl_checked_at";
 
@@ -8144,6 +8164,7 @@ fn row_to_node(r: &rusqlite::Row<'_>, keyring: &Keyring) -> Node {
         ipv6: s(),
         country: s(),
         country_pin: s(),
+        ip_rir_country: s(),
         group: s(),
         ipv4_pin: s(),
         ipv6_pin: s(),
@@ -8347,6 +8368,7 @@ mod tests {
             (&n.ipv6, "ipv6"),
             (&n.country, "country"),
             (&n.country_pin, "country_pin"),
+            (&n.ip_rir_country, "ip_rir_country"),
             (&n.group, "group_name"),
             (&n.ipv4_pin, "ipv4_pin"),
             (&n.ipv6_pin, "ipv6_pin"),

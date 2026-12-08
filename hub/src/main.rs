@@ -946,6 +946,7 @@ async fn run(args: Args) -> Result<()> {
     tokio::spawn(commit_batches(app.clone()));
     tokio::spawn(notify::deliver(app.clone(), inbox));
     tokio::spawn(notify::watch(app.clone()));
+    tokio::spawn(agent_ws::backfill_rir_countries(app.clone()));
 
     let listener = tokio::net::TcpListener::bind(args.listen).await?;
     info!("listening on {} ({url})", listener.local_addr()?);

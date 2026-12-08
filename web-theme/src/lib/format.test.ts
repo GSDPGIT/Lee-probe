@@ -34,7 +34,15 @@ import {
 import themeManifest from "../../theme.json"
 import { getLang, normalizeLang, setLang, t } from "./i18n"
 import { memo } from "./memo"
-import { carrierName, collectEdgePills, routePillClass, unlockShortLabel } from "../components/Badges"
+import {
+  carrierName,
+  collectEdgePills,
+  hasDnsCrossRegionUnlock,
+  ipNativeStatus,
+  isCrossRegionUnlock,
+  routePillClass,
+  unlockShortLabel,
+} from "../components/Badges"
 import { hasHomelabTelemetry, hasNetSecurityTelemetry } from "../components/NodeDetail"
 import { formatIncidentTimestamp, incidentSeverityMeta, incidentStatusMeta } from "../components/StatusPage"
 import { selectTopStripMonitors } from "../components/LinkHealthStrip"
@@ -1197,5 +1205,40 @@ describe("OpenAI latency & 30d SLA gradient telemetry bars", () => {
     expect(partialStyle.topRgb).toBe("245,158,11")
     expect(degradedStyle.topRgb).toBe("249,115,22")
     expect(downStyle.topRgb).toBe("248,113,113")
+  })
+})
+
+describe("Native vs Non-Native IP & DNS cross-region unlock classification", () => {
+  it("classifies matching RIR/Geo as Native IP and mismatched as Non-Native IP", () => {
+    const nat = ipNativeStatus({ country: "US", ip_rir_country: "US" })
+    expect(nat?.kind).toBe("native")
+    expect(nat?.label).toBe("原生 IP · US")
+
+    const bcast = ipNativeStatus({ country: "HK", ip_rir_country: "CN" })
+    expect(bcast?.kind).toBe("non_native")
+    expect(bcast?.label).toBe("非原生 IP · 注册 CN")
+
+    expect(ipNativeStatus({ country: "JP", ip_rir_country: "" })).toBeNull()
+  })
+
+  it("detects cross-region DNS unlocks while ignoring Bilibili HKTW", () => {
+    expect(
+      isCrossRegionUnlock({ country: "HK" }, { service: "ChatGPT", status: "ok", region: "TW" }),
+    ).toBe(true)
+    expect(
+      isCrossRegionUnlock({ country: "HK" }, { service: "Bilibili 港澳台", status: "ok", region: "HKTW" }),
+    ).toBe(false)
+    expect(
+      hasDnsCrossRegionUnlock({ country: "HK" }, [
+        { service: "YouTube", status: "ok", region: "HK" },
+        { service: "Netflix", status: "ok", region: "SG" },
+      ]),
+    ).toBe(true)
+    expect(
+      hasDnsCrossRegionUnlock({ country: "JP" }, [
+        { service: "Netflix", status: "ok", region: "JP" },
+        { service: "ChatGPT", status: "ok", region: "JP" },
+      ]),
+    ).toBe(false)
   })
 })

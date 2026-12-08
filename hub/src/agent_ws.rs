@@ -1617,21 +1617,96 @@ fn locate(app: Shared, node_id: i64, source: String) {
     drop(asked);
 
     tokio::spawn(async move {
-        let lookup = async {
+        let geo_fut = async {
             let url = format!("https://ipinfo.io/{source}/country");
             anyhow::Ok(app.http.get(url).send().await?.error_for_status()?.text().await?)
         };
-        let body = match lookup.await {
-            Ok(body) => body,
-            Err(e) => return debug!("node {node_id}: no country for {source}: {e:#}"),
+        let rir_fut = async {
+            let url = format!("https://stat.ripe.net/data/rir-stats-country/data.json?resource={source}");
+            anyhow::Ok(app.http.get(url).send().await?.error_for_status()?.text().await?)
         };
-        let Some(cc) = country_code(&body) else {
-            return debug!("node {node_id}: {source} resolved to no country");
-        };
-        if let Err(e) = app.db.set_country(node_id, &cc, &source) {
-            warn!("node {node_id}: storing country {cc} failed: {e:#}");
+        let (geo_res, rir_res) = tokio::join!(geo_fut, rir_fut);
+
+        match geo_res {
+            Ok(body) => {
+                if let Some(cc) = country_code(&body) {
+                    if let Err(e) = app.db.set_country(node_id, &cc, &source) {
+                        warn!("node {node_id}: storing country {cc} failed: {e:#}");
+                    }
+                } else {
+                    debug!("node {node_id}: {source} resolved to no country");
+                }
+            }
+            Err(e) => debug!("node {node_id}: no country for {source}: {e:#}"),
+        }
+
+        match rir_res {
+            Ok(body) => {
+                if let Some(rir_cc) = parse_ripestat_rir_country(&body) {
+                    if let Err(e) = app.db.set_ip_rir_country(node_id, &rir_cc, &source) {
+                        warn!("node {node_id}: storing ip_rir_country {rir_cc} failed: {e:#}");
+                    }
+                } else {
+                    debug!("node {node_id}: {source} resolved to no RIR country");
+                }
+            }
+            Err(e) => debug!("node {node_id}: no RIR country for {source}: {e:#}"),
         }
     });
+}
+
+/// One-shot startup sweep populating `ip_rir_country` for existing nodes that
+/// already resolved `country` before v5.6.4, without waiting for agent reconnects.
+pub(crate) async fn backfill_rir_countries(app: Shared) {
+    let candidates: Vec<(i64, String)> = match tokio::task::spawn_blocking({
+        let app = app.clone();
+        move || {
+            let nodes = app.db.nodes()?;
+            let mut out = Vec::new();
+            for n in nodes {
+                if !n.ip_rir_country.is_empty() {
+                    continue;
+                }
+                if let Some(src) = country_source(&n.ip, &n.ipv4, &n.ipv6) {
+                    out.push((n.id, src.to_string()));
+                }
+            }
+            anyhow::Ok(out)
+        }
+    })
+    .await
+    {
+        Ok(Ok(list)) => list,
+        _ => return,
+    };
+
+    for (node_id, source) in candidates {
+        let url = format!("https://stat.ripe.net/data/rir-stats-country/data.json?resource={source}");
+        if let Ok(resp) = app.http.get(url).send().await {
+            if let Ok(ok_resp) = resp.error_for_status() {
+                if let Ok(body) = ok_resp.text().await {
+                    if let Some(rir_cc) = parse_ripestat_rir_country(&body) {
+                        let _ = app.db.set_ip_rir_country(node_id, &rir_cc, &source);
+                    }
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+/// Extracts the two-letter RIR delegated registration country from RIPEstat's
+/// `rir-stats-country` JSON response.
+pub(crate) fn parse_ripestat_rir_country(body: &str) -> Option<String> {
+    let val: serde_json::Value = serde_json::from_str(body).ok()?;
+    let loc = val
+        .get("data")?
+        .get("located_resources")?
+        .as_array()?
+        .first()?
+        .get("location")?
+        .as_str()?;
+    country_code(loc)
 }
 
 /// The country in a lookup's reply. The reply reaches the public page, so
@@ -2891,6 +2966,12 @@ mod tests {
     #[test]
     fn a_lookup_reply_counts_only_as_two_letters() {
         assert_eq!(country_code(" us\n").as_deref(), Some("US"));
+        assert_eq!(
+            parse_ripestat_rir_country(r#"{"data":{"located_resources":[{"resource":"103.96.140.0/24","location":"CN"}]}}"#)
+                .as_deref(),
+            Some("CN")
+        );
+        assert_eq!(parse_ripestat_rir_country(r#"{"data":{"located_resources":[]}}"#), None);
         for body in ["", "U", "USA", "U1", "U-", "é", " - ", "<!doctype html>", "ÜS"] {
             assert_eq!(country_code(body), None, "{body:?}");
         }

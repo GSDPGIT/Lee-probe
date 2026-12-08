@@ -13,6 +13,10 @@ import {
   carrierName,
   CountryFlag,
   EdgeTelemetryPills,
+  hasDnsCrossRegionUnlock,
+  IpNativeBadge,
+  ipNativeStatus,
+  isCrossRegionUnlock,
   RemarkPills,
   routePillClass,
   StatusBadge,
@@ -212,6 +216,7 @@ export function NodeDetail({
             {node.name}
           </h1>
           <StatusBadge node={node} />
+          <IpNativeBadge node={node} compact />
           {m?.temp && <TempBadge temp={m.temp} />}
           <WorkloadBadges node={node} />
           <EdgeTelemetryPills node={node} />
@@ -688,57 +693,84 @@ export function NodeDetail({
           )}
 
           {/* Streaming & AI Unlock Matrix Panel */}
-          {unlocks.length > 0 && (
-            <div className="surface space-y-3 p-4">
-              <div className="flex items-center justify-between text-xs">
-                <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
-                  <IconSparkles className="size-4 text-online" />
-                  流媒体与 AI 解锁检测
-                </span>
-                <span className="tnum text-[11px] text-muted-foreground">
-                  已解锁 {unlocks.filter((u) => u.status === "ok" || u.status === "org").length} / {unlocks.length}
-                </span>
-              </div>
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                {unlocks.map((u, idx) => {
-                  const isOk = u.status === "ok"
-                  const isOrg = u.status === "org"
-                  return (
-                    <div
-                      key={`${u.service}-${idx}`}
-                      className={cn(
-                        "flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-xs",
-                        isOk
-                          ? "border-online/25 bg-online/[0.04]"
-                          : isOrg
-                            ? "border-warn/30 bg-warn/[0.04]"
-                            : "border-border/70 bg-muted/20 opacity-75",
-                      )}
-                    >
-                      <div className="min-w-0">
-                        <div className="truncate font-semibold text-foreground">{u.service}</div>
-                        <div className="mt-0.5 text-[10px] text-muted-foreground">
-                          {isOk ? "原生全量解锁" : isOrg ? "仅自制剧 (Org)" : "未解锁"}
-                        </div>
-                      </div>
+          {unlocks.length > 0 && (() => {
+            const ipNative = ipNativeStatus(node)
+            const hasDnsCross = hasDnsCrossRegionUnlock(node, unlocks)
+            return (
+              <div className="surface space-y-3 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
+                      <IconSparkles className="size-4 text-online" />
+                      流媒体与 AI 解锁检测
+                    </span>
+                    <IpNativeBadge node={node} />
+                    {hasDnsCross && (
                       <span
+                        title="部分流媒体 / AI 解锁地区与节点地区不同，通常为 DNS 解锁或跨区出口"
+                        className="inline-flex items-center rounded-full bg-brand/12 px-2 py-0.5 text-[10.5px] font-semibold text-brand ring-1 ring-inset ring-brand/28"
+                      >
+                        DNS 跨区解锁
+                      </span>
+                    )}
+                  </div>
+                  <span className="tnum text-[11px] text-muted-foreground">
+                    已解锁 {unlocks.filter((u) => u.status === "ok" || u.status === "org").length} / {unlocks.length}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                  {unlocks.map((u, idx) => {
+                    const isOk = u.status === "ok"
+                    const isOrg = u.status === "org"
+                    const crossRegion = isCrossRegionUnlock(node, u)
+                    const statusDesc = isOk
+                      ? crossRegion
+                        ? "跨区 / DNS 解锁"
+                        : ipNative?.kind === "native"
+                          ? "原生全量解锁"
+                          : "全量解锁"
+                      : isOrg
+                        ? "仅自制剧 (Org)"
+                        : "未解锁"
+                    return (
+                      <div
+                        key={`${u.service}-${idx}`}
                         className={cn(
-                          "shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-semibold ring-1 ring-inset",
+                          "flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-xs",
                           isOk
-                            ? "bg-online/14 text-online ring-online/28"
+                            ? crossRegion
+                              ? "border-brand/28 bg-brand/[0.04]"
+                              : "border-online/25 bg-online/[0.04]"
                             : isOrg
-                              ? "bg-warn/15 text-warn ring-warn/30"
-                              : "bg-danger/12 text-danger ring-danger/25",
+                              ? "border-warn/30 bg-warn/[0.04]"
+                              : "border-border/70 bg-muted/20 opacity-75",
                         )}
                       >
-                        {isOk ? (u.region ? `✓ ${u.region}` : "✓ OK") : isOrg ? (u.region || "ORG") : "✕ NO"}
-                      </span>
-                    </div>
-                  )
-                })}
+                        <div className="min-w-0">
+                          <div className="truncate font-semibold text-foreground">{u.service}</div>
+                          <div className="mt-0.5 text-[10px] text-muted-foreground">{statusDesc}</div>
+                        </div>
+                        <span
+                          className={cn(
+                            "shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-semibold ring-1 ring-inset",
+                            isOk
+                              ? crossRegion
+                                ? "bg-brand/14 text-brand ring-brand/28"
+                                : "bg-online/14 text-online ring-online/28"
+                              : isOrg
+                                ? "bg-warn/15 text-warn ring-warn/30"
+                                : "bg-danger/12 text-danger ring-danger/25",
+                          )}
+                        >
+                          {isOk ? (u.region ? `✓ ${u.region}` : "✓ OK") : isOrg ? (u.region || "ORG") : "✕ NO"}
+                        </span>
+                      </div>
+                    )
+                  })}
+                </div>
               </div>
-            </div>
-          )}
+            )
+          })()}
         </div>
       )}
 

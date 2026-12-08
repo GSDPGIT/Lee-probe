@@ -125,6 +125,7 @@ export type Node = {
   public: boolean
   online: boolean
   country: string
+  ip_rir_country?: string
   group?: string
   public_remark?: string
   remark?: string

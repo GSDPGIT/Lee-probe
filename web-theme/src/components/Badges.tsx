@@ -389,6 +389,85 @@ export function routePillClass(line: string): string {
   return "bg-muted/85 text-foreground/85 ring-border"
 }
 
+export type IpNativeInfo = {
+  kind: "native" | "non_native"
+  rirCountry: string
+  nodeCountry: string
+  label: string
+  shortLabel: string
+  detail: string
+}
+
+/** Compares RIR delegated registration country with node's effective region to classify Native vs Non-Native (Broadcast) IP. */
+export function ipNativeStatus(node: Pick<Node, "country" | "ip_rir_country">): IpNativeInfo | null {
+  const rir = (node.ip_rir_country ?? "").trim().toUpperCase()
+  const geo = (node.country ?? "").trim().toUpperCase()
+  if (!/^[A-Z]{2}$/.test(rir) || !/^[A-Z]{2}$/.test(geo)) return null
+  if (rir === geo) {
+    return {
+      kind: "native",
+      rirCountry: rir,
+      nodeCountry: geo,
+      label: `原生 IP · ${geo}`,
+      shortLabel: "原生 IP",
+      detail: `RIR 注册地与当前节点地区一致 (${geo})，属于原生 IP`,
+    }
+  }
+  return {
+    kind: "non_native",
+    rirCountry: rir,
+    nodeCountry: geo,
+    label: `非原生 IP · 注册 ${rir}`,
+    shortLabel: `非原生 · ${rir}`,
+    detail: `RIR 注册地 (${rir}) ≠ 当前地区 (${geo})，属于广播 / 非原生 IP`,
+  }
+}
+
+export function isCrossRegionUnlock(
+  node: Pick<Node, "country">,
+  u: Pick<UnlockInfo, "service" | "status" | "region">,
+): boolean {
+  if (u.status !== "ok") return false
+  if (u.service === "Bilibili 港澳台" || u.service === "Bahamut") return false
+  const geo = (node.country ?? "").trim().toUpperCase()
+  const reg = (u.region ?? "").trim().toUpperCase()
+  return /^[A-Z]{2}$/.test(geo) && /^[A-Z]{2}$/.test(reg) && reg !== geo
+}
+
+export function hasDnsCrossRegionUnlock(
+  node: Pick<Node, "country">,
+  unlocks?: UnlockInfo[],
+): boolean {
+  return (unlocks ?? []).some((u) => isCrossRegionUnlock(node, u))
+}
+
+export function IpNativeBadge({
+  node,
+  compact = false,
+}: {
+  node: Pick<Node, "country" | "ip_rir_country">
+  compact?: boolean
+}) {
+  const info = ipNativeStatus(node)
+  if (!info) return null
+  const isNative = info.kind === "native"
+  return (
+    <span
+      title={info.detail}
+      className={cn(
+        "inline-flex items-center gap-1 rounded-full font-semibold ring-1 ring-inset",
+        compact ? "px-1.5 py-px text-[10px]" : "px-2 py-0.5 text-[10.5px]",
+        isNative
+          ? "bg-online/12 text-online ring-online/30"
+          : "bg-warn/12 text-warn ring-warn/30",
+      )}
+    >
+      <span className={cn("size-1.5 shrink-0 rounded-full", isNative ? "bg-online" : "bg-warn")} />
+      {compact ? info.shortLabel : info.label}
+    </span>
+  )
+}
+
 export function unlockShortLabel(u: UnlockInfo): string {
   const svc =
     u.service === "Netflix"

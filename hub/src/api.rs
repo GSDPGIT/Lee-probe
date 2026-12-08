@@ -407,6 +407,8 @@ struct NodeView<'a> {
     interval: Option<Option<u64>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     ip: Option<&'a str>,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    ip_rir_country: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     ipv4: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -674,6 +676,7 @@ fn node_view<'a>(
         id: node.id,
         interval: full.then(|| current.and_then(Agent::interval)),
         ip: private(&node.ip),
+        ip_rir_country: &node.ip_rir_country,
         ipv4: private(&node.ipv4),
         ipv4_auto: auto(("", pin6), false),
         ipv4_pin: private(&node.ipv4_pin),
@@ -2014,6 +2017,7 @@ fn node_delta_hashes(v: &NodeView<'_>) -> (u64, u64) {
         id: i64,
         interval: Option<Option<u64>>,
         ip: Option<&'b str>,
+        ip_rir_country: &'b str,
         ipv4: Option<&'b str>,
         ipv4_auto: Option<&'b str>,
         ipv4_pin: Option<&'b str>,
@@ -2115,6 +2119,7 @@ fn node_delta_hashes(v: &NodeView<'_>) -> (u64, u64) {
             id: v.id,
             interval: v.interval,
             ip: v.ip,
+            ip_rir_country: v.ip_rir_country,
             ipv4: v.ipv4,
             ipv4_auto: v.ipv4_auto,
             ipv4_pin: v.ipv4_pin,
