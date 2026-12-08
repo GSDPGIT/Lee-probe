@@ -363,12 +363,6 @@ function StudioRing({
   )
 }
 
-function asciiProgress(val: number | null): string {
-  const v = val === null ? 0 : Math.min(100, Math.max(0, Math.round(val)))
-  const filled = Math.max(v > 0 ? 1 : 0, Math.round(v / 10))
-  return "█".repeat(filled) + "░".repeat(Math.max(0, 10 - filled))
-}
-
 export const StudioNodeCard = memo(function StudioNodeCard({
   node,
   skin,
@@ -484,10 +478,14 @@ export const StudioNodeCard = memo(function StudioNodeCard({
     rgb: skin.offRgb,
   }
   const showRow2 = Boolean(secondaryProbe) || phEnabled
-  const row2Active = Boolean(secondaryProbe && secondaryProbe.latest_ms != null && secondaryProbe.latest_ms >= 0)
+  const row2Bound = Boolean(secondaryProbe)
+  const row2HasLatest = Boolean(secondaryProbe && secondaryProbe.latest_ms != null && secondaryProbe.latest_ms >= 0)
   const row2Name = secondaryProbe?.name || phTitle
-  const row2MsText = row2Active ? `${secondaryProbe!.latest_ms} ms` : ""
-  const row2RightText = row2Active ? `请求失败率 ${(secondaryProbe!.fail_rate ?? 0).toFixed(1)}%` : phLabel
+  const row2MsText = row2Bound ? (row2HasLatest ? `${secondaryProbe!.latest_ms} ms` : "超时") : ""
+  const row2FailRate = secondaryProbe?.fail_rate ?? 0
+  const row2RightText = row2Bound ? `请求失败率 ${row2FailRate.toFixed(1)}%` : phLabel
+  const row2RightColor =
+    row2Bound && row2FailRate >= 20 ? (skin.dark ? "#fbbf24" : "#d97706") : skin.okHex
   const row2Slots = Math.max(12, Math.min(36, probeStripBars))
   const row2Samples: BarSample[] = secondaryProbe
     ? normalizeLatencySamples(
@@ -499,8 +497,8 @@ export const StudioNodeCard = memo(function StudioNodeCard({
         ok: true,
         tip: phLabel,
       }))
-  const row2LatestTone = row2Active
-    ? latencyGradientFor(secondaryProbe!.latest_ms, true, skin.barTopRgb, skin.barBotRgb, "248,113,113", skin.dark)
+  const row2LatestTone = row2Bound
+    ? latencyGradientFor(secondaryProbe!.latest_ms, row2HasLatest, skin.barTopRgb, skin.barBotRgb, "248,113,113", skin.dark)
     : null
   const row2Rgb = row2LatestTone ? row2LatestTone.topRgb : phTone.rgb
   const row2Hex = row2LatestTone ? row2LatestTone.hex : phTone.hex
@@ -519,7 +517,7 @@ export const StudioNodeCard = memo(function StudioNodeCard({
       return <StudioNeedles samples={row1Samples} rgbTop={skin.barTopRgb} rgbBot={skin.barBotRgb} glowRgb={skin.glowRgb} height={32} widthPx={3.2} sharp />
     }
     const renderG2 = () => {
-      if (!row2Active) {
+      if (!row2Bound) {
         return <StudioCapsules samples={row2Samples} rgb={row2Rgb} height={10} sharp={skin.sharp} ramp={false} />
       }
       if (mode === "m2") return <StudioNeedles samples={row2Samples} rgbTop={skin.barTopRgb} rgbBot={skin.barBotRgb} glowRgb={skin.glowRgb} height={22} widthPx={2.6} sharp={skin.sharp} latencyColored />
@@ -576,8 +574,8 @@ export const StudioNodeCard = memo(function StudioNodeCard({
                   </span>
                 )}
               </span>
-              {row2Active ? (
-                <span className="tnum shrink-0 text-[10px]" style={{ color: skin.okHex }}>
+              {row2Bound ? (
+                <span className="tnum shrink-0 text-[10px]" style={{ color: row2RightColor }}>
                   {row2RightText}
                 </span>
               ) : (
@@ -886,18 +884,75 @@ export const StudioNodeCard = memo(function StudioNodeCard({
         {routeUnlockBlock}
 
         <div
-          className={cn("tnum rounded-xs p-2 text-[10.5px] leading-relaxed", isDown && "opacity-35 blur-[2px]")}
-          style={{ backgroundColor: skin.subBg, color: skin.fg }}
+          className={cn("tnum flex flex-col gap-2 rounded-[4px] p-2.5 text-[10px]", isDown && "opacity-35 blur-[2px]")}
+          style={{ backgroundColor: skin.subBg, border: `1px solid ${skin.rowBorder}`, color: skin.fg }}
         >
-          <div className="flex justify-between gap-2">
-            <span>CPU {asciiProgress(cpuPct)} {cpuPct !== null ? `${Math.round(cpuPct)}%` : "—"}</span>
-            <span>MEM {asciiProgress(memUsedPct)} {memUsedPct !== null ? `${Math.round(memUsedPct)}%` : "—"}</span>
+          <div className="grid grid-cols-2 gap-x-3 gap-y-2">
+            {(
+              [
+                ["CPU", cpuPct, false],
+                ["MEM", memUsedPct, false],
+                ["DSK", diskPct, false],
+                ["REM", remainPct, true],
+              ] as [string, number | null, boolean][]
+            ).map(([label, val, isRemain]) => {
+              const clamped = val === null ? 0 : Math.min(100, Math.max(0, Math.round(val)))
+              const warnHigh = !isRemain && clamped >= 75
+              const critHigh = !isRemain && clamped >= 90
+              const barGrad = critHigh
+                ? "linear-gradient(90deg, rgba(251,113,133,0.42) 0%, #fb7185 68%, #ffe4e6 100%)"
+                : warnHigh
+                  ? "linear-gradient(90deg, rgba(251,191,36,0.40) 0%, #fbbf24 68%, #fef3c7 100%)"
+                  : isRemain
+                    ? `linear-gradient(90deg, rgba(${skin.okRgb},0.30) 0%, rgba(${skin.okRgb},0.86) 68%, #ecfdf5 100%)`
+                    : `linear-gradient(90deg, rgba(${skin.barBotRgb},0.30) 0%, rgba(${skin.barTopRgb},0.88) 68%, #ffffff 100%)`
+              const barGlow = critHigh
+                ? "0 0 10px rgba(251,113,133,0.52)"
+                : warnHigh
+                  ? "0 0 10px rgba(251,191,36,0.45)"
+                  : isRemain
+                    ? `0 0 10px rgba(${skin.okRgb},0.46)`
+                    : `0 0 10px rgba(${skin.barTopRgb},0.46)`
+              return (
+                <div key={label} className="grid grid-cols-[26px_1fr_28px] items-center gap-1.5">
+                  <span className="font-semibold tracking-wider" style={{ color: skin.muted }}>
+                    {label}
+                  </span>
+                  <div
+                    className="relative h-[6px] overflow-hidden rounded-[2px]"
+                    style={{
+                      backgroundColor: skin.trackBg,
+                      boxShadow: "inset 0 1px 2px rgba(0,0,0,0.55)",
+                    }}
+                  >
+                    {clamped > 0 && (
+                      <div
+                        className="relative h-full rounded-[2px] transition-all duration-300"
+                        style={{
+                          width: `${Math.max(5, clamped)}%`,
+                          background: barGrad,
+                          boxShadow: barGlow,
+                        }}
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="absolute inset-y-0 right-0 w-[2px]"
+                          style={{ backgroundColor: "#ffffff", boxShadow: "0 0 6px #ffffff" }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                  <span className="text-right font-bold" style={{ color: skin.fg }}>
+                    {val !== null ? `${clamped}%` : "—"}
+                  </span>
+                </div>
+              )
+            })}
           </div>
-          <div className="flex justify-between gap-2">
-            <span>DSK {asciiProgress(diskPct)} {diskPct !== null ? `${Math.round(diskPct)}%` : "—"}</span>
-            <span>REM {asciiProgress(remainPct)} {remainPct !== null ? `${Math.round(remainPct)}%` : "—"}</span>
-          </div>
-          <div className="mt-1 flex justify-between text-[10px]" style={{ color: skin.muted }}>
+          <div
+            className="flex items-center justify-between pt-1.5 text-[10px]"
+            style={{ borderTop: `1px dashed ${skin.rowBorder}`, color: skin.muted }}
+          >
             <span>RX {m ? rate(m.net_rx) : "—"} · TX {m ? rate(m.net_tx) : "—"}</span>
             <span>MO {compactBytes(mUsed, base)}</span>
           </div>

@@ -340,7 +340,7 @@ export const STUDIO_SKINS: readonly StudioSkinDef[] = [
     name: "Matrix 纯白单色 · 极简终端",
     shortName: "Matrix 纯白终端",
     group: "深色高定",
-    desc: "3列单色极客终端 · ASCII 进度条 + 柔和银白光刃",
+    desc: "3列单色极客终端 · 渐变光柱指标 + 柔和银白光刃",
     arch: "terminal-hud",
     telMode: "m2",
     gridMode: "grid-3",
