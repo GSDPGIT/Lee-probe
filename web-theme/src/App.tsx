@@ -398,24 +398,63 @@ function useLayoutPalette(siteLayout: LayoutId, sitePalette: PaletteId) {
   return { activeLayout, activePalette, isCustom, selectLayout, selectPalette, resetAppearance }
 }
 
-function LayoutPaletteSwitcher({
+function SkinDrawerTrigger({
+  activeLayout,
+  open,
+  onToggle,
+}: {
+  activeLayout: LayoutId
+  open: boolean
+  onToggle: () => void
+}) {
+  const { t } = useI18n()
+  const activeStudio = getStudioSkin(activeLayout) ?? STUDIO_SKINS[0]
+  const btnSwatch: [string, string, string] = activeStudio.swatch
+  const btnTitle = `${t("skinTitle")} · ${activeStudio.shortName}`
+
+  return (
+    <button
+      type="button"
+      title={btnTitle}
+      aria-label={t("skinTitle")}
+      aria-expanded={open}
+      onClick={onToggle}
+      className="inline-flex h-8 items-center gap-1.5 rounded-lg border bg-card px-2 text-xs font-medium text-foreground shadow-2xs transition-colors hover:bg-accent"
+    >
+      <IconPalette className="size-3.5 text-brand" />
+      <span className="inline-flex items-center -space-x-1">
+        <span
+          className="size-2 rounded-full ring-1 ring-black/15 dark:ring-white/25"
+          style={{ background: btnSwatch[1] }}
+        />
+        <span
+          className="size-2 rounded-full ring-1 ring-black/15 dark:ring-white/25"
+          style={{ background: btnSwatch[2] }}
+        />
+      </span>
+    </button>
+  )
+}
+
+/** Viewport-level right-side skin handle & full-height drawer (rendered OUTSIDE <header> so backdrop-blur never clips fixed positioning). */
+function SkinDrawerPanel({
+  open,
+  setOpen,
   activeLayout,
   isCustom,
   onSelectLayout,
   onReset,
 }: {
+  open: boolean
+  setOpen: (v: boolean) => void
   activeLayout: LayoutId
-  activePalette?: PaletteId
   isCustom: boolean
   onSelectLayout: (next: LayoutId) => void
-  onSelectPalette?: (next: PaletteId) => void
   onReset: () => void
 }) {
   const { t } = useI18n()
-  const [open, setOpen] = useState(false)
   const [toneFilter, setToneFilter] = useState<"all" | "light" | "dark">("all")
   const [skinQuery, setSkinQuery] = useState("")
-  const boxRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     if (!open) return
@@ -426,11 +465,9 @@ function LayoutPaletteSwitcher({
     return () => {
       document.removeEventListener("keydown", onKey)
     }
-  }, [open])
+  }, [open, setOpen])
 
   const activeStudio = getStudioSkin(activeLayout) ?? STUDIO_SKINS[0]
-  const btnSwatch: [string, string, string] = activeStudio.swatch
-  const btnTitle = `${t("skinTitle")} · ${activeStudio.shortName}`
 
   const filteredStudios = useMemo(() => {
     const q = skinQuery.trim().toLowerCase()
@@ -450,36 +487,15 @@ function LayoutPaletteSwitcher({
   }
 
   return (
-    <div ref={boxRef} className="relative">
-      <button
-        type="button"
-        title={btnTitle}
-        aria-label={t("skinTitle")}
-        aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
-        className="inline-flex h-8 items-center gap-1.5 rounded-lg border bg-card px-2 text-xs font-medium text-foreground shadow-2xs transition-colors hover:bg-accent"
-      >
-        <IconPalette className="size-3.5 text-brand" />
-        <span className="inline-flex items-center -space-x-1">
-          <span
-            className="size-2 rounded-full ring-1 ring-black/15 dark:ring-white/25"
-            style={{ background: btnSwatch[1] }}
-          />
-          <span
-            className="size-2 rounded-full ring-1 ring-black/15 dark:ring-white/25"
-            style={{ background: btnSwatch[2] }}
-          />
-        </span>
-      </button>
-
-      {/* Fixed right-edge floating handle for instant access to all 14 curated skins */}
+    <>
+      {/* Viewport-centered right-edge floating handle */}
       {!open && (
         <button
           type="button"
           onClick={() => setOpen(true)}
           title={`展开右侧 ${STUDIO_SKINS.length} 套精选皮肤`}
           aria-label={`展开右侧 ${STUDIO_SKINS.length} 套精选皮肤`}
-          className="fixed right-0 top-1/2 z-40 flex -translate-y-1/2 flex-col items-center gap-1.5 rounded-l-xl border border-r-0 border-border/80 bg-card/95 px-2 py-3 text-[11px] font-semibold text-foreground shadow-lg backdrop-blur-md transition-all hover:bg-accent hover:pr-2.5"
+          className="fixed right-0 top-1/2 z-40 flex -translate-y-1/2 flex-col items-center gap-1.5 rounded-l-xl border border-r-0 border-border/80 px-2 py-3 text-[11px] font-semibold text-foreground shadow-lg backdrop-blur-md transition-all hover:bg-accent hover:pr-2.5"
           style={{ backgroundColor: "var(--popover)" }}
         >
           <IconPalette className="size-3.5 text-brand" />
@@ -491,143 +507,150 @@ function LayoutPaletteSwitcher({
       )}
 
       {open && (
-        <aside
-          role="dialog"
-          aria-label="右侧精选皮肤切换栏"
-          className="fixed bottom-0 right-0 top-0 z-50 flex w-[min(21.5rem,92vw)] flex-col border-l border-border/80 shadow-2xl backdrop-blur-xl"
-          style={{ backgroundColor: "var(--popover)" }}
-        >
-          <div className="flex items-center justify-between gap-2 border-b border-border/70 px-3.5 py-3">
-            <div className="flex min-w-0 items-center gap-2">
-              <IconPalette className="size-4 shrink-0 text-brand" />
-              <div className="min-w-0">
-                <div className="truncate text-xs font-bold text-foreground">
-                  精选皮肤 · {STUDIO_SKINS.length} 套
-                </div>
-                <div className="truncate text-[10px] text-muted-foreground">
-                  {activeStudio.shortName}
+        <>
+          <div
+            aria-hidden="true"
+            onClick={() => setOpen(false)}
+            className="fixed inset-0 z-40 bg-black/20 backdrop-blur-[1px]"
+          />
+          <aside
+            role="dialog"
+            aria-label="右侧精选皮肤切换栏"
+            className="fixed inset-y-0 right-0 z-50 flex h-[100dvh] w-[min(22rem,92vw)] flex-col border-l border-border/80 shadow-2xl"
+            style={{ backgroundColor: "var(--popover)" }}
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-border/70 px-3.5 py-3">
+              <div className="flex min-w-0 items-center gap-2">
+                <IconPalette className="size-4 shrink-0 text-brand" />
+                <div className="min-w-0">
+                  <div className="truncate text-xs font-bold text-foreground">
+                    精选皮肤 · {STUDIO_SKINS.length} 套
+                  </div>
+                  <div className="truncate text-[10px] text-muted-foreground">
+                    {activeStudio.shortName}
+                  </div>
                 </div>
               </div>
-            </div>
-            <div className="flex shrink-0 items-center gap-1">
-              <button
-                type="button"
-                onClick={() => stepStudio(-1)}
-                title="上一套皮肤"
-                className="inline-flex h-6 items-center justify-center rounded-md border border-border/70 bg-card/70 px-1.5 text-[11px] text-foreground hover:bg-accent"
-              >
-                ←
-              </button>
-              <button
-                type="button"
-                onClick={() => stepStudio(1)}
-                title="下一套皮肤"
-                className="inline-flex h-6 items-center justify-center rounded-md border border-border/70 bg-card/70 px-1.5 text-[11px] text-foreground hover:bg-accent"
-              >
-                →
-              </button>
-              <button
-                type="button"
-                onClick={() => setOpen(false)}
-                aria-label="收起皮肤栏"
-                className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
-              >
-                <IconX className="size-3.5" />
-              </button>
-            </div>
-          </div>
-
-          <div className="space-y-2 border-b border-border/70 px-3 py-2.5">
-            <input
-              type="text"
-              value={skinQuery}
-              onInput={(e) => setSkinQuery((e.target as HTMLInputElement).value)}
-              placeholder="搜索皮肤名称或风格…"
-              className="w-full rounded-lg border border-border/70 bg-card/70 px-2.5 py-1.5 text-[11px] text-foreground outline-none placeholder:text-muted-foreground focus:border-brand"
-            />
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1 text-[10px]">
-                {(
-                  [
-                    ["all", `全部 (${STUDIO_SKINS.length})`],
-                    ["light", `浅色 (${STUDIO_SKINS.filter((s) => !s.dark).length})`],
-                    ["dark", `深色 (${STUDIO_SKINS.filter((s) => s.dark).length})`],
-                  ] as const
-                ).map(([k, lbl]) => (
-                  <button
-                    key={k}
-                    type="button"
-                    onClick={() => setToneFilter(k)}
-                    className={cn(
-                      "rounded-full border px-2 py-0.5 font-medium transition-colors",
-                      toneFilter === k
-                        ? "border-brand bg-brand/15 text-brand"
-                        : "border-border/70 bg-card/50 text-muted-foreground hover:text-foreground",
-                    )}
-                  >
-                    {lbl}
-                  </button>
-                ))}
-              </div>
-              {isCustom && (
+              <div className="flex shrink-0 items-center gap-1">
                 <button
                   type="button"
-                  onClick={onReset}
-                  className="text-[10.5px] font-medium text-brand hover:underline"
+                  onClick={() => stepStudio(-1)}
+                  title="上一套皮肤"
+                  className="inline-flex h-6 items-center justify-center rounded-md border border-border/70 bg-card/70 px-1.5 text-[11px] text-foreground hover:bg-accent"
                 >
-                  {t("skinReset")}
+                  ←
                 </button>
-              )}
+                <button
+                  type="button"
+                  onClick={() => stepStudio(1)}
+                  title="下一套皮肤"
+                  className="inline-flex h-6 items-center justify-center rounded-md border border-border/70 bg-card/70 px-1.5 text-[11px] text-foreground hover:bg-accent"
+                >
+                  →
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOpen(false)}
+                  aria-label="收起皮肤栏"
+                  className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+                >
+                  <IconX className="size-3.5" />
+                </button>
+              </div>
             </div>
-          </div>
 
-          <div className="flex-1 overflow-y-auto px-3 py-2.5">
-            <div className="grid grid-cols-1 gap-1.5">
-              {filteredStudios.map((s) => {
-                const selected = activeLayout === s.id
-                return (
-                  <button
-                    key={s.id}
-                    type="button"
-                    aria-pressed={selected}
-                    onClick={() => onSelectLayout(s.id)}
-                    title={`${s.name} · ${s.desc}`}
-                    className={cn(
-                      "flex items-center gap-2.5 rounded-lg border px-2.5 py-2 text-left transition-all",
-                      selected
-                        ? "border-brand bg-brand/10 ring-1 ring-brand/40"
-                        : "border-border/70 bg-card/60 hover:border-brand/40 hover:bg-accent/60",
-                    )}
-                  >
-                    <span
-                      className="flex size-7 shrink-0 items-end justify-center gap-[2px] rounded-md border border-black/10 p-1 dark:border-white/15"
-                      style={{ backgroundColor: s.swatch[0] }}
+            <div className="space-y-2 border-b border-border/70 px-3 py-2.5">
+              <input
+                type="text"
+                value={skinQuery}
+                onInput={(e) => setSkinQuery((e.target as HTMLInputElement).value)}
+                placeholder="搜索皮肤名称或风格…"
+                className="w-full rounded-lg border border-border/70 bg-card/70 px-2.5 py-1.5 text-[11px] text-foreground outline-none placeholder:text-muted-foreground focus:border-brand"
+              />
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1 text-[10px]">
+                  {(
+                    [
+                      ["all", `全部 (${STUDIO_SKINS.length})`],
+                      ["light", `浅色 (${STUDIO_SKINS.filter((s) => !s.dark).length})`],
+                      ["dark", `深色 (${STUDIO_SKINS.filter((s) => s.dark).length})`],
+                    ] as const
+                  ).map(([k, lbl]) => (
+                    <button
+                      key={k}
+                      type="button"
+                      onClick={() => setToneFilter(k)}
+                      className={cn(
+                        "rounded-full border px-2 py-0.5 font-medium transition-colors",
+                        toneFilter === k
+                          ? "border-brand bg-brand/15 text-brand"
+                          : "border-border/70 bg-card/50 text-muted-foreground hover:text-foreground",
+                      )}
                     >
-                      <span className="h-[42%] w-[2.5px] rounded-full opacity-45" style={{ backgroundColor: s.swatch[1] }} />
-                      <span className="h-[72%] w-[2.5px] rounded-full opacity-80" style={{ backgroundColor: s.swatch[1] }} />
-                      <span className="h-full w-[2.5px] rounded-full" style={{ backgroundColor: s.swatch[2] }} />
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="flex items-center gap-1.5">
-                        <span className="truncate text-[11.5px] font-semibold text-foreground">{s.shortName}</span>
-                        {s.id === "s06" && (
-                          <span className="shrink-0 rounded-full bg-brand/15 px-1.5 py-px text-[9px] font-semibold text-brand">
-                            默认
-                          </span>
-                        )}
-                      </span>
-                      <span className="block truncate text-[9.5px] text-muted-foreground">
-                        {s.dark ? "深色" : "浅色"} · {s.desc}
-                      </span>
-                    </span>
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+                {isCustom && (
+                  <button
+                    type="button"
+                    onClick={onReset}
+                    className="text-[10.5px] font-medium text-brand hover:underline"
+                  >
+                    {t("skinReset")}
                   </button>
-                )
-              })}
+                )}
+              </div>
             </div>
-          </div>
-        </aside>
+
+            <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2.5">
+              <div className="grid grid-cols-1 gap-1.5">
+                {filteredStudios.map((s) => {
+                  const selected = activeLayout === s.id
+                  return (
+                    <button
+                      key={s.id}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => onSelectLayout(s.id)}
+                      title={`${s.name} · ${s.desc}`}
+                      className={cn(
+                        "flex items-center gap-2.5 rounded-lg border px-2.5 py-2 text-left transition-all",
+                        selected
+                          ? "border-brand bg-brand/10 ring-1 ring-brand/40"
+                          : "border-border/70 bg-card/60 hover:border-brand/40 hover:bg-accent/60",
+                      )}
+                    >
+                      <span
+                        className="flex size-7 shrink-0 items-end justify-center gap-[2px] rounded-md border border-black/10 p-1 dark:border-white/15"
+                        style={{ backgroundColor: s.swatch[0] }}
+                      >
+                        <span className="h-[42%] w-[2.5px] rounded-full opacity-45" style={{ backgroundColor: s.swatch[1] }} />
+                        <span className="h-[72%] w-[2.5px] rounded-full opacity-80" style={{ backgroundColor: s.swatch[1] }} />
+                        <span className="h-full w-[2.5px] rounded-full" style={{ backgroundColor: s.swatch[2] }} />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-center gap-1.5">
+                          <span className="truncate text-[11.5px] font-semibold text-foreground">{s.shortName}</span>
+                          {s.id === "s06" && (
+                            <span className="shrink-0 rounded-full bg-brand/15 px-1.5 py-px text-[9px] font-semibold text-brand">
+                              默认
+                            </span>
+                          )}
+                        </span>
+                        <span className="block truncate text-[9.5px] text-muted-foreground">
+                          {s.dark ? "深色" : "浅色"} · {s.desc}
+                        </span>
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          </aside>
+        </>
       )}
-    </div>
+    </>
   )
 }
 
@@ -654,10 +677,8 @@ export function App() {
   const [config, setConfig] = useState<ThemeConfig | null>(null)
   const {
     activeLayout,
-    activePalette,
     isCustom: isCustomAppearance,
     selectLayout,
-    selectPalette,
     resetAppearance,
   } = useLayoutPalette(config?.layout ?? "s06", config?.palette ?? "p1")
   const { nodes, incidents, error, closed, lastSyncedAt, syncDegraded, retryNow } = useNodes(!statusSlug)
@@ -743,8 +764,10 @@ export function App() {
   const [ViewsComp, setViewsComp] = useState<ComponentType<SecondaryViewsProps> | null>(null)
   const [MapComp, setMapComp] = useState<ComponentType<WorldMapProps> | null>(null)
   const [ShareComp, setShareComp] = useState<ComponentType<ShareModalProps> | null>(null)
+  const [skinDrawerOpen, setSkinDrawerOpen] = useState(false)
   const [HoverComp, setHoverComp] = useState<ComponentType<HoverPanoramaProps> | null>(null)
   const [hoverPreview, setHoverPreview] = useState<{ nodeId: number; anchorTop: boolean } | null>(null)
+  const hoverNodeIdRef = useRef<number | null>(null)
   const hoverOpenTimer = useRef<number | null>(null)
   const hoverCloseTimer = useRef<number | null>(null)
 
@@ -761,6 +784,7 @@ export function App() {
 
   const closeHoverPreview = useCallback(() => {
     clearHoverTimers()
+    hoverNodeIdRef.current = null
     setHoverPreview(null)
   }, [clearHoverTimers])
 
@@ -772,34 +796,40 @@ export function App() {
       : config?.hover_show_latency
         ? "ping"
         : "metrics"
+  const onlineNodeIdsKey = useMemo(
+    () => (nodes ?? []).filter((n) => n.online).map((n) => n.id).join(","),
+    [nodes],
+  )
 
-  // Eagerly preload HoverPanorama chunk + gently warm online nodes' 24h history cache for instant 0ms hover popups
+  // 1) Eagerly load HoverPanorama chunk ONCE (never cancelled by 1s WS node ticks)
   useEffect(() => {
-    if (!hoverEnabled || statusSlug || !nodes || nodes.length === 0) return
+    if (!hoverEnabled || statusSlug) return
+    void fetchHoverPanoramaChunk().then((Comp) => setHoverComp(() => Comp))
+  }, [hoverEnabled, statusSlug])
+
+  // 2) Gently warm 24h history cache ONCE per online fleet membership (stable key, zero WS churn)
+  useEffect(() => {
+    if (!hoverEnabled || !hoverNeedsHistory || statusSlug || !onlineNodeIdsKey) return
     let cancelled = false
-    void fetchHoverPanoramaChunk().then((Comp) => {
-      if (!cancelled) setHoverComp(() => Comp)
-    })
-    if (!hoverNeedsHistory) return () => { cancelled = true }
+    const ids = onlineNodeIdsKey.split(",").map(Number).filter((id) => Number.isFinite(id))
     const timer = window.setTimeout(() => {
-      const queue = nodes.filter((n) => n.online).map((n) => n.id)
       let cursor = 0
-      const workers = Math.min(3, queue.length)
+      const workers = Math.min(3, ids.length)
       const pump = async () => {
-        while (!cancelled && cursor < queue.length) {
-          const id = queue[cursor++]
+        while (!cancelled && cursor < ids.length) {
+          const id = ids[cursor++]
           if (!peekNodeHistory(id, 24, hoverHistorySeries, 480)) {
             await fetchNodeHistory(id, 24, hoverHistorySeries, 480).catch(() => {})
           }
         }
       }
       for (let i = 0; i < workers; i++) void pump()
-    }, 220)
+    }, 180)
     return () => {
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [hoverEnabled, hoverNeedsHistory, hoverHistorySeries, nodes, statusSlug])
+  }, [hoverEnabled, hoverNeedsHistory, hoverHistorySeries, onlineNodeIdsKey, statusSlug])
 
   const handleCardHoverEnter = useCallback(
     (node: Node, rect: DOMRect) => {
@@ -808,6 +838,9 @@ export function App() {
         window.clearTimeout(hoverCloseTimer.current)
         hoverCloseTimer.current = null
       }
+      // Already open or scheduled for this exact node: keep steady (prevents mousemove from resetting timer)
+      if (hoverNodeIdRef.current === node.id) return
+      hoverNodeIdRef.current = node.id
       if (hoverOpenTimer.current !== null) window.clearTimeout(hoverOpenTimer.current)
       const anchorTop = rect.top + rect.height / 2 >= window.innerHeight * 0.48
       if (!HoverComp) {
@@ -817,8 +850,9 @@ export function App() {
         void fetchNodeHistory(node.id, 24, hoverHistorySeries, 480).catch(() => {})
       }
       hoverOpenTimer.current = window.setTimeout(() => {
+        hoverOpenTimer.current = null
         setHoverPreview({ nodeId: node.id, anchorTop })
-      }, 65)
+      }, 50)
     },
     [hoverEnabled, hoverNeedsHistory, hoverHistorySeries, HoverComp],
   )
@@ -830,8 +864,10 @@ export function App() {
     }
     if (hoverCloseTimer.current !== null) window.clearTimeout(hoverCloseTimer.current)
     hoverCloseTimer.current = window.setTimeout(() => {
+      hoverCloseTimer.current = null
+      hoverNodeIdRef.current = null
       setHoverPreview(null)
-    }, 260)
+    }, 220)
   }, [])
 
   const handlePopoverEnter = useCallback(() => {
@@ -1250,13 +1286,10 @@ export function App() {
             <div className="hidden sm:inline-flex">
               <LangSwitcher />
             </div>
-            <LayoutPaletteSwitcher
+            <SkinDrawerTrigger
               activeLayout={activeLayout}
-              activePalette={activePalette}
-              isCustom={isCustomAppearance}
-              onSelectLayout={selectLayout}
-              onSelectPalette={selectPalette}
-              onReset={resetAppearance}
+              open={skinDrawerOpen}
+              onToggle={() => setSkinDrawerOpen((v) => !v)}
             />
 
             {/* Tri-state Theme Switcher (Light / Dark / System) */}
@@ -1726,6 +1759,16 @@ export function App() {
           </>
         )}
       </main>
+
+      {/* Viewport-level Right-Side Curated Skin Handle & Full-Height Drawer */}
+      <SkinDrawerPanel
+        open={skinDrawerOpen}
+        setOpen={setSkinDrawerOpen}
+        activeLayout={activeLayout}
+        isCustom={isCustomAppearance}
+        onSelectLayout={selectLayout}
+        onReset={resetAppearance}
+      />
 
       {/* Card Hover Quick-Look Customizable Panorama Popover */}
       {hoverEnabled && hoverPreview && HoverComp && config && openId === null && activeView === "grid" && (() => {

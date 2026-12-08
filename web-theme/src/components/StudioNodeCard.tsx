@@ -520,12 +520,7 @@ export const StudioNodeCard = memo(function StudioNodeCard({
     }
 
     return (
-      <div
-        className="flex flex-col gap-2"
-        onPointerEnter={(e) => {
-          if (e.pointerType === "mouse") onHoverLeave?.()
-        }}
-      >
+      <div className="flex flex-col gap-2">
         {row1HasData && (
           <div className="flex flex-col gap-1.5">
             <div className="flex items-center justify-between gap-2 text-[10.5px]">
@@ -709,12 +704,20 @@ export const StudioNodeCard = memo(function StudioNodeCard({
     tabIndex: 0,
     onPointerEnter: (e: PointerEvent) => {
       onWarmDetail()
-      if (e.pointerType === "mouse" && onHoverEnter) {
+      if (e.pointerType !== "touch" && onHoverEnter) {
+        onHoverEnter(node, (e.currentTarget as HTMLElement).getBoundingClientRect())
+      }
+    },
+    onMouseMove: (e: MouseEvent) => {
+      if (onHoverEnter) {
         onHoverEnter(node, (e.currentTarget as HTMLElement).getBoundingClientRect())
       }
     },
     onPointerLeave: (e: PointerEvent) => {
-      if (e.pointerType === "mouse" && onHoverLeave) onHoverLeave()
+      if (e.pointerType !== "touch" && onHoverLeave) onHoverLeave()
+    },
+    onMouseLeave: () => {
+      onHoverLeave?.()
     },
     onClick: () => {
       onHoverLeave?.()
