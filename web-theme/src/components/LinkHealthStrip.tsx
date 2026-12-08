@@ -82,23 +82,30 @@ export function LinkHealthStrip({
   const visible = selectTopStripMonitors(monitors)
   if (visible.length === 0) return null
 
+  const latestPushAt = visible.reduce((max, m) => Math.max(max, m.last_push_at || 0), 0)
+  const latestUpdatedText = formatPushTime(latestPushAt)
+
   return (
     <section
       aria-label="关键链路监控"
-      className="surface px-3.5 py-2.5"
+      className="surface px-3.5 py-2"
     >
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="inline-flex shrink-0 items-center gap-1.5 pr-1 text-xs font-semibold text-foreground">
+      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 md:flex-nowrap">
+        <div className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs font-semibold text-foreground">
           <IconActivity className="size-3.5 text-brand" />
           <span>关键链路监控</span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {visible.map((m) => {
+        <span aria-hidden="true" className="hidden h-3.5 w-px shrink-0 bg-border/70 md:block" />
+
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 md:flex-nowrap">
+          {visible.map((m, idx) => {
             const st = monitorStatus(m)
             const updatedText = formatPushTime(m.last_push_at)
             const clickable = m.node_id !== null && m.node_id > 0
             const titleLines = [
+              m.name,
+              updatedText ? `最近上报: ${updatedText}` : "",
               m.chain ? `链路: ${m.chain}` : "",
               m.last_msg ? `消息: ${m.last_msg}` : "",
               `周期: 每 ${m.interval_secs}s · 宽限 ${m.grace_secs}s · 连续失败 ${m.alert_after} 次告警`,
@@ -110,23 +117,25 @@ export function LinkHealthStrip({
             const pillContent = (
               <>
                 <span className={cn("size-2 shrink-0 rounded-full", st.dotClass)} />
-                <span className="max-w-[260px] truncate font-medium text-foreground">{m.name}</span>
-                <span className="tnum font-semibold">{st.statusText}</span>
-                {updatedText && (
-                  <span className="tnum hidden text-[10.5px] text-muted-foreground sm:inline">
-                    {updatedText}
-                  </span>
-                )}
+                <span className="min-w-0 truncate font-medium text-foreground">{m.name}</span>
+                <span className="tnum shrink-0 font-semibold">{st.statusText}</span>
                 {clickable && (
                   <IconChevronRight className="size-3 shrink-0 text-muted-foreground opacity-70" />
                 )}
               </>
             )
 
+            const popoverAlign =
+              idx === 0
+                ? "left-0"
+                : idx === visible.length - 1
+                  ? "right-0"
+                  : "left-1/2 -translate-x-1/2"
+
             return (
               <div
                 key={m.id}
-                className="relative"
+                className="relative min-w-0 max-w-full shrink"
                 onPointerEnter={() => setHoveredId(m.id)}
                 onPointerLeave={() => setHoveredId((prev) => (prev === m.id ? null : prev))}
               >
@@ -136,7 +145,7 @@ export function LinkHealthStrip({
                     title={titleLines}
                     onClick={() => onOpenNode(m.node_id!, "e2e")}
                     className={cn(
-                      "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-all hover:ring-1 hover:ring-brand/40",
+                      "inline-flex max-w-full min-w-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs leading-none transition-all hover:ring-1 hover:ring-brand/40",
                       st.badgeClass,
                     )}
                   >
@@ -146,7 +155,7 @@ export function LinkHealthStrip({
                   <div
                     title={titleLines}
                     className={cn(
-                      "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs",
+                      "inline-flex max-w-full min-w-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs leading-none",
                       st.badgeClass,
                     )}
                   >
@@ -155,13 +164,23 @@ export function LinkHealthStrip({
                 )}
 
                 {hoveredId === m.id && (
-                  <div className="pointer-events-none absolute top-full left-1/2 z-30 mt-1.5 hidden w-64 max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-xl border border-border/80 bg-popover p-2.5 text-[11px] shadow-xl backdrop-blur-xs sm:block">
+                  <div
+                    className={cn(
+                      "pointer-events-none absolute top-full z-30 mt-1.5 hidden w-64 max-w-[calc(100vw-2rem)] rounded-xl border border-border/80 bg-popover p-2.5 text-[11px] shadow-xl backdrop-blur-xs sm:block",
+                      popoverAlign,
+                    )}
+                  >
                     <div className="flex items-center justify-between gap-2">
                       <span className="truncate font-semibold text-foreground">{m.name}</span>
                       <span className={cn("tnum shrink-0 font-semibold", st.tone === "ok" ? "text-online" : st.tone === "warn" ? "text-warn" : "text-danger")}>
                         {st.statusText}
                       </span>
                     </div>
+                    {updatedText && (
+                      <div className="tnum mt-0.5 text-[10px] text-muted-foreground">
+                        最近上报：{updatedText}
+                      </div>
+                    )}
                     {m.chain && (
                       <div className="mt-1 rounded-md bg-muted/60 px-2 py-1 text-[10.5px] leading-snug text-foreground/90">
                         {m.chain}
@@ -182,6 +201,12 @@ export function LinkHealthStrip({
             )
           })}
         </div>
+
+        {latestUpdatedText && (
+          <span className="tnum ml-auto hidden shrink-0 whitespace-nowrap text-[11px] text-muted-foreground lg:inline">
+            {latestUpdatedText}
+          </span>
+        )}
       </div>
     </section>
   )
