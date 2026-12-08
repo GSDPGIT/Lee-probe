@@ -396,8 +396,8 @@ export const StudioNodeCard = memo(function StudioNodeCard({
   onOpen: (id: number) => void
   onShare: (node: Node) => void
   onWarmDetail: () => void
-  onHoverEnter?: (node: Node, rect: DOMRect) => void
-  onHoverLeave?: () => void
+  onHoverEnter?: (node: Node, el: HTMLElement, clientY: number) => void
+  onHoverLeave?: (nodeId: number, clientX: number, clientY: number, relatedTarget: EventTarget | null) => void
 }) {
   const m = node.metrics
   const isDep = deployed(node)
@@ -702,25 +702,18 @@ export const StudioNodeCard = memo(function StudioNodeCard({
   const interactiveProps = {
     role: "button" as const,
     tabIndex: 0,
-    onPointerEnter: (e: PointerEvent) => {
+    onMouseEnter: (e: MouseEvent) => {
       onWarmDetail()
-      if (e.pointerType !== "touch" && onHoverEnter) {
-        onHoverEnter(node, (e.currentTarget as HTMLElement).getBoundingClientRect())
-      }
+      onHoverEnter?.(node, e.currentTarget as HTMLElement, e.clientY)
     },
     onMouseMove: (e: MouseEvent) => {
-      if (onHoverEnter) {
-        onHoverEnter(node, (e.currentTarget as HTMLElement).getBoundingClientRect())
-      }
+      onHoverEnter?.(node, e.currentTarget as HTMLElement, e.clientY)
     },
-    onPointerLeave: (e: PointerEvent) => {
-      if (e.pointerType !== "touch" && onHoverLeave) onHoverLeave()
-    },
-    onMouseLeave: () => {
-      onHoverLeave?.()
+    onMouseLeave: (e: MouseEvent) => {
+      onHoverLeave?.(node.id, e.clientX, e.clientY, e.relatedTarget)
     },
     onClick: () => {
-      onHoverLeave?.()
+      onHoverLeave?.(node.id, -9999, -9999, null)
       onOpen(node.id)
     },
     onKeyDown: (e: KeyboardEvent) => {

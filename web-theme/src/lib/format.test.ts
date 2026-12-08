@@ -39,6 +39,7 @@ import { hasHomelabTelemetry, hasNetSecurityTelemetry } from "../components/Node
 import { formatIncidentTimestamp, incidentSeverityMeta, incidentStatusMeta } from "../components/StatusPage"
 import { selectTopStripMonitors } from "../components/LinkHealthStrip"
 import { readStatusSlug } from "../App"
+import { computeHoverPopoverLayout, isHeadingTowardPopover } from "./hoverIntent"
 import {
   applyRatesPayload,
   baseOf,
@@ -1113,5 +1114,48 @@ describe("7x6 layout & palette engine, placeholder probe, customizable hover & s
     expect(normalizeConfig({ layout: "s1010" }).layout).toBe("s06")
     expect(isStudioSkin("bento")).toBe(false)
     expect(getStudioSkin("bento")).toBeNull()
+  })
+})
+
+describe("hover intent popover layout & directional bridge", () => {
+  it("places HoverPanorama directly below top-row cards with card-scoped bridge X span", () => {
+    const card = { top: 120, bottom: 380, left: 24, right: 420, width: 396, height: 260 }
+    const layout = computeHoverPopoverLayout(card, 250, 1280, 900, true)
+    expect(layout.placement).toBe("below")
+    expect(layout.top).toBe(388)
+    expect(layout.left).toBe(16)
+    expect(layout.bridgeLeft).toBe(8)
+    expect(layout.bridgeWidth).toBe(396)
+    // Bridge never extends onto sibling column 2 (x >= 434)
+    expect(layout.left + layout.bridgeLeft + layout.bridgeWidth).toBe(420)
+  })
+
+  it("places HoverPanorama directly above bottom-row cards", () => {
+    const card = { top: 520, bottom: 780, left: 440, right: 836, width: 396, height: 260 }
+    const layout = computeHoverPopoverLayout(card, 640, 1280, 820, true)
+    expect(layout.placement).toBe("above")
+    expect(layout.bottom).toBe(308)
+    expect(layout.maxHeight).toBeGreaterThanOrEqual(400)
+  })
+
+  it("anchors relative to cursorY on tight screens so popup never mounts on top of cursor", () => {
+    const card = { top: 240, bottom: 540, left: 440, right: 836, width: 396, height: 300 }
+    const layout = computeHoverPopoverLayout(card, 320, 1280, 800, true)
+    expect(layout.placement).toBe("below")
+    expect(layout.top!).toBeGreaterThan(320)
+    expect(layout.maxHeight).toBeGreaterThanOrEqual(340)
+  })
+
+  it("grants directional bridge ONLY when exiting toward popover and closes immediately sideways/away", () => {
+    const card = { top: 120, bottom: 380, left: 24, right: 420, width: 396, height: 260 }
+    const pop = { top: 388, bottom: 780, left: 16, right: 936 }
+    // Moving straight down across bottom edge toward popover -> bridge allowed
+    expect(isHeadingTowardPopover(card, pop, "below", 220, 382)).toBe(true)
+    // Moving up away from popover -> instant close
+    expect(isHeadingTowardPopover(card, pop, "below", 220, 118)).toBe(false)
+    // Moving sideways onto Card 2 (even near popover top Y on tight viewports) -> instant close!
+    expect(isHeadingTowardPopover(card, pop, "below", 435, 382)).toBe(false)
+    // Moving outside horizontal bounds -> instant close
+    expect(isHeadingTowardPopover(card, pop, "below", 980, 382)).toBe(false)
   })
 })

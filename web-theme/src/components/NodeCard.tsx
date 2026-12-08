@@ -279,8 +279,8 @@ export function NodeCard({
   onOpen: (id: number) => void
   onShare: (node: Node) => void
   onWarmDetail: () => void
-  onHoverEnter?: (node: Node, rect: DOMRect) => void
-  onHoverLeave?: () => void
+  onHoverEnter?: (node: Node, el: HTMLElement, clientY: number) => void
+  onHoverLeave?: (nodeId: number, clientX: number, clientY: number, relatedTarget: EventTarget | null) => void
 }) {
   const ref = useRef<HTMLDivElement>(null)
   const [near, setNear] = useState(true)
@@ -392,8 +392,8 @@ const LiveNodeCard = memo(function LiveNodeCard({
   onOpen: (id: number) => void
   onShare: (node: Node) => void
   onWarmDetail: () => void
-  onHoverEnter?: (node: Node, rect: DOMRect) => void
-  onHoverLeave?: () => void
+  onHoverEnter?: (node: Node, el: HTMLElement, clientY: number) => void
+  onHoverLeave?: (nodeId: number, clientX: number, clientY: number, relatedTarget: EventTarget | null) => void
 }) {
   const { t } = useI18n()
   const m = node.online ? node.metrics : null
@@ -501,11 +501,7 @@ const LiveNodeCard = memo(function LiveNodeCard({
         isEditorial ? "border-t border-border" : "pt-0",
       )}
     >
-      <div
-        onPointerEnter={(e) => {
-          if (e.pointerType === "mouse") onHoverLeave?.()
-        }}
-      >
+      <div>
         <FocusProbeStrip
           pushMonitors={pushMonitors}
           focusProbes={focusProbes}
@@ -524,11 +520,7 @@ const LiveNodeCard = memo(function LiveNodeCard({
           )}
         >
           {showSla && (
-            <div
-              onPointerEnter={(e) => {
-                if (e.pointerType === "mouse") onHoverLeave?.()
-              }}
-            >
+            <div>
               <UptimeBars
                 bars={node.uptime_bars}
                 sla={node.sla_30d}
@@ -1213,17 +1205,18 @@ const LiveNodeCard = memo(function LiveNodeCard({
       <article
         role="button"
         tabIndex={0}
-        onPointerEnter={(e) => {
+        onMouseEnter={(e) => {
           onWarmDetail()
-          if (e.pointerType === "mouse" && onHoverEnter) {
-            onHoverEnter(node, (e.currentTarget as HTMLElement).getBoundingClientRect())
-          }
+          onHoverEnter?.(node, e.currentTarget as HTMLElement, e.clientY)
         }}
-        onPointerLeave={(e) => {
-          if (e.pointerType === "mouse" && onHoverLeave) onHoverLeave()
+        onMouseMove={(e) => {
+          onHoverEnter?.(node, e.currentTarget as HTMLElement, e.clientY)
+        }}
+        onMouseLeave={(e) => {
+          onHoverLeave?.(node.id, e.clientX, e.clientY, e.relatedTarget)
         }}
         onClick={() => {
-          onHoverLeave?.()
+          onHoverLeave?.(node.id, -9999, -9999, null)
           onOpen(node.id)
         }}
         onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), onOpen(node.id))}
@@ -1374,9 +1367,6 @@ const LiveNodeCard = memo(function LiveNodeCard({
               "grid grid-cols-[minmax(0,5.8rem)_1fr_minmax(0,4.6rem)] items-end gap-2.5 border-t border-border/75 pt-3",
               isDown && "opacity-35 blur-[2px]",
             )}
-            onPointerEnter={(e) => {
-              if (e.pointerType === "mouse") onHoverLeave?.()
-            }}
           >
             <div className="min-w-0">
               <div className="truncate text-[10px] text-muted-foreground" title={leftLabel}>
@@ -1437,9 +1427,6 @@ const LiveNodeCard = memo(function LiveNodeCard({
           {/* Section 3: Pixel Heatmap Activity Matrix + Segmented Capsule Footer (1:1 QuotaView Bottom) */}
           <div
             className={cn("mt-auto border-t border-border/75 pt-3", isDown && "opacity-35 blur-[2px]")}
-            onPointerEnter={(e) => {
-              if (e.pointerType === "mouse") onHoverLeave?.()
-            }}
           >
             <div className="mb-2 flex items-center justify-between gap-2">
               <span className="text-[10.5px] font-medium text-muted-foreground">在线活动 · 30天</span>
@@ -1511,17 +1498,18 @@ const LiveNodeCard = memo(function LiveNodeCard({
     <article
       role="button"
       tabIndex={0}
-      onPointerEnter={(e) => {
+      onMouseEnter={(e) => {
         onWarmDetail()
-        if (e.pointerType === "mouse" && onHoverEnter) {
-          onHoverEnter(node, (e.currentTarget as HTMLElement).getBoundingClientRect())
-        }
+        onHoverEnter?.(node, e.currentTarget as HTMLElement, e.clientY)
       }}
-      onPointerLeave={(e) => {
-        if (e.pointerType === "mouse" && onHoverLeave) onHoverLeave()
+      onMouseMove={(e) => {
+        onHoverEnter?.(node, e.currentTarget as HTMLElement, e.clientY)
+      }}
+      onMouseLeave={(e) => {
+        onHoverLeave?.(node.id, e.clientX, e.clientY, e.relatedTarget)
       }}
       onClick={() => {
-        onHoverLeave?.()
+        onHoverLeave?.(node.id, -9999, -9999, null)
         onOpen(node.id)
       }}
       onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), onOpen(node.id))}

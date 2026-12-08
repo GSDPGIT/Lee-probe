@@ -1,6 +1,7 @@
 import { useEffect, useState } from "preact/hooks"
 import { fetchNodeHistory, peekNodeHistory, type HistoryResponse, type Node } from "@/lib/api"
 import type { HoverPanoramaConfig, TargetCurrency } from "@/lib/config"
+import type { HoverPopoverLayout } from "@/lib/hoverIntent"
 import {
   carrierName,
   CountryFlag,
@@ -65,20 +66,22 @@ function SectionCard({
 
 export function HoverPanorama({
   node,
-  anchorTop,
+  layout,
   hoverConfig,
   targetCurrency,
+  popoverRef,
   onEnter,
   onLeave,
   onClose,
   onOpenDetail,
 }: {
   node: Node
-  anchorTop: boolean
+  layout: HoverPopoverLayout
   hoverConfig: HoverPanoramaConfig
   targetCurrency: TargetCurrency
+  popoverRef?: { current: HTMLDivElement | null }
   onEnter: () => void
-  onLeave: () => void
+  onLeave: (relatedTarget: EventTarget | null) => void
   onClose: () => void
   onOpenDetail: (id: number) => void
 }) {
@@ -128,7 +131,8 @@ export function HoverPanorama({
   }, [onClose])
 
   const resolvedData = state.key === key ? state.data : cachedData
-  const loading = needsHistory && resolvedData === null && state.key !== key
+  const resolvedErr = state.key === key ? state.err : ""
+  const loading = needsHistory && resolvedData === null && !resolvedErr && state.key !== key
   const m = node.online ? node.metrics : null
   const base = baseOf(node)
   const routes = m?.routes ?? []
@@ -198,17 +202,47 @@ export function HoverPanorama({
 
   return (
     <div
+      ref={popoverRef}
       role="dialog"
       aria-label={`${node.name} 全景视图`}
-      onPointerEnter={onEnter}
-      onPointerLeave={onLeave}
-      className={cn(
-        "surface fixed left-1/2 z-40 flex max-h-[82vh] -translate-x-1/2 flex-col overflow-hidden shadow-2xl ring-1 ring-border/80",
-        needsHistory ? "w-[min(960px,calc(100vw-2rem))]" : "w-[min(780px,calc(100vw-2rem))]",
-        anchorTop ? "top-16" : "bottom-4",
-      )}
-      style={{ backgroundColor: "var(--popover)" }}
+      onMouseEnter={(e) => {
+        e.stopPropagation()
+        onEnter()
+      }}
+      onMouseLeave={(e) => {
+        e.stopPropagation()
+        onLeave(e.relatedTarget)
+      }}
+      className="fixed z-[45] overflow-visible"
+      style={{
+        left: `${layout.left}px`,
+        width: `${layout.width}px`,
+        top: layout.top !== undefined ? `${layout.top}px` : undefined,
+        bottom: layout.bottom !== undefined ? `${layout.bottom}px` : undefined,
+      }}
     >
+      {/* Invisible card-scoped hover corridor bridge so moving card -> popup never hits cards underneath */}
+      {layout.bridgeWidth > 0 && (
+        <div
+          aria-hidden="true"
+          className="absolute"
+          style={{
+            left: `${layout.bridgeLeft}px`,
+            width: `${layout.bridgeWidth}px`,
+            height: `${layout.bridgeHeight}px`,
+            top: layout.placement === "below" ? `${-layout.bridgeHeight}px` : undefined,
+            bottom: layout.placement === "above" ? `${-layout.bridgeHeight}px` : undefined,
+          }}
+        />
+      )}
+      <div
+        className="surface flex flex-col overflow-hidden shadow-2xl ring-1 ring-border/80"
+        style={{
+          maxHeight: `${layout.maxHeight}px`,
+          backgroundColor: "var(--popover)",
+          backgroundImage: "none",
+        }}
+      >
       {/* Top Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/75 px-4 py-2.5">
         <div className="flex min-w-0 items-center gap-2">
@@ -356,9 +390,9 @@ export function HoverPanorama({
                 <div className="h-52 animate-pulse rounded-lg border border-border/60 bg-muted/40 md:col-span-2" />
               )}
             </div>
-          ) : state.err ? (
+          ) : resolvedErr ? (
             <div className="rounded-lg border border-danger/25 bg-danger/5 py-6 text-center text-xs text-danger">
-              读取历史监控数据失败：{state.err}
+              读取历史监控数据失败：{resolvedErr}
             </div>
           ) : resolvedData ? (
             <>
@@ -602,6 +636,7 @@ export function HoverPanorama({
             </div>
           </SectionCard>
         )}
+      </div>
       </div>
     </div>
   )

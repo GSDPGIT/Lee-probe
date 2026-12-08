@@ -62,6 +62,15 @@ import { NodeCard } from "@/components/NodeCard"
 import { Summary } from "@/components/Summary"
 import { cn } from "@/lib/cn"
 import { expiresIn, fetchLiveRates, monthUsage, percent, remainingValue, useLiveRates } from "@/lib/format"
+import {
+  computeHoverPopoverLayout,
+  HOVER_BRIDGE_GRACE_MS,
+  HOVER_OPEN_DELAY_MS,
+  isHeadingTowardPopover,
+  snapshotRect,
+  type CardRectSnapshot,
+  type HoverPopoverLayout,
+} from "@/lib/hoverIntent"
 import { useI18n } from "@/lib/i18n"
 
 type ThemePref = "light" | "dark" | "system"
@@ -119,11 +128,12 @@ type StatusPageProps = {
 
 type HoverPanoramaProps = {
   node: Node
-  anchorTop: boolean
+  layout: HoverPopoverLayout
   hoverConfig: HoverPanoramaConfig
   targetCurrency: TargetCurrency
+  popoverRef: { current: HTMLDivElement | null }
   onEnter: () => void
-  onLeave: () => void
+  onLeave: (relatedTarget: EventTarget | null) => void
   onClose: () => void
   onOpenDetail: (id: number) => void
 }
@@ -257,6 +267,8 @@ const STUDIO_CSS_VARS = [
   "--card",
   "--card-foreground",
   "--popover",
+  "--primary",
+  "--primary-foreground",
   "--secondary",
   "--secondary-foreground",
   "--muted",
@@ -267,6 +279,9 @@ const STUDIO_CSS_VARS = [
   "--ring",
   "--brand",
   "--online",
+  "--maint",
+  "--offline",
+  "--warn",
   "--danger",
   "--bar-track",
   "--radius",
@@ -291,6 +306,8 @@ function applyLayoutPaletteDom(layout: LayoutId, palette: PaletteId) {
     root.style.setProperty("--card", studio.cardSolid)
     root.style.setProperty("--card-foreground", studio.fg)
     root.style.setProperty("--popover", studio.cardSolid)
+    root.style.setProperty("--primary", studio.accent)
+    root.style.setProperty("--primary-foreground", studio.dark ? "#090b10" : "#ffffff")
     root.style.setProperty("--secondary", studio.subBg)
     root.style.setProperty("--secondary-foreground", studio.fg)
     root.style.setProperty("--muted", studio.subBg)
@@ -301,6 +318,9 @@ function applyLayoutPaletteDom(layout: LayoutId, palette: PaletteId) {
     root.style.setProperty("--ring", studio.accent)
     root.style.setProperty("--brand", studio.accent)
     root.style.setProperty("--online", studio.okHex)
+    root.style.setProperty("--maint", studio.dark ? "#38bdf8" : "#0284c7")
+    root.style.setProperty("--offline", studio.muted)
+    root.style.setProperty("--warn", studio.dark ? "#fbbf24" : "#d97706")
     root.style.setProperty("--danger", studio.offHex)
     root.style.setProperty("--bar-track", studio.trackBg)
     root.style.setProperty("--radius", studio.sharp ? "0.375rem" : studio.glass ? "1.125rem" : "0.875rem")
@@ -495,12 +515,12 @@ function SkinDrawerPanel({
           onClick={() => setOpen(true)}
           title={`展开右侧 ${STUDIO_SKINS.length} 套精选皮肤`}
           aria-label={`展开右侧 ${STUDIO_SKINS.length} 套精选皮肤`}
-          className="fixed right-0 top-1/2 z-40 flex -translate-y-1/2 flex-col items-center gap-1.5 rounded-l-xl border border-r-0 border-border/80 px-2 py-3 text-[11px] font-semibold text-foreground shadow-lg backdrop-blur-md transition-all hover:bg-accent hover:pr-2.5"
+          className="fixed right-0 top-1/2 z-40 flex -translate-y-1/2 flex-col items-center gap-1 rounded-l-xl border border-r-0 border-border/80 px-1.5 py-2.5 text-[10.5px] font-semibold text-foreground opacity-85 shadow-lg backdrop-blur-md transition-all hover:bg-accent hover:pr-2 hover:opacity-100"
           style={{ backgroundColor: "var(--popover)" }}
         >
           <IconPalette className="size-3.5 text-brand" />
           <span className="[writing-mode:vertical-rl] tracking-wider">皮肤</span>
-          <span className="tnum rounded-full bg-brand/15 px-1.5 py-0.5 text-[9.5px] font-bold text-brand">
+          <span className="tnum rounded-full bg-brand/15 px-1 py-px text-[9px] font-bold text-brand">
             {STUDIO_SKINS.length}
           </span>
         </button>
@@ -511,7 +531,7 @@ function SkinDrawerPanel({
           <div
             aria-hidden="true"
             onClick={() => setOpen(false)}
-            className="fixed inset-0 z-40 bg-black/20 backdrop-blur-[1px]"
+            className="fixed inset-0 z-[48] bg-black/20 backdrop-blur-[1px]"
           />
           <aside
             role="dialog"
@@ -766,27 +786,64 @@ export function App() {
   const [ShareComp, setShareComp] = useState<ComponentType<ShareModalProps> | null>(null)
   const [skinDrawerOpen, setSkinDrawerOpen] = useState(false)
   const [HoverComp, setHoverComp] = useState<ComponentType<HoverPanoramaProps> | null>(null)
-  const [hoverPreview, setHoverPreview] = useState<{ nodeId: number; anchorTop: boolean } | null>(null)
-  const hoverNodeIdRef = useRef<number | null>(null)
+  const [hoverPreview, setHoverPreview] = useState<{
+    nodeId: number
+    cardRect: CardRectSnapshot
+    layout: HoverPopoverLayout
+  } | null>(null)
+  const pendingNodeIdRef = useRef<number | null>(null)
+  const openNodeIdRef = useRef<number | null>(null)
+  const openPreviewRef = useRef<{
+    nodeId: number
+    cardRect: CardRectSnapshot
+    layout: HoverPopoverLayout
+  } | null>(null)
+  const activeCardElRef = useRef<HTMLElement | null>(null)
+  const popoverElRef = useRef<HTMLDivElement | null>(null)
+  const inPopoverRef = useRef(false)
+  const bridgingRef = useRef(false)
+  const dismissedNodeIdRef = useRef<number | null>(null)
+  const deferredHoverRef = useRef<{ node: Node; el: HTMLElement; pointerY: number } | null>(null)
+  const lastPointerYRef = useRef(0)
+  const lastTouchAtRef = useRef(0)
   const hoverOpenTimer = useRef<number | null>(null)
-  const hoverCloseTimer = useRef<number | null>(null)
+  const hoverBridgeTimer = useRef<number | null>(null)
 
   const clearHoverTimers = useCallback(() => {
     if (hoverOpenTimer.current !== null) {
       window.clearTimeout(hoverOpenTimer.current)
       hoverOpenTimer.current = null
     }
-    if (hoverCloseTimer.current !== null) {
-      window.clearTimeout(hoverCloseTimer.current)
-      hoverCloseTimer.current = null
+    if (hoverBridgeTimer.current !== null) {
+      window.clearTimeout(hoverBridgeTimer.current)
+      hoverBridgeTimer.current = null
     }
   }, [])
 
-  const closeHoverPreview = useCallback(() => {
-    clearHoverTimers()
-    hoverNodeIdRef.current = null
-    setHoverPreview(null)
-  }, [clearHoverTimers])
+  const closeHoverPreview = useCallback(
+    (rememberDismissed = false) => {
+      clearHoverTimers()
+      // Only suppress re-open for Escape while cursor is still resting on the card itself (never after clicking × inside popover).
+      if (rememberDismissed && !inPopoverRef.current && openNodeIdRef.current !== null) {
+        dismissedNodeIdRef.current = openNodeIdRef.current
+      } else if (!rememberDismissed) {
+        dismissedNodeIdRef.current = null
+      }
+      pendingNodeIdRef.current = null
+      openNodeIdRef.current = null
+      openPreviewRef.current = null
+      activeCardElRef.current = null
+      inPopoverRef.current = false
+      bridgingRef.current = false
+      deferredHoverRef.current = null
+      setHoverPreview(null)
+    },
+    [clearHoverTimers],
+  )
+
+  const dismissHoverPreview = useCallback(() => {
+    closeHoverPreview(true)
+  }, [closeHoverPreview])
 
   const hoverEnabled = config ? hasAnyHoverSection(config) : false
   const hoverNeedsHistory = !!(config && (config.hover_show_latency || config.hover_show_resources))
@@ -831,55 +888,203 @@ export function App() {
     }
   }, [hoverEnabled, hoverNeedsHistory, hoverHistorySeries, onlineNodeIdsKey, statusSlug])
 
-  const handleCardHoverEnter = useCallback(
-    (node: Node, rect: DOMRect) => {
-      if (!hoverEnabled) return
-      if (hoverCloseTimer.current !== null) {
-        window.clearTimeout(hoverCloseTimer.current)
-        hoverCloseTimer.current = null
+  const scheduleCardOpen = useCallback(
+    (node: Node, el: HTMLElement, pointerY: number) => {
+      clearHoverTimers()
+      bridgingRef.current = false
+      deferredHoverRef.current = null
+
+      // Switching directly to a different card closes the old popover immediately so they never fight.
+      if (openNodeIdRef.current !== null && openNodeIdRef.current !== node.id) {
+        openNodeIdRef.current = null
+        openPreviewRef.current = null
+        activeCardElRef.current = null
+        setHoverPreview(null)
       }
-      // Already open or scheduled for this exact node: keep steady (prevents mousemove from resetting timer)
-      if (hoverNodeIdRef.current === node.id) return
-      hoverNodeIdRef.current = node.id
-      if (hoverOpenTimer.current !== null) window.clearTimeout(hoverOpenTimer.current)
-      const anchorTop = rect.top + rect.height / 2 >= window.innerHeight * 0.48
+
+      pendingNodeIdRef.current = node.id
       if (!HoverComp) {
         void fetchHoverPanoramaChunk().then((Comp) => setHoverComp(() => Comp))
       }
       if (hoverNeedsHistory && !peekNodeHistory(node.id, 24, hoverHistorySeries, 480)) {
         void fetchNodeHistory(node.id, 24, hoverHistorySeries, 480).catch(() => {})
       }
+
       hoverOpenTimer.current = window.setTimeout(() => {
         hoverOpenTimer.current = null
-        setHoverPreview({ nodeId: node.id, anchorTop })
-      }, 50)
+        if (inPopoverRef.current || pendingNodeIdRef.current !== node.id || !el.isConnected) return
+        const cardRect = snapshotRect(el.getBoundingClientRect())
+        const layout = computeHoverPopoverLayout(
+          cardRect,
+          lastPointerYRef.current || pointerY,
+          window.innerWidth,
+          window.innerHeight,
+          hoverNeedsHistory,
+        )
+        pendingNodeIdRef.current = null
+        openNodeIdRef.current = node.id
+        activeCardElRef.current = el
+        const next = { nodeId: node.id, cardRect, layout }
+        openPreviewRef.current = next
+        setHoverPreview(next)
+      }, HOVER_OPEN_DELAY_MS)
     },
-    [hoverEnabled, hoverNeedsHistory, hoverHistorySeries, HoverComp],
+    [clearHoverTimers, hoverNeedsHistory, hoverHistorySeries, HoverComp],
   )
 
-  const handleCardHoverLeave = useCallback(() => {
-    if (hoverOpenTimer.current !== null) {
-      window.clearTimeout(hoverOpenTimer.current)
-      hoverOpenTimer.current = null
-    }
-    if (hoverCloseTimer.current !== null) window.clearTimeout(hoverCloseTimer.current)
-    hoverCloseTimer.current = window.setTimeout(() => {
-      hoverCloseTimer.current = null
-      hoverNodeIdRef.current = null
+  const handleCardHoverEnter = useCallback(
+    (node: Node, el: HTMLElement, clientY: number) => {
+      lastPointerYRef.current = clientY
+      if (!hoverEnabled || skinDrawerOpen) return
+      if (Date.now() - lastTouchAtRef.current < 1000) return
+      // Hard lock: while reading/interacting inside HoverPanorama, underlying cards can NEVER steal focus.
+      if (inPopoverRef.current) return
+      if (dismissedNodeIdRef.current === node.id) return
+
+      if (bridgingRef.current) {
+        if (node.id === openNodeIdRef.current) {
+          if (hoverBridgeTimer.current !== null) {
+            window.clearTimeout(hoverBridgeTimer.current)
+            hoverBridgeTimer.current = null
+          }
+          bridgingRef.current = false
+          deferredHoverRef.current = null
+          activeCardElRef.current = el
+          return
+        }
+        // Moving across an intermediate card edge during the brief card->popover corridor: do not hijack yet.
+        deferredHoverRef.current = { node, el, pointerY: clientY }
+        return
+      }
+
+      if (openNodeIdRef.current === node.id) {
+        activeCardElRef.current = el
+        return
+      }
+      if (pendingNodeIdRef.current === node.id) return
+
+      scheduleCardOpen(node, el, clientY)
+    },
+    [hoverEnabled, skinDrawerOpen, scheduleCardOpen],
+  )
+
+  const handleCardHoverLeave = useCallback(
+    (leftNodeId: number, clientX: number, clientY: number, relatedTarget: EventTarget | null) => {
+      if (dismissedNodeIdRef.current === leftNodeId) {
+        dismissedNodeIdRef.current = null
+      }
+      if (deferredHoverRef.current?.node.id === leftNodeId) {
+        deferredHoverRef.current = null
+      }
+      if (inPopoverRef.current) return
+
+      if (pendingNodeIdRef.current === leftNodeId) {
+        if (hoverOpenTimer.current !== null) {
+          window.clearTimeout(hoverOpenTimer.current)
+          hoverOpenTimer.current = null
+        }
+        pendingNodeIdRef.current = null
+      }
+
+      // Scoped by leftNodeId so Card A's delayed leave NEVER cancels Card B's active hover/timer.
+      if (openNodeIdRef.current !== leftNodeId) return
+
+      // Cursor moved directly onto HoverPanorama (or its invisible bridge strip): lock open with zero flicker.
+      if (
+        popoverElRef.current &&
+        relatedTarget instanceof globalThis.Node &&
+        popoverElRef.current.contains(relatedTarget)
+      ) {
+        inPopoverRef.current = true
+        if (hoverBridgeTimer.current !== null) {
+          window.clearTimeout(hoverBridgeTimer.current)
+          hoverBridgeTimer.current = null
+        }
+        bridgingRef.current = false
+        deferredHoverRef.current = null
+        return
+      }
+
+      // Only grant a brief directional corridor when moving directly toward the open popover.
+      const cur = openPreviewRef.current
+      const popRect = popoverElRef.current?.getBoundingClientRect()
+      if (cur && popRect && isHeadingTowardPopover(cur.cardRect, popRect, cur.layout.placement, clientX, clientY)) {
+        bridgingRef.current = true
+        if (hoverBridgeTimer.current !== null) window.clearTimeout(hoverBridgeTimer.current)
+        hoverBridgeTimer.current = window.setTimeout(() => {
+          hoverBridgeTimer.current = null
+          bridgingRef.current = false
+          if (inPopoverRef.current) return
+          const deferred = deferredHoverRef.current
+          deferredHoverRef.current = null
+          openNodeIdRef.current = null
+          openPreviewRef.current = null
+          activeCardElRef.current = null
+          setHoverPreview(null)
+          if (deferred && deferred.el.isConnected) {
+            scheduleCardOpen(deferred.node, deferred.el, deferred.pointerY)
+          }
+        }, HOVER_BRIDGE_GRACE_MS)
+        return
+      }
+
+      // Leaving the card sideways or into empty space closes the popover immediately (0ms).
+      openNodeIdRef.current = null
+      openPreviewRef.current = null
+      activeCardElRef.current = null
+      bridgingRef.current = false
+      deferredHoverRef.current = null
       setHoverPreview(null)
-    }, 220)
-  }, [])
+    },
+    [scheduleCardOpen],
+  )
 
   const handlePopoverEnter = useCallback(() => {
-    if (hoverCloseTimer.current !== null) {
-      window.clearTimeout(hoverCloseTimer.current)
-      hoverCloseTimer.current = null
-    }
-  }, [])
+    inPopoverRef.current = true
+    bridgingRef.current = false
+    deferredHoverRef.current = null
+    pendingNodeIdRef.current = null
+    clearHoverTimers()
+  }, [clearHoverTimers])
+
+  const handlePopoverLeave = useCallback(
+    (relatedTarget: EventTarget | null) => {
+      inPopoverRef.current = false
+      // Moving back from HoverPanorama onto its own parent card keeps it open seamlessly.
+      if (
+        activeCardElRef.current &&
+        relatedTarget instanceof globalThis.Node &&
+        activeCardElRef.current.contains(relatedTarget)
+      ) {
+        return
+      }
+      closeHoverPreview()
+    },
+    [closeHoverPreview],
+  )
 
   useEffect(() => {
-    return () => clearHoverTimers()
-  }, [clearHoverTimers])
+    const onTouch = () => {
+      lastTouchAtRef.current = Date.now()
+    }
+    const onPageScroll = () => {
+      if (openNodeIdRef.current !== null || pendingNodeIdRef.current !== null) {
+        closeHoverPreview()
+      }
+    }
+    const onWindowBlur = () => closeHoverPreview()
+    window.addEventListener("touchstart", onTouch, { passive: true })
+    window.addEventListener("scroll", onPageScroll, { passive: true })
+    window.addEventListener("resize", onWindowBlur, { passive: true })
+    window.addEventListener("blur", onWindowBlur)
+    return () => {
+      window.removeEventListener("touchstart", onTouch)
+      window.removeEventListener("scroll", onPageScroll)
+      window.removeEventListener("resize", onWindowBlur)
+      window.removeEventListener("blur", onWindowBlur)
+      clearHoverTimers()
+    }
+  }, [closeHoverPreview, clearHoverTimers])
 
   // `shareTarget === undefined`: closed; `null`: summary badge modal; `Node`: node poster/badge modal
   const [shareTarget, setShareTarget] = useState<Node | null | undefined>(undefined)
@@ -916,10 +1121,10 @@ export function App() {
   const activeView: ViewMode = userView ?? config?.default_view ?? "grid"
 
   useEffect(() => {
-    if (openId !== null || shareTarget !== undefined || activeView !== "grid" || !hoverEnabled) {
+    if (openId !== null || shareTarget !== undefined || skinDrawerOpen || activeView !== "grid" || !hoverEnabled) {
       closeHoverPreview()
     }
-  }, [openId, shareTarget, activeView, hoverEnabled, closeHoverPreview])
+  }, [openId, shareTarget, skinDrawerOpen, activeView, hoverEnabled, closeHoverPreview])
 
   useEffect(() => {
     if (activeView === "map") {
@@ -1776,13 +1981,15 @@ export function App() {
         if (!targetNode) return null
         return (
           <HoverComp
+            key={targetNode.id}
             node={targetNode}
-            anchorTop={hoverPreview.anchorTop}
+            layout={hoverPreview.layout}
             hoverConfig={config}
             targetCurrency={config.target_currency}
+            popoverRef={popoverElRef}
             onEnter={handlePopoverEnter}
-            onLeave={handleCardHoverLeave}
-            onClose={closeHoverPreview}
+            onLeave={handlePopoverLeave}
+            onClose={dismissHoverPreview}
             onOpenDetail={(id) => openNode(id, "all")}
           />
         )
