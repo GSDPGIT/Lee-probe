@@ -1209,7 +1209,7 @@ describe("OpenAI latency & 30d SLA gradient telemetry bars", () => {
 })
 
 describe("Native vs Non-Native IP & DNS cross-region unlock classification", () => {
-  it("classifies matching RIR/Geo as Native IP and mismatched as Non-Native IP", () => {
+  it("classifies matching WHOIS/Geo as Native IP, mismatched as Non-Native IP, and CN as 国内 IP", () => {
     const nat = ipNativeStatus({ country: "US", ip_rir_country: "US" })
     expect(nat?.kind).toBe("native")
     expect(nat?.label).toBe("原生 IP · US")
@@ -1217,6 +1217,11 @@ describe("Native vs Non-Native IP & DNS cross-region unlock classification", () 
     const bcast = ipNativeStatus({ country: "HK", ip_rir_country: "CN" })
     expect(bcast?.kind).toBe("non_native")
     expect(bcast?.label).toBe("非原生 IP · 注册 CN")
+
+    const domestic = ipNativeStatus({ country: "CN", ip_rir_country: "SG" })
+    expect(domestic?.kind).toBe("domestic")
+    expect(domestic?.shortLabel).toBe("国内 IP")
+    expect(domestic?.label).toBe("国内 IP · CN")
 
     expect(ipNativeStatus({ country: "JP", ip_rir_country: "" })).toBeNull()
   })

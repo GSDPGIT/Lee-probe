@@ -390,7 +390,7 @@ export function routePillClass(line: string): string {
 }
 
 export type IpNativeInfo = {
-  kind: "native" | "non_native"
+  kind: "native" | "non_native" | "domestic"
   rirCountry: string
   nodeCountry: string
   label: string
@@ -398,10 +398,20 @@ export type IpNativeInfo = {
   detail: string
 }
 
-/** Compares RIR delegated registration country with node's effective region to classify Native vs Non-Native (Broadcast) IP. */
+/** Compares WHOIS registration country with node's effective region (NQ / IPQuality standard); domestic CN nodes always display 国内 IP. */
 export function ipNativeStatus(node: Pick<Node, "country" | "ip_rir_country">): IpNativeInfo | null {
-  const rir = (node.ip_rir_country ?? "").trim().toUpperCase()
   const geo = (node.country ?? "").trim().toUpperCase()
+  if (geo === "CN") {
+    return {
+      kind: "domestic",
+      rirCountry: "CN",
+      nodeCountry: "CN",
+      label: "国内 IP · CN",
+      shortLabel: "国内 IP",
+      detail: "中国大陆国内服务器 IP",
+    }
+  }
+  const rir = (node.ip_rir_country ?? "").trim().toUpperCase()
   if (!/^[A-Z]{2}$/.test(rir) || !/^[A-Z]{2}$/.test(geo)) return null
   if (rir === geo) {
     return {
@@ -410,7 +420,7 @@ export function ipNativeStatus(node: Pick<Node, "country" | "ip_rir_country">): 
       nodeCountry: geo,
       label: `原生 IP · ${geo}`,
       shortLabel: "原生 IP",
-      detail: `RIR 注册地与当前节点地区一致 (${geo})，属于原生 IP`,
+      detail: `WHOIS 注册地与当前节点地区一致 (${geo})，属于原生 IP`,
     }
   }
   return {
@@ -419,7 +429,7 @@ export function ipNativeStatus(node: Pick<Node, "country" | "ip_rir_country">): 
     nodeCountry: geo,
     label: `非原生 IP · 注册 ${rir}`,
     shortLabel: `非原生 · ${rir}`,
-    detail: `RIR 注册地 (${rir}) ≠ 当前地区 (${geo})，属于广播 / 非原生 IP`,
+    detail: `WHOIS 注册地 (${rir}) ≠ 当前地区 (${geo})，属于广播 / 非原生 IP`,
   }
 }
 
@@ -451,18 +461,26 @@ export function IpNativeBadge({
   const info = ipNativeStatus(node)
   if (!info) return null
   const isNative = info.kind === "native"
+  const isDomestic = info.kind === "domestic"
   return (
     <span
       title={info.detail}
       className={cn(
         "inline-flex items-center gap-1 rounded-full font-semibold ring-1 ring-inset",
         compact ? "px-1.5 py-px text-[10px]" : "px-2 py-0.5 text-[10.5px]",
-        isNative
-          ? "bg-online/12 text-online ring-online/30"
-          : "bg-warn/12 text-warn ring-warn/30",
+        isDomestic
+          ? "bg-brand/12 text-brand ring-brand/28"
+          : isNative
+            ? "bg-online/12 text-online ring-online/30"
+            : "bg-warn/12 text-warn ring-warn/30",
       )}
     >
-      <span className={cn("size-1.5 shrink-0 rounded-full", isNative ? "bg-online" : "bg-warn")} />
+      <span
+        className={cn(
+          "size-1.5 shrink-0 rounded-full",
+          isDomestic ? "bg-brand" : isNative ? "bg-online" : "bg-warn",
+        )}
+      />
       {compact ? info.shortLabel : info.label}
     </span>
   )

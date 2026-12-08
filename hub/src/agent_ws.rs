@@ -1622,7 +1622,7 @@ fn locate(app: Shared, node_id: i64, source: String) {
             anyhow::Ok(app.http.get(url).send().await?.error_for_status()?.text().await?)
         };
         let rir_fut = async {
-            let url = format!("https://stat.ripe.net/data/rir-stats-country/data.json?resource={source}");
+            let url = format!("https://stat.ripe.net/data/whois/data.json?resource={source}");
             anyhow::Ok(app.http.get(url).send().await?.error_for_status()?.text().await?)
         };
         let (geo_res, rir_res) = tokio::join!(geo_fut, rir_fut);
@@ -1642,21 +1642,21 @@ fn locate(app: Shared, node_id: i64, source: String) {
 
         match rir_res {
             Ok(body) => {
-                if let Some(rir_cc) = parse_ripestat_rir_country(&body) {
+                if let Some(rir_cc) = parse_ripestat_whois_country(&body) {
                     if let Err(e) = app.db.set_ip_rir_country(node_id, &rir_cc, &source) {
                         warn!("node {node_id}: storing ip_rir_country {rir_cc} failed: {e:#}");
                     }
                 } else {
-                    debug!("node {node_id}: {source} resolved to no RIR country");
+                    debug!("node {node_id}: {source} resolved to no WHOIS country");
                 }
             }
-            Err(e) => debug!("node {node_id}: no RIR country for {source}: {e:#}"),
+            Err(e) => debug!("node {node_id}: no WHOIS country for {source}: {e:#}"),
         }
     });
 }
 
-/// One-shot startup sweep populating `ip_rir_country` for existing nodes that
-/// already resolved `country` before v5.6.4, without waiting for agent reconnects.
+/// One-shot startup sweep populating `ip_rir_country` from WHOIS (`inetnum` / `NetRange`
+/// Country, matching NodeQuality / IPQuality methodology) for existing non-CN nodes.
 pub(crate) async fn backfill_rir_countries(app: Shared) {
     let candidates: Vec<(i64, String)> = match tokio::task::spawn_blocking({
         let app = app.clone();
@@ -1665,6 +1665,11 @@ pub(crate) async fn backfill_rir_countries(app: Shared) {
             let mut out = Vec::new();
             for n in nodes {
                 if !n.ip_rir_country.is_empty() {
+                    continue;
+                }
+                // Skip domestic China nodes (often behind NAT/relay) so proxy exit IPs never mislabel them.
+                let eff_cc = if n.country_pin.is_empty() { &n.country } else { &n.country_pin };
+                if eff_cc.eq_ignore_ascii_case("CN") {
                     continue;
                 }
                 if let Some(src) = country_source(&n.ip, &n.ipv4, &n.ipv6) {
@@ -1681,11 +1686,11 @@ pub(crate) async fn backfill_rir_countries(app: Shared) {
     };
 
     for (node_id, source) in candidates {
-        let url = format!("https://stat.ripe.net/data/rir-stats-country/data.json?resource={source}");
+        let url = format!("https://stat.ripe.net/data/whois/data.json?resource={source}");
         if let Ok(resp) = app.http.get(url).send().await {
             if let Ok(ok_resp) = resp.error_for_status() {
                 if let Ok(body) = ok_resp.text().await {
-                    if let Some(rir_cc) = parse_ripestat_rir_country(&body) {
+                    if let Some(rir_cc) = parse_ripestat_whois_country(&body) {
                         let _ = app.db.set_ip_rir_country(node_id, &rir_cc, &source);
                     }
                 }
@@ -1695,18 +1700,23 @@ pub(crate) async fn backfill_rir_countries(app: Shared) {
     }
 }
 
-/// Extracts the two-letter RIR delegated registration country from RIPEstat's
-/// `rir-stats-country` JSON response.
-pub(crate) fn parse_ripestat_rir_country(body: &str) -> Option<String> {
+/// Extracts the two-letter WHOIS `inetnum`/`NetRange` registration country from
+/// RIPEstat's `/data/whois/data.json` response (matching NodeQuality / IPQuality).
+pub(crate) fn parse_ripestat_whois_country(body: &str) -> Option<String> {
     let val: serde_json::Value = serde_json::from_str(body).ok()?;
-    let loc = val
-        .get("data")?
-        .get("located_resources")?
-        .as_array()?
-        .first()?
-        .get("location")?
-        .as_str()?;
-    country_code(loc)
+    let records = val.get("data")?.get("records")?.as_array()?;
+    for rec in records {
+        let Some(entries) = rec.as_array() else { continue };
+        for kv in entries {
+            let key = kv.get("key").and_then(|v| v.as_str()).unwrap_or("");
+            if key.eq_ignore_ascii_case("country") {
+                if let Some(cc) = kv.get("value").and_then(|v| v.as_str()).and_then(country_code) {
+                    return Some(cc);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// The country in a lookup's reply. The reply reaches the public page, so
@@ -2967,11 +2977,13 @@ mod tests {
     fn a_lookup_reply_counts_only_as_two_letters() {
         assert_eq!(country_code(" us\n").as_deref(), Some("US"));
         assert_eq!(
-            parse_ripestat_rir_country(r#"{"data":{"located_resources":[{"resource":"103.96.140.0/24","location":"CN"}]}}"#)
-                .as_deref(),
-            Some("CN")
+            parse_ripestat_whois_country(
+                r#"{"data":{"records":[[{"key":"inetnum","value":"45.145.74.0/23"},{"key":"country","value":"US"}]]}}"#
+            )
+            .as_deref(),
+            Some("US")
         );
-        assert_eq!(parse_ripestat_rir_country(r#"{"data":{"located_resources":[]}}"#), None);
+        assert_eq!(parse_ripestat_whois_country(r#"{"data":{"records":[]}}"#), None);
         for body in ["", "U", "USA", "U1", "U-", "é", " - ", "<!doctype html>", "ÜS"] {
             assert_eq!(country_code(body), None, "{body:?}");
         }
