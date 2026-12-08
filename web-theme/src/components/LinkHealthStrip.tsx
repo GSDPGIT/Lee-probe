@@ -41,7 +41,7 @@ function monitorStatus(m: PublicPushMonitor) {
     tone: "ok" as const,
     dotClass: "bg-online dot-pulse",
     badgeClass: "border-online/30 bg-online/[0.05] text-online",
-    statusText: m.last_ping_ms != null ? `${Math.round(m.last_ping_ms)}ms` : "正常",
+    statusText: m.last_ping_ms != null ? `${Math.round(m.last_ping_ms)} ms` : "正常",
   }
 }
 
@@ -119,22 +119,18 @@ export function LinkHealthStrip({
 
             const pillContent = (
               <>
-                <span className="flex min-w-0 items-center gap-1.5">
-                  <span className={cn("size-2 shrink-0 rounded-full", st.dotClass)} />
-                  <span className="min-w-0 truncate font-medium text-foreground">{m.name}</span>
-                </span>
-                <span className="flex shrink-0 items-center gap-1 whitespace-nowrap">
-                  <span className="tnum font-semibold">{st.statusText}</span>
-                  {clockText && (
-                    <span className="tnum hidden text-[10px] text-muted-foreground sm:inline">
-                      {clockText}
-                      <span className="hidden xl:inline"> 更新</span>
-                    </span>
-                  )}
-                  {clickable && (
-                    <IconChevronRight className="size-3 shrink-0 text-muted-foreground opacity-70" />
-                  )}
-                </span>
+                <span className={cn("size-2 shrink-0 rounded-full", st.dotClass)} />
+                <span className="min-w-0 truncate font-medium text-foreground">{m.name}</span>
+                <span className="tnum shrink-0 font-semibold">{st.statusText}</span>
+                {clockText && (
+                  <span className="tnum hidden shrink-0 text-[10px] text-muted-foreground sm:inline">
+                    {clockText}
+                    <span className="hidden xl:inline"> 更新</span>
+                  </span>
+                )}
+                {clickable && (
+                  <IconChevronRight className="size-3 shrink-0 text-muted-foreground opacity-70" />
+                )}
               </>
             )
 
@@ -158,7 +154,7 @@ export function LinkHealthStrip({
                     title={titleLines}
                     onClick={() => onOpenNode(m.node_id!, "e2e")}
                     className={cn(
-                      "flex w-full min-w-0 items-center justify-between gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11.5px] leading-none transition-all hover:ring-1 hover:ring-brand/40",
+                      "flex w-full min-w-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11.5px] leading-none transition-all hover:ring-1 hover:ring-brand/40",
                       st.badgeClass,
                     )}
                   >
@@ -168,7 +164,7 @@ export function LinkHealthStrip({
                   <div
                     title={titleLines}
                     className={cn(
-                      "flex w-full min-w-0 items-center justify-between gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11.5px] leading-none",
+                      "flex w-full min-w-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11.5px] leading-none",
                       st.badgeClass,
                     )}
                   >
