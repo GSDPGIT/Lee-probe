@@ -9,10 +9,15 @@ const HHMM = new Intl.DateTimeFormat("zh-CN", {
   hour12: false,
 })
 
-function formatPushTime(ts: number): string {
+function formatPushClock(ts: number): string {
   if (!ts || ts <= 0) return ""
   const ms = ts < 1e12 ? ts * 1000 : ts
-  return `${HHMM.format(ms)} 更新`
+  return HHMM.format(ms)
+}
+
+function formatPushTime(ts: number): string {
+  const clock = formatPushClock(ts)
+  return clock ? `${clock} 更新` : ""
 }
 
 function monitorStatus(m: PublicPushMonitor) {
@@ -36,7 +41,7 @@ function monitorStatus(m: PublicPushMonitor) {
     tone: "ok" as const,
     dotClass: "bg-online dot-pulse",
     badgeClass: "border-online/30 bg-online/[0.05] text-online",
-    statusText: m.last_ping_ms != null ? `${Math.round(m.last_ping_ms)} ms` : "正常",
+    statusText: m.last_ping_ms != null ? `${Math.round(m.last_ping_ms)}ms` : "正常",
   }
 }
 
@@ -82,15 +87,12 @@ export function LinkHealthStrip({
   const visible = selectTopStripMonitors(monitors)
   if (visible.length === 0) return null
 
-  const latestPushAt = visible.reduce((max, m) => Math.max(max, m.last_push_at || 0), 0)
-  const latestUpdatedText = formatPushTime(latestPushAt)
-
   return (
     <section
       aria-label="关键链路监控"
-      className="surface px-3.5 py-2"
+      className="surface px-3 py-2"
     >
-      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 md:flex-nowrap">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 md:flex-nowrap">
         <div className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs font-semibold text-foreground">
           <IconActivity className="size-3.5 text-brand" />
           <span>关键链路监控</span>
@@ -101,6 +103,7 @@ export function LinkHealthStrip({
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 md:flex-nowrap">
           {visible.map((m, idx) => {
             const st = monitorStatus(m)
+            const clockText = formatPushClock(m.last_push_at)
             const updatedText = formatPushTime(m.last_push_at)
             const clickable = m.node_id !== null && m.node_id > 0
             const titleLines = [
@@ -116,12 +119,22 @@ export function LinkHealthStrip({
 
             const pillContent = (
               <>
-                <span className={cn("size-2 shrink-0 rounded-full", st.dotClass)} />
-                <span className="min-w-0 truncate font-medium text-foreground">{m.name}</span>
-                <span className="tnum shrink-0 font-semibold">{st.statusText}</span>
-                {clickable && (
-                  <IconChevronRight className="size-3 shrink-0 text-muted-foreground opacity-70" />
-                )}
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <span className={cn("size-2 shrink-0 rounded-full", st.dotClass)} />
+                  <span className="min-w-0 truncate font-medium text-foreground">{m.name}</span>
+                </span>
+                <span className="flex shrink-0 items-center gap-1 whitespace-nowrap">
+                  <span className="tnum font-semibold">{st.statusText}</span>
+                  {clockText && (
+                    <span className="tnum hidden text-[10px] text-muted-foreground sm:inline">
+                      {clockText}
+                      <span className="hidden xl:inline"> 更新</span>
+                    </span>
+                  )}
+                  {clickable && (
+                    <IconChevronRight className="size-3 shrink-0 text-muted-foreground opacity-70" />
+                  )}
+                </span>
               </>
             )
 
@@ -135,7 +148,7 @@ export function LinkHealthStrip({
             return (
               <div
                 key={m.id}
-                className="relative min-w-0 max-w-full shrink"
+                className="relative min-w-0 max-w-full flex-auto"
                 onPointerEnter={() => setHoveredId(m.id)}
                 onPointerLeave={() => setHoveredId((prev) => (prev === m.id ? null : prev))}
               >
@@ -145,7 +158,7 @@ export function LinkHealthStrip({
                     title={titleLines}
                     onClick={() => onOpenNode(m.node_id!, "e2e")}
                     className={cn(
-                      "inline-flex max-w-full min-w-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs leading-none transition-all hover:ring-1 hover:ring-brand/40",
+                      "flex w-full min-w-0 items-center justify-between gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11.5px] leading-none transition-all hover:ring-1 hover:ring-brand/40",
                       st.badgeClass,
                     )}
                   >
@@ -155,7 +168,7 @@ export function LinkHealthStrip({
                   <div
                     title={titleLines}
                     className={cn(
-                      "inline-flex max-w-full min-w-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs leading-none",
+                      "flex w-full min-w-0 items-center justify-between gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11.5px] leading-none",
                       st.badgeClass,
                     )}
                   >
@@ -201,12 +214,6 @@ export function LinkHealthStrip({
             )
           })}
         </div>
-
-        {latestUpdatedText && (
-          <span className="tnum ml-auto hidden shrink-0 whitespace-nowrap text-[11px] text-muted-foreground lg:inline">
-            {latestUpdatedText}
-          </span>
-        )}
       </div>
     </section>
   )
