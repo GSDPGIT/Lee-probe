@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="#-界面实拍与高定皮肤">界面预览</a> ·
+  <a href="#-界面实拍与核心视图">界面预览</a> ·
   <a href="#-与同类探针面板对比">同类对比</a> ·
   <a href="#-当前状态与实测数据">当前状态</a> ·
   <a href="docs/guide/README.md"><strong>📚 完整中文指南</strong></a> ·
@@ -27,32 +27,51 @@
 
 ---
 
-## ✨ 界面实拍与高定皮肤
+## ✨ 界面实拍与核心视图
 
-内置 **14 套精雕高定皮肤（6 套浅色 + 8 套深色）**，右侧悬停抽屉支持**无模糊实时原色预览与一键切换**，左上角品牌徽标随主题风格自动适配。
+内置 **五大实时视图（卡片 / 紧凑 / 表格 / 三网矩阵 / 全球拓扑地图）** 与 **14 套精雕高定皮肤（6 浅 + 8 深）**，右侧抽屉支持**无模糊实时原色预览与一键切换**，以下均为线上生产环境全宽实机截图：
 
-<table>
-  <tr>
-    <td width="50%">
-      <img src="docs/screenshots/dashboard-dark-flighty.png" alt="Flighty 钛银驾驶舱暗夜主题" width="100%" />
-      <p align="center"><sub><strong>Flighty 钛银驾驶舱（暗夜）</strong> · 实切圆孔登机牌与钛银光针</sub></p>
-    </td>
-    <td width="50%">
-      <img src="docs/screenshots/dashboard-dark-terminal.png" alt="Matrix 纯白终端主题" width="100%" />
-      <p align="center"><sub><strong>Matrix 纯白终端（暗夜）</strong> · 纯黑极客风 + 激光渐变光柱</sub></p>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%">
-      <img src="docs/screenshots/hover-panorama.png" alt="悬停全景快览浮窗" width="100%" />
-      <p align="center"><sub><strong>悬停全景快览</strong> · 防误触延迟 + 0ms 预加载曲线、路由与解锁</sub></p>
-    </td>
-    <td width="50%">
-      <img src="docs/screenshots/node-detail-unlock.png" alt="节点深度详情与原生 IP 解锁矩阵" width="100%" />
-      <p align="center"><sub><strong>节点深度详情</strong> · 三网回程指纹 + 原生/非原生 IP 与 DNS 跨区解锁</sub></p>
-    </td>
-  </tr>
-</table>
+### 1. 全网三网延迟热力矩阵（电信 / 联通 / 移动多省 + OpenAI）
+<p align="center">
+  <img src="docs/screenshots/matrix-view.png" alt="全网三网延迟热力矩阵" width="100%" />
+</p>
+
+### 2. 三网多省延迟与丢包曲线（节点详情 · 实时抖动 / P99 / 丢包）
+<p align="center">
+  <img src="docs/screenshots/node-detail-ping.png" alt="三网多省 TCP/HTTP 延迟与丢包曲线" width="100%" />
+</p>
+
+### 3. 三网回程路由指纹 + 原生 / 非原生 IP 与流媒体解锁矩阵
+<p align="center">
+  <img src="docs/screenshots/node-detail-unlock.png" alt="三网回程路由与原生 IP / 流媒体解锁检测" width="100%" />
+</p>
+
+### 4. 悬停全景快览浮窗（防误触延迟 + 0ms 预加载三网曲线、回程与解锁）
+<p align="center">
+  <img src="docs/screenshots/hover-panorama.png" alt="悬停全景快览浮窗" width="100%" />
+</p>
+
+### 5. 全球边缘节点态势与跨洲脉冲拓扑地图
+<p align="center">
+  <img src="docs/screenshots/map-view.png" alt="全球节点拓扑飞线地图" width="100%" />
+</p>
+
+<details>
+<summary><strong>🎨 点击展开暗夜高定皮肤实拍（Flighty 钛银驾驶舱 · Matrix 纯白终端激光光柱）</strong></summary>
+
+<br />
+
+**Flighty 钛银驾驶舱（暗夜）** · 实切圆孔登机牌与钛银光针：
+<p align="center">
+  <img src="docs/screenshots/dashboard-dark-flighty.png" alt="Flighty 钛银驾驶舱暗夜主题" width="100%" />
+</p>
+
+**Matrix 纯白终端（暗夜）** · 纯黑极客风 + 激光渐变光柱：
+<p align="center">
+  <img src="docs/screenshots/dashboard-dark-terminal.png" alt="Matrix 纯白终端主题" width="100%" />
+</p>
+
+</details>
 
 ---
 
