@@ -106,16 +106,6 @@ export function LinkHealthStrip({
             const clockText = formatPushClock(m.last_push_at)
             const updatedText = formatPushTime(m.last_push_at)
             const clickable = m.node_id !== null && m.node_id > 0
-            const titleLines = [
-              m.name,
-              updatedText ? `最近上报: ${updatedText}` : "",
-              m.chain ? `链路: ${m.chain}` : "",
-              m.last_msg ? `消息: ${m.last_msg}` : "",
-              `周期: 每 ${m.interval_secs}s · 宽限 ${m.grace_secs}s · 连续失败 ${m.alert_after} 次告警`,
-              clickable ? "点击查看该节点端到端响应详情" : "",
-            ]
-              .filter(Boolean)
-              .join("\n")
 
             const pillContent = (
               <>
@@ -151,7 +141,7 @@ export function LinkHealthStrip({
                 {clickable ? (
                   <button
                     type="button"
-                    title={titleLines}
+                    aria-label={`${m.name} ${st.statusText}`}
                     onClick={() => onOpenNode(m.node_id!, "e2e")}
                     className={cn(
                       "flex w-full min-w-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11.5px] leading-none transition-all hover:ring-1 hover:ring-brand/40",
@@ -162,7 +152,6 @@ export function LinkHealthStrip({
                   </button>
                 ) : (
                   <div
-                    title={titleLines}
                     className={cn(
                       "flex w-full min-w-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11.5px] leading-none",
                       st.badgeClass,
