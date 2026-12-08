@@ -214,6 +214,24 @@ function useNodeRoute() {
 
 const DARK_MQ = typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: dark)") : null
 
+type ViewTransitionLike = {
+  ready?: Promise<unknown>
+  finished?: Promise<unknown>
+  updateCallbackDone?: Promise<unknown>
+}
+
+function runViewTransition(fn: () => void) {
+  const doc = document as Document & { startViewTransition?: (cb: () => void) => ViewTransitionLike }
+  if (typeof doc.startViewTransition !== "function") {
+    fn()
+    return
+  }
+  const vt = doc.startViewTransition(fn)
+  vt?.ready?.catch(() => {})
+  vt?.finished?.catch(() => {})
+  vt?.updateCallbackDone?.catch(() => {})
+}
+
 function useTriTheme() {
   const [pref, setPref] = useState<ThemePref>(() => {
     try {
@@ -239,7 +257,7 @@ function useTriTheme() {
     document.documentElement.classList.toggle("dark", isDark)
   }, [isDark])
 
-  const changeTheme = useCallback((next: ThemePref) => {
+  const changeTheme = useCallback((next: ThemePref, animate = true) => {
     const apply = () => {
       try {
         if (next === "system") localStorage.removeItem("theme")
@@ -250,12 +268,8 @@ function useTriTheme() {
       setPref(next)
     }
 
-    const doc = document as Document & { startViewTransition?: (cb: () => void) => void }
-    if (typeof doc.startViewTransition === "function") {
-      doc.startViewTransition(apply)
-    } else {
-      apply()
-    }
+    if (animate) runViewTransition(apply)
+    else apply()
   }, [])
 
   return [pref, changeTheme] as const
@@ -368,9 +382,7 @@ function useLayoutPalette(siteLayout: LayoutId, sitePalette: PaletteId) {
   }, [activeLayout, activePalette])
 
   const withTransition = useCallback((fn: () => void) => {
-    const doc = document as Document & { startViewTransition?: (cb: () => void) => void }
-    if (typeof doc.startViewTransition === "function") doc.startViewTransition(fn)
-    else fn()
+    runViewTransition(fn)
   }, [])
 
   const selectLayout = useCallback(
@@ -707,11 +719,11 @@ export function App() {
 
   const handleThemeToggle = useCallback(
     (mode: ThemePref) => {
-      setThemePref(mode)
       const curStudio = getStudioSkin(activeLayout)
-      if (!curStudio) return
       const wantDark = mode === "dark" || (mode === "system" && (DARK_MQ?.matches ?? false))
-      if (curStudio.dark === wantDark) return
+      const willSwitchSkin = Boolean(curStudio && curStudio.dark !== wantDark)
+      setThemePref(mode, !willSwitchSkin)
+      if (!willSwitchSkin) return
       const siteStudio = getStudioSkin(siteLayout)
       const fallbackLight: LayoutId = siteStudio && !siteStudio.dark ? siteLayout : "s317"
       const fallbackDark: LayoutId = siteStudio && siteStudio.dark ? siteLayout : "s516"
