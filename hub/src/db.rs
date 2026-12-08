@@ -4382,14 +4382,14 @@ impl Db {
         let tx = conn.transaction()?;
         for &node_id in node_ids {
             if tx.query_row("SELECT 1 FROM node WHERE id=?1", [node_id], |_| Ok(())).optional()?.is_none() {
-                return Err(anyhow::Error::new(crate::Shown("有节点已被删除，刷新后重试".into())));
+                return Err(anyhow::Error::msg(crate::Shown("有节点已被删除，刷新后重试".into())));
             }
         }
         let mut affected = 0usize;
         if bind {
             for &task_id in task_ids {
                 if tx.query_row("SELECT 1 FROM ping_task WHERE id=?1", [task_id], |_| Ok(())).optional()?.is_none() {
-                    return Err(anyhow::Error::new(crate::Shown("有监控已被删除，刷新后重试".into())));
+                    return Err(anyhow::Error::msg(crate::Shown("有监控已被删除，刷新后重试".into())));
                 }
             }
             for &node_id in node_ids {
