@@ -253,7 +253,7 @@ export function StatusSubscribeModal({
               type="button"
               disabled={busy}
               onClick={() => void (pushActive ? cancelWebPush() : enableWebPush())}
-              className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-brand py-2 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-primary py-2 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
             >
               <IconBell className="size-3.5" />
               {busy ? "正在处理订阅…" : pushActive ? "取消此状态页推送" : "开启当前设备浏览器推送"}

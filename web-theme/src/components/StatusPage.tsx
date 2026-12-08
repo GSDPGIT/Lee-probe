@@ -483,6 +483,20 @@ export function StatusPage({
     return map
   }, [data?.matrix])
 
+  const matrixNodes = useMemo(
+    () => nodes.filter((node) => Object.keys(matrixCellMap.get(node.id) ?? {}).length > 0),
+    [nodes, matrixCellMap],
+  )
+
+  const matrixTasks = useMemo(() => {
+    const tasks = data?.matrix?.tasks ?? []
+    if (tasks.length === 0 || matrixNodes.length === 0) return []
+    return tasks.filter((task) => {
+      const key = String(task.id)
+      return matrixNodes.some((node) => Boolean(matrixCellMap.get(node.id)?.[key]))
+    })
+  }, [data?.matrix, matrixNodes, matrixCellMap])
+
   const handleExportPng = () => {
     if (!data) return
     exportSlaPng(data, nodes, fleetSla, `${hero.en} · ${hero.zh}`, hero.hex)
@@ -878,7 +892,7 @@ export function StatusPage({
             ))}
 
             {/* Optional Latency Matrix when `page.show_matrix` is enabled */}
-            {data.page.show_matrix && data.matrix && data.matrix.tasks.length > 0 && (
+            {data.page.show_matrix && matrixNodes.length > 0 && matrixTasks.length > 0 && (
               <section className="space-y-2.5">
                 <div className="flex items-center justify-between px-1 text-xs">
                   <span className="font-semibold text-foreground">{t("spMatrixTitle")}</span>
@@ -889,9 +903,9 @@ export function StatusPage({
                     <thead>
                       <tr className="border-b border-border/80 bg-muted/35">
                         <th className="sticky left-0 z-10 bg-card/95 px-3.5 py-2.5 text-left font-semibold text-foreground">
-                          服务节点
+                          监控节点 ({matrixNodes.length})
                         </th>
-                        {data.matrix.tasks.map((task) => (
+                        {matrixTasks.map((task) => (
                           <th key={task.id} className="min-w-32 px-2.5 py-2.5 text-center font-semibold text-foreground">
                             <div className="flex flex-col items-center gap-0.5">
                               <span>{task.name}</span>
@@ -907,7 +921,7 @@ export function StatusPage({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-border/60">
-                      {nodes.map((node) => {
+                      {matrixNodes.map((node) => {
                         const cells = matrixCellMap.get(node.id) ?? {}
                         return (
                           <tr key={node.id} className="hover:bg-accent/30">
@@ -917,7 +931,7 @@ export function StatusPage({
                                 <span className="max-w-44 truncate">{node.name}</span>
                               </div>
                             </td>
-                            {data.matrix!.tasks.map((task) => {
+                            {matrixTasks.map((task) => {
                               const c = cells[String(task.id)]
                               const ok = c && c.latest !== null && c.latest >= 0 && c.loss < 100
                               return (
@@ -950,7 +964,7 @@ export function StatusPage({
             )}
 
             <footer className="pt-2 text-center text-[11px] text-muted-foreground">
-              Powered by Lee-Probe v5.0
+              Powered by Lee-Probe · © 2026 GSDP
             </footer>
           </>
         )}

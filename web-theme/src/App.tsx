@@ -461,6 +461,7 @@ function SkinDrawerPanel({
   open,
   setOpen,
   activeLayout,
+  defaultLayout,
   isCustom,
   onSelectLayout,
   onReset,
@@ -468,6 +469,7 @@ function SkinDrawerPanel({
   open: boolean
   setOpen: (v: boolean) => void
   activeLayout: LayoutId
+  defaultLayout: LayoutId
   isCustom: boolean
   onSelectLayout: (next: LayoutId) => void
   onReset: () => void
@@ -652,7 +654,7 @@ function SkinDrawerPanel({
                       <span className="min-w-0 flex-1">
                         <span className="flex items-center gap-1.5">
                           <span className="truncate text-[11.5px] font-semibold text-foreground">{s.shortName}</span>
-                          {s.id === "s06" && (
+                          {s.id === defaultLayout && (
                             <span className="shrink-0 rounded-full bg-brand/15 px-1.5 py-px text-[9px] font-semibold text-brand">
                               默认
                             </span>
@@ -695,12 +697,28 @@ export function App() {
   const [me, setMe] = useState<MeResponse | null>(null)
   const [meErr, setMeErr] = useState("")
   const [config, setConfig] = useState<ThemeConfig | null>(null)
+  const siteLayout: LayoutId = config?.layout ?? "s317"
   const {
     activeLayout,
     isCustom: isCustomAppearance,
     selectLayout,
     resetAppearance,
-  } = useLayoutPalette(config?.layout ?? "s06", config?.palette ?? "p1")
+  } = useLayoutPalette(siteLayout, config?.palette ?? "p1")
+
+  const handleThemeToggle = useCallback(
+    (mode: ThemePref) => {
+      setThemePref(mode)
+      const curStudio = getStudioSkin(activeLayout)
+      if (!curStudio) return
+      const wantDark = mode === "dark" || (mode === "system" && (DARK_MQ?.matches ?? false))
+      if (curStudio.dark === wantDark) return
+      const siteStudio = getStudioSkin(siteLayout)
+      const fallbackLight: LayoutId = siteStudio && !siteStudio.dark ? siteLayout : "s317"
+      const fallbackDark: LayoutId = siteStudio && siteStudio.dark ? siteLayout : "s516"
+      selectLayout(wantDark ? fallbackDark : fallbackLight)
+    },
+    [activeLayout, selectLayout, setThemePref, siteLayout],
+  )
   const { nodes, incidents, error, closed, lastSyncedAt, syncDegraded, retryNow } = useNodes(!statusSlug)
 
   // Inject sanitized admin custom CSS cleanly via `<style id="leeprobe-custom-css">`
@@ -1515,7 +1533,7 @@ export function App() {
                   type="button"
                   title={tip}
                   aria-pressed={themePref === mode}
-                  onClick={() => setThemePref(mode)}
+                  onClick={() => handleThemeToggle(mode)}
                   className={cn(
                     "inline-flex h-full w-7 items-center justify-center rounded-md transition-all",
                     themePref === mode
@@ -2021,6 +2039,7 @@ export function App() {
         open={skinDrawerOpen}
         setOpen={setSkinDrawerOpen}
         activeLayout={activeLayout}
+        defaultLayout={siteLayout}
         isCustom={isCustomAppearance}
         onSelectLayout={selectLayout}
         onReset={resetAppearance}

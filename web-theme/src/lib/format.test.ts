@@ -836,7 +836,7 @@ describe("7x6 layout & palette engine, placeholder probe, customizable hover & s
     expect(allPaletteNames.size).toBe(42)
 
     const fallback = normalizeConfig({ layout: "unknown", palette: "p99" })
-    expect(fallback.layout).toBe("s06")
+    expect(fallback.layout).toBe("s317")
     expect(fallback.palette).toBe("p1")
   })
 
@@ -1081,14 +1081,14 @@ describe("7x6 layout & palette engine, placeholder probe, customizable hover & s
     expect(titles).toEqual(["布局主题与配色", "探测微条与假卡片", "悬浮浮窗内容", "背景与自定义样式"])
   })
 
-  it("registers all 14 final curated Studio Skins cleanly in config and theme.json without # numbers and with s06 as default", () => {
-    expect(DEFAULT_CONFIG.layout).toBe("s06")
+  it("registers all 14 final curated Studio Skins cleanly in config and theme.json without # numbers and with s317 as default", () => {
+    expect(DEFAULT_CONFIG.layout).toBe("s317")
     expect(STUDIO_SKINS).toHaveLength(14)
     expect(STUDIO_SKINS.map((s) => s.id)).toEqual([
+      "s317",
       "s06",
       "s43",
       "s256",
-      "s317",
       "s684",
       "s788",
       "s29",
@@ -1120,7 +1120,7 @@ describe("7x6 layout & palette engine, placeholder probe, customizable hover & s
     expect(isStudioSkin("s52")).toBe(false)
     expect(isStudioSkin("s1010")).toBe(false)
     expect(isStudioSkin("s1083")).toBe(false)
-    expect(normalizeConfig({ layout: "s1010" }).layout).toBe("s06")
+    expect(normalizeConfig({ layout: "s1010" }).layout).toBe("s317")
     expect(isStudioSkin("bento")).toBe(false)
     expect(getStudioSkin("bento")).toBeNull()
   })

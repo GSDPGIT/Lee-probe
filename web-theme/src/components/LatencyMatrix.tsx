@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "preact/hooks"
+import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks"
 import { api, type LatencyMatrixResponse, type MatrixCell, type Node } from "@/lib/api"
 import { CountryFlag } from "@/components/Badges"
 import { IconLock, IconRefresh } from "@/components/Icons"
@@ -54,25 +54,32 @@ export function LatencyMatrix({
   const [data, setData] = useState<LatencyMatrixResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [err, setErr] = useState("")
+  const reqSeqRef = useRef(0)
 
-  const fetchMatrix = useCallback((h: number) => {
-    setLoading(true)
+  const fetchMatrix = useCallback((h: number, silent = false) => {
+    const seq = ++reqSeqRef.current
+    if (!silent) setLoading(true)
     setErr("")
     api<LatencyMatrixResponse>(`/latency-matrix?hours=${h}`)
       .then((res) => {
+        if (seq !== reqSeqRef.current) return
         setData(res)
         setLoading(false)
       })
       .catch((e: Error) => {
+        if (seq !== reqSeqRef.current) return
         setErr(e.message)
         setLoading(false)
       })
   }, [])
 
   useEffect(() => {
-    fetchMatrix(hours)
-    const timer = setInterval(() => fetchMatrix(hours), 30_000)
-    return () => clearInterval(timer)
+    fetchMatrix(hours, false)
+    const timer = setInterval(() => fetchMatrix(hours, true), 30_000)
+    return () => {
+      reqSeqRef.current++
+      clearInterval(timer)
+    }
   }, [hours, fetchMatrix])
 
   const cellMap = useMemo(() => {
@@ -82,6 +89,19 @@ export function LatencyMatrix({
     }
     return map
   }, [data])
+
+  const monitoredNodes = useMemo(
+    () => nodes.filter((node) => Object.keys(cellMap.get(node.id) ?? {}).length > 0),
+    [nodes, cellMap],
+  )
+
+  const visibleTasks = useMemo(() => {
+    if (!data?.tasks.length || monitoredNodes.length === 0) return []
+    return data.tasks.filter((task) => {
+      const key = String(task.id)
+      return monitoredNodes.some((node) => Boolean(cellMap.get(node.id)?.[key]))
+    })
+  }, [data, monitoredNodes, cellMap])
 
   return (
     <div className="space-y-3">
@@ -147,15 +167,19 @@ export function LatencyMatrix({
         <div className="surface py-14 text-center text-sm text-muted-foreground">
           暂未配置探测任务，可在管理后台「探测任务」中添加三网 TCP / ICMP 或 HTTPS 服务监控。
         </div>
+      ) : monitoredNodes.length === 0 || visibleTasks.length === 0 ? (
+        <div className="surface py-14 text-center text-sm text-muted-foreground">
+          当前筛选节点暂未绑定探测任务，可在管理后台「探测任务」中为节点勾选监控项。
+        </div>
       ) : (
         <div className="surface overflow-x-auto">
           <table className="w-full border-collapse text-xs">
             <thead>
               <tr className="border-b border-border/80 bg-muted/35">
                 <th className="sticky left-0 z-10 bg-card/95 px-3.5 py-3 text-left font-semibold text-foreground backdrop-blur-xs">
-                  监控节点 ({nodes.length})
+                  监控节点 ({monitoredNodes.length})
                 </th>
-                {data.tasks.map((task) => (
+                {visibleTasks.map((task) => (
                   <th key={task.id} className="min-w-36 px-2.5 py-2.5 text-center align-top">
                     <div className="flex flex-col items-center gap-1">
                       <div className="flex items-center gap-1.5 font-semibold text-foreground">
@@ -209,7 +233,7 @@ export function LatencyMatrix({
               </tr>
             </thead>
             <tbody className="divide-y divide-border/60">
-              {nodes.map((node) => {
+              {monitoredNodes.map((node) => {
                 const cells = cellMap.get(node.id) ?? {}
                 const inMaint = isInMaintenance(node)
                 return (
@@ -233,7 +257,7 @@ export function LatencyMatrix({
                       </div>
                     </td>
 
-                    {data.tasks.map((task) => {
+                    {visibleTasks.map((task) => {
                       const c = cells[String(task.id)]
                       const hasValid = c && c.latest !== null && c.latest >= 0 && c.loss < 100
                       return (
@@ -255,7 +279,7 @@ export function LatencyMatrix({
                               {hasValid && c.jitter != null && c.jitter >= 0 && (
                                 <span className="text-[10px] opacity-75">±{Math.round(c.jitter)}</span>
                               )}
-                              {c.loss > 0 && hasValid && (
+                              {c.loss >= 0.05 && hasValid && (
                                 <span className="text-[10px] font-semibold opacity-90">· {c.loss.toFixed(1)}%</span>
                               )}
                             </div>

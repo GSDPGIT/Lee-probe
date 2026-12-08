@@ -195,7 +195,7 @@ const CURRENCIES = new Set<string>(["CNY", "USD", "EUR", "HKD", "JPY", "GBP"])
 export const MAX_CUSTOM_CSS_LEN = 16_384
 
 export const DEFAULT_CONFIG: ThemeConfig = {
-  layout: "s06",
+  layout: "s317",
   palette: "p1",
   skin: "aurora",
   show_summary: true,

@@ -565,7 +565,7 @@ assert.equal(cycleLabel("6m"), "6月")
 
   for (const [legacySkin, expected] of Object.entries(LEGACY_SKIN_MAP)) {
     const migrated = configValues(realFields, { skin: legacySkin })
-    assert.equal(migrated.layout, "s06", `legacy skin ${legacySkin} falls back to s06 when classic options are hidden`)
+    assert.equal(migrated.layout, "s317", `legacy skin ${legacySkin} falls back to s317 when classic options are hidden`)
     assert.equal(migrated.palette, expected.palette, `legacy skin ${legacySkin} palette`)
   }
   const explicitStudio = configValues(realFields, { skin: "cyber", layout: "s516" })

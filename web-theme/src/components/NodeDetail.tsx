@@ -232,7 +232,7 @@ export function NodeDetail({
           <button
             type="button"
             onClick={() => onShare(node)}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-brand to-[oklch(0.62_0.17_200)] px-3 py-1.5 text-xs font-medium text-white shadow-xs transition-opacity hover:opacity-92"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground shadow-xs transition-opacity hover:opacity-92"
           >
             <IconShare className="size-3.5" />
             {t("sharePoster")}
