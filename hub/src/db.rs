@@ -1088,7 +1088,7 @@ fn migrate(conn: &Connection, from: i64, keyring: &Keyring) -> Result<()> {
 ) WITHOUT ROWID;",
         )?;
     }
-    if from < 25 {
+    if from < 25 && !columns_of(&tx, "node")?.is_empty() {
         add_column(&tx, "node", "ip_rir_country TEXT NOT NULL DEFAULT ''")?;
     }
     if columns_of(&tx, "node")?.contains("token_hash") {

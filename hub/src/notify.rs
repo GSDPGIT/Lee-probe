@@ -3181,7 +3181,8 @@ mod tests {
         let n4 = sweep(&app, &mut watch, now + 90, 90).unwrap();
         assert_eq!(n4.len(), 1);
         assert_eq!(n4[0].event, "loss");
-        assert!(n4[0].message.contains("hk-main"));
-        assert!(!n4[0].message.contains("jp-test"));
+        assert_eq!(n4[0].node, "hk-main");
+        assert!(n4[0].title.contains("hk-main"));
+        assert!(!n4[0].title.contains("jp-test"));
     }
 }
