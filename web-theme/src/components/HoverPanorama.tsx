@@ -1,5 +1,5 @@
 import { useEffect, useState } from "preact/hooks"
-import { fetchNodeHistory, type HistoryResponse, type Node } from "@/lib/api"
+import { fetchNodeHistory, peekNodeHistory, type HistoryResponse, type Node } from "@/lib/api"
 import type { HoverPanoramaConfig, TargetCurrency } from "@/lib/config"
 import {
   carrierName,
@@ -91,16 +91,21 @@ export function HoverPanorama({
         : "metrics"
 
   const [hours, setHours] = useState(24)
-  const [state, setState] = useState<{ key: string; data: HistoryResponse | null; err: string }>({
-    key: "",
-    data: null,
-    err: "",
-  })
-
   const key = `${node.id}:${hours}:${historySeries}`
+  const cachedData = needsHistory ? peekNodeHistory(node.id, hours, historySeries, 480) : null
+  const [state, setState] = useState<{ key: string; data: HistoryResponse | null; err: string }>(() => ({
+    key: cachedData ? key : "",
+    data: cachedData,
+    err: "",
+  }))
 
   useEffect(() => {
     if (!needsHistory) return
+    const warm = peekNodeHistory(node.id, hours, historySeries, 480)
+    if (warm) {
+      setState({ key, data: warm, err: "" })
+      return
+    }
     let active = true
     fetchNodeHistory(node.id, hours, historySeries, 480)
       .then((res) => {
@@ -122,7 +127,8 @@ export function HoverPanorama({
     return () => window.removeEventListener("keydown", onKey)
   }, [onClose])
 
-  const loading = needsHistory && state.key !== key
+  const resolvedData = state.key === key ? state.data : cachedData
+  const loading = needsHistory && resolvedData === null && state.key !== key
   const m = node.online ? node.metrics : null
   const base = baseOf(node)
   const routes = m?.routes ?? []
@@ -354,12 +360,12 @@ export function HoverPanorama({
             <div className="rounded-lg border border-danger/25 bg-danger/5 py-6 text-center text-xs text-danger">
               读取历史监控数据失败：{state.err}
             </div>
-          ) : state.data ? (
+          ) : resolvedData ? (
             <>
               {hoverConfig.hover_show_resources &&
-                (state.data.metrics.length > 0 ? (
+                (resolvedData.metrics.length > 0 ? (
                   <ResourceCharts
-                    points={state.data.metrics}
+                    points={resolvedData.metrics}
                     hours={hours}
                     memTotal={node.mem_total}
                     diskTotal={node.disk_total}
@@ -372,10 +378,10 @@ export function HoverPanorama({
                 ))}
               {hoverConfig.hover_show_latency && (
                 <LatencyChart
-                  ping={state.data.ping}
-                  probes={state.data.probes}
-                  loss={state.data.loss}
-                  probeMeta={state.data.probe_meta}
+                  ping={resolvedData.ping}
+                  probes={resolvedData.probes}
+                  loss={resolvedData.loss}
+                  probeMeta={resolvedData.probe_meta}
                   hours={hours}
                   compact
                   embedded

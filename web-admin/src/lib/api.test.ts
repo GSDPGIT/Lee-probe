@@ -565,12 +565,12 @@ assert.equal(cycleLabel("6m"), "6月")
 
   for (const [legacySkin, expected] of Object.entries(LEGACY_SKIN_MAP)) {
     const migrated = configValues(realFields, { skin: legacySkin })
-    assert.equal(migrated.layout, expected.layout, `legacy skin ${legacySkin} layout`)
+    assert.equal(migrated.layout, "s06", `legacy skin ${legacySkin} falls back to s06 when classic options are hidden`)
     assert.equal(migrated.palette, expected.palette, `legacy skin ${legacySkin} palette`)
   }
-  const explicitOverridesSkin = configValues(realFields, { skin: "cyber", layout: "glass" })
-  assert.equal(explicitOverridesSkin.layout, "glass")
-  assert.equal(explicitOverridesSkin.palette, "p1")
+  const explicitStudio = configValues(realFields, { skin: "cyber", layout: "s516" })
+  assert.equal(explicitStudio.layout, "s516")
+  assert.equal(explicitStudio.palette, "p1")
 
   const defaults = Object.fromEntries(realFields.map((f) => [f.key, f.default]))
   assert.deepEqual(configOverrides(realFields, { skin: "cyber" }, defaults), {})

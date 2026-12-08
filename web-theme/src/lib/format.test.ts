@@ -1071,72 +1071,31 @@ describe("7x6 layout & palette engine, placeholder probe, customizable hover & s
     expect(titles).toEqual(["布局主题与配色", "探测微条与假卡片", "悬浮浮窗内容", "背景与自定义样式"])
   })
 
-  it("registers all 56 curated Studio Skins cleanly in config and theme.json with s06 as default", () => {
+  it("registers all 14 final curated Studio Skins cleanly in config and theme.json without # numbers and with s06 as default", () => {
     expect(DEFAULT_CONFIG.layout).toBe("s06")
-    expect(STUDIO_SKINS).toHaveLength(56)
+    expect(STUDIO_SKINS).toHaveLength(14)
     expect(STUDIO_SKINS.map((s) => s.id)).toEqual([
       "s06",
       "s43",
-      "s29",
-      "s52",
-      "s94",
-      "s97",
-      "s129",
-      "s159",
-      "s201",
       "s256",
-      "s310",
-      "s313",
       "s317",
-      "s321",
+      "s684",
+      "s788",
+      "s29",
+      "s94",
       "s356",
       "s374",
       "s396",
-      "s401",
-      "s437",
-      "s475",
       "s495",
-      "s506",
       "s516",
-      "s517",
-      "s518",
-      "s520",
       "s537",
-      "s547",
-      "s556",
-      "s567",
-      "s570",
-      "s587",
-      "s602",
-      "s604",
-      "s605",
-      "s613",
-      "s619",
-      "s621",
-      "s624",
-      "s634",
-      "s636",
-      "s645",
-      "s646",
-      "s647",
-      "s684",
-      "s723",
-      "s727",
-      "s730",
-      "s737",
-      "s739",
-      "s742",
-      "s787",
-      "s788",
-      "s1010",
-      "s1024",
-      "s1083",
     ])
 
     const layoutField = themeManifest.config.find((entry) => "key" in entry && entry.key === "layout")
     expect(layoutField).toBeDefined()
     const options =
       layoutField && "options" in layoutField && Array.isArray(layoutField.options) ? layoutField.options : []
+    expect(options).toHaveLength(14)
     const optionValues = new Set(options.map((o) => o.value))
 
     for (const skin of STUDIO_SKINS) {
@@ -1144,8 +1103,14 @@ describe("7x6 layout & palette engine, placeholder probe, customizable hover & s
       expect(getStudioSkin(skin.id)).toBe(skin)
       expect(optionValues.has(skin.id)).toBe(true)
       expect(normalizeConfig({ layout: skin.id }).layout).toBe(skin.id)
+      expect(skin.num.includes("#")).toBe(false)
+      expect(skin.name.includes("#")).toBe(false)
+      expect(skin.shortName.includes("#")).toBe(false)
     }
-    expect(isStudioSkin("s61")).toBe(false)
+    expect(isStudioSkin("s52")).toBe(false)
+    expect(isStudioSkin("s1010")).toBe(false)
+    expect(isStudioSkin("s1083")).toBe(false)
+    expect(normalizeConfig({ layout: "s1010" }).layout).toBe("s06")
     expect(isStudioSkin("bento")).toBe(false)
     expect(getStudioSkin("bento")).toBeNull()
   })

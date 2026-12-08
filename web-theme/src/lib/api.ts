@@ -257,9 +257,23 @@ export async function apiPost<T>(path: string, body: unknown): Promise<T> {
 
 type HistoryCacheEntry = { at: number; data: HistoryResponse }
 const historyCache = new Map<string, HistoryCacheEntry>()
-const HISTORY_TTL_MS = 60_000
+const historyInFlight = new Map<string, Promise<HistoryResponse>>()
+const HISTORY_TTL_MS = 90_000
 
-/** Cached per-node history fetcher (60s TTL, max 40 entries) for instant hover & table expansions. */
+/** Synchronously reads fresh cached history so hover popovers render charts on frame 0 with zero flicker. */
+export function peekNodeHistory(
+  nodeId: number,
+  hours: number,
+  series: "all" | "metrics" | "ping" = "all",
+  points = 480,
+): HistoryResponse | null {
+  const key = `${nodeId}:${hours}:${series}:${points}`
+  const hit = historyCache.get(key)
+  if (hit && Date.now() - hit.at < HISTORY_TTL_MS) return hit.data
+  return null
+}
+
+/** Cached & deduplicated per-node history fetcher (90s TTL, max 80 entries) for instant hover & table expansions. */
 export async function fetchNodeHistory(
   nodeId: number,
   hours: number,
@@ -272,15 +286,24 @@ export async function fetchNodeHistory(
   if (!force) {
     const hit = historyCache.get(key)
     if (hit && now - hit.at < HISTORY_TTL_MS) return hit.data
+    const pending = historyInFlight.get(key)
+    if (pending) return pending
   }
   const seriesParam = series === "metrics" ? "&series=metrics" : series === "ping" ? "&series=ping" : ""
-  const data = await api<HistoryResponse>(`/nodes/${nodeId}/metrics?hours=${hours}&points=${points}${seriesParam}`)
-  historyCache.set(key, { at: now, data })
-  if (historyCache.size > 40) {
-    const oldest = historyCache.keys().next().value
-    if (oldest !== undefined) historyCache.delete(oldest)
-  }
-  return data
+  const req = api<HistoryResponse>(`/nodes/${nodeId}/metrics?hours=${hours}&points=${points}${seriesParam}`)
+    .then((data) => {
+      historyCache.set(key, { at: Date.now(), data })
+      if (historyCache.size > 80) {
+        const oldest = historyCache.keys().next().value
+        if (oldest !== undefined) historyCache.delete(oldest)
+      }
+      return data
+    })
+    .finally(() => {
+      historyInFlight.delete(key)
+    })
+  historyInFlight.set(key, req)
+  return req
 }
 
 export function normalizeFocusProbes(raw: unknown): FocusProbesMap {

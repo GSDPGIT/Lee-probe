@@ -102,16 +102,15 @@ export function Summary({
   const dashOffset = circ * (1 - onlinePct / 100)
 
   const studioSkin = getStudioSkin(layout)
-  const isEditorial = layout === "editorial" || studioSkin?.arch === "linear-cell"
+  const isEditorial = layout === "editorial"
   const isTerminal = layout === "terminal" || studioSkin?.arch === "terminal-hud"
-  const isNezha = layout === "nezha" || studioSkin?.arch === "noc-rail"
+  const isNezha = layout === "nezha"
   const isQuitaview = layout === "quitaview" || studioSkin?.arch === "blade-wide"
   const isRound =
     layout === "komari" ||
     layout === "glass" ||
     studioSkin?.arch === "capsule-rings" ||
-    studioSkin?.arch === "capsule-bars" ||
-    studioSkin?.arch === "vision-glass"
+    studioSkin?.arch === "capsule-bars"
 
   const cardClass = (accentRail?: string) =>
     cn(
