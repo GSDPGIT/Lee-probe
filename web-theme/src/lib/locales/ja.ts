@@ -48,6 +48,9 @@ export const JA_DICT: I18nDict = {
 
   all: "すべて",
   ungrouped: "未分類",
+  groupByGroup: "グループ",
+  groupByRegion: "地域別",
+  unknownRegion: "その他",
   searchPlaceholder: "ノード・回線・解锁を検索…",
   online: "稼働中",
   offline: "オフライン",

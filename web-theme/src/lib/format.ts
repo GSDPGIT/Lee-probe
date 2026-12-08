@@ -453,6 +453,82 @@ export function fleetParts(
   return parts.length > 0 ? parts : ["全部在线"]
 }
 
+const REGION_NAMES_ZH: Record<string, string> = {
+  HK: "香港",
+  TW: "台湾",
+  MO: "澳门",
+  CN: "中国",
+  JP: "日本",
+  SG: "新加坡",
+  KR: "韩国",
+  US: "美国",
+  GB: "英国",
+  UK: "英国",
+  DE: "德国",
+  NL: "荷兰",
+  FR: "法国",
+  CA: "加拿大",
+  AU: "澳大利亚",
+  RU: "俄罗斯",
+  IN: "印度",
+  MY: "马来西亚",
+  TH: "泰国",
+  VN: "越南",
+  PH: "菲律宾",
+  ID: "印度尼西亚",
+  TR: "土耳其",
+  CH: "瑞士",
+  SE: "瑞典",
+  FI: "芬兰",
+  NO: "挪威",
+  LU: "卢森堡",
+  IE: "爱尔兰",
+  PL: "波兰",
+  IT: "意大利",
+  ES: "西班牙",
+  BR: "巴西",
+  AE: "阿联酋",
+  ZA: "南非",
+}
+
+let regionDisplayNamesCache: Record<string, Intl.DisplayNames | null> = {}
+
+/** Normalize ISO country code for region grouping (`UK` -> `GB`). */
+export function normalizeRegionCode(code?: string | null): string {
+  const norm = (code ?? "").trim().toUpperCase()
+  return norm === "UK" ? "GB" : norm
+}
+
+/** Convert an ISO 3166-1 alpha-2 country code (e.g. "HK", "JP") to a localized display name. */
+export function countryDisplayName(code?: string | null, lang = "zh-CN"): string {
+  const norm = normalizeRegionCode(code)
+  if (!norm) {
+    if (lang.startsWith("en")) return "Other"
+    if (lang.startsWith("ja")) return "その他"
+    return "未知地区"
+  }
+  if (lang.startsWith("zh") && REGION_NAMES_ZH[norm]) return REGION_NAMES_ZH[norm]
+  if (/^[A-Z]{2}$/.test(norm)) {
+    if (!(lang in regionDisplayNamesCache)) {
+      try {
+        regionDisplayNamesCache[lang] =
+          typeof Intl !== "undefined" && typeof Intl.DisplayNames === "function"
+            ? new Intl.DisplayNames([lang], { type: "region" })
+            : null
+      } catch {
+        regionDisplayNamesCache[lang] = null
+      }
+    }
+    try {
+      const resolved = regionDisplayNamesCache[lang]?.of(norm)
+      if (resolved && resolved !== norm) return resolved
+    } catch {
+      // Ignore single-code lookup errors without disabling the cached formatter.
+    }
+  }
+  return lang.startsWith("zh") ? (REGION_NAMES_ZH[norm] ?? norm) : norm
+}
+
 export function sinceSeen(node: { last_seen: number; last_seen_ago?: number | null }): number {
   if (node.last_seen_ago !== undefined) return node.last_seen_ago ?? 0
   return node.last_seen ? Math.max(0, Date.now() / 1000 - node.last_seen) : 0

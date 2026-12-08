@@ -360,7 +360,7 @@ function GitopsFold() {
   return (
     <AdvancedFold
       title="声明式配置 GitOps (YAML / JSON 导入导出)"
-      summary="将拨测任务、域名巡检、心跳看门狗、分身状态页与节点元数据导出为版本化代码，支持一键幂等同步"
+      summary="将外观主题配置、拨测任务、域名巡检、心跳看门狗、分身状态页与节点分组元数据脱敏导出（零密钥），支持一键幂等同步"
       badge={<Badge variant="outline" className="font-mono text-[10px] font-normal">YAML / JSON</Badge>}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">

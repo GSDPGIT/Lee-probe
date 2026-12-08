@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest"
-import { computeRowAverage, sortMatrixNodes } from "@/components/LatencyMatrix"
+import {
+  classifyMatrixTask,
+  computeDegradationHighlights,
+  computeNodeHealth,
+  computeRowAverage,
+  sortMatrixNodes,
+} from "@/components/LatencyMatrix"
 import { createElement } from "preact"
 import {
   applyWsFrame,
@@ -56,6 +62,7 @@ import {
   bytes,
   compactBytes,
   convertCurrency,
+  countryDisplayName,
   cpuName,
   cycle,
   cycleMonths,
@@ -1294,5 +1301,65 @@ describe("latency matrix row average & sorting", () => {
     expect(sortMatrixNodes(nodes, cellMap, [10, 20], "avg", "desc").map((n) => n.id)).toEqual([3, 2, 1])
     // Default keeps original order
     expect(sortMatrixNodes(nodes, cellMap, [10, 20], "default", "asc").map((n) => n.id)).toEqual([1, 2, 3])
+  })
+
+  it("classifies matrix tasks into carrier/AI categories accurately", () => {
+    expect(classifyMatrixTask({ name: "广西电信", kind: "tcp" })).toBe("ct")
+    expect(classifyMatrixTask({ name: "CN2 GIA Probe", kind: "icmp" })).toBe("ct")
+    expect(classifyMatrixTask({ name: "陕西联通", kind: "tcp" })).toBe("cu")
+    expect(classifyMatrixTask({ name: "AS9929 Backhaul", kind: "tcp" })).toBe("cu")
+    expect(classifyMatrixTask({ name: "广东移动", kind: "tcp" })).toBe("cm")
+    expect(classifyMatrixTask({ name: "CMIN2 Edge", kind: "tcp" })).toBe("cm")
+    expect(classifyMatrixTask({ name: "OpenAI API", kind: "http" })).toBe("ai")
+    expect(classifyMatrixTask({ name: "Custom DNS", kind: "tcp" })).toBe("other")
+  })
+
+  it("computes deterministic 0-100 node health scores, degradation top 3, and health sorting", () => {
+    const h1 = computeNodeHealth(cellMap.get(1), [10, 20])!
+    const h2 = computeNodeHealth(cellMap.get(2), [10, 20])!
+    const h3 = computeNodeHealth(cellMap.get(3), [10, 20])!
+    expect(h1.score).toBeGreaterThan(h2.score)
+    expect(h2.score).toBeGreaterThan(h3.score)
+    expect(h3.score).toBeLessThan(50)
+    expect(computeNodeHealth({ "10": { latest: -1, avg: null, loss: 100, jitter: null } }, [10])?.score).toBe(0)
+
+    expect(sortMatrixNodes(nodes, cellMap, [10, 20], "health", "desc").map((n) => n.id)).toEqual([1, 2, 3])
+    expect(sortMatrixNodes(nodes, cellMap, [10, 20], "health", "asc").map((n) => n.id)).toEqual([3, 2, 1])
+
+    const namedNodes = [
+      { id: 1, name: "HK" },
+      { id: 2, name: "US" },
+      { id: 3, name: "Broken" },
+      { id: 4, name: "Jittery" },
+    ]
+    const extMap = new Map(cellMap)
+    extMap.set(4, {
+      "10": { latest: 90, avg: 95, loss: 0, jitter: 28 },
+      "20": { latest: 110, avg: 115, loss: 0, jitter: 16 },
+    })
+    const hl = computeDegradationHighlights(namedNodes, extMap, [10, 20])
+    const h4 = computeNodeHealth(extMap.get(4), [10, 20])!
+    expect(hl.fleetAvgScore).toBe(Math.round((h1.score + h2.score + h3.score + h4.score) / 4))
+    expect(hl.topLoss[0].node.id).toBe(3)
+    expect(hl.topJitter).toHaveLength(1)
+    expect(hl.topJitter[0].node.id).toBe(4)
+  })
+
+  it("resolves country display names cleanly for common regions and fallbacks", () => {
+    expect(countryDisplayName("hk")).toBe("香港")
+    expect(countryDisplayName(" JP ")).toBe("日本")
+    expect(countryDisplayName("US")).toBe("美国")
+    expect(countryDisplayName("UK")).toBe("英国")
+    expect(countryDisplayName("US", "en-US")).not.toBe("美国")
+    expect(countryDisplayName("", "en-US")).toBe("Other")
+    expect(countryDisplayName("")).toBe("未知地区")
+    expect(countryDisplayName(undefined)).toBe("未知地区")
+    // Non-finite values in matrix cells never poison health score with NaN
+    const nanHealth = computeNodeHealth(
+      { "10": { latest: Number.POSITIVE_INFINITY, avg: Number.NaN, loss: Number.NaN, jitter: Number.POSITIVE_INFINITY } },
+      [10],
+    )!
+    expect(Number.isFinite(nanHealth.score)).toBe(true)
+    expect(nanHealth.score).toBe(0)
   })
 })

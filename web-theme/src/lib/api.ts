@@ -372,7 +372,9 @@ export const speedHistory = new Map<string | null, { rx: number; tx: number }[]>
 export function sample(nodes: Node[]) {
   const totals = new Map<string | null, { rx: number; tx: number }>()
   for (const n of nodes) {
-    for (const key of [null, n.group ?? ""]) {
+    const rawCode = (n.country ?? "").trim().toUpperCase()
+    const regionKey = `__region:${rawCode === "UK" ? "GB" : rawCode}`
+    for (const key of [null, n.group ?? "", regionKey]) {
       const total = totals.get(key) ?? { rx: 0, tx: 0 }
       if (n.online && n.metrics) {
         total.rx += n.metrics.net_rx

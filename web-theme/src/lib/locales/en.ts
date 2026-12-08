@@ -48,6 +48,9 @@ export const EN_DICT: I18nDict = {
 
   all: "All",
   ungrouped: "Ungrouped",
+  groupByGroup: "Groups",
+  groupByRegion: "Regions",
+  unknownRegion: "Other",
   searchPlaceholder: "Search nodes, routes, unlocks…",
   online: "Online",
   offline: "Offline",

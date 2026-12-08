@@ -11,7 +11,19 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch"
 
 import { ConfirmDialog, Field, Help, OptionRow, TEXT_BOX } from "@/components/common"
-import { api, type ConfigField, configFields, configForm, configOverrides, configSections, configValues, fits, upload } from "@/lib/api"
+import {
+  api,
+  buildSanitizedThemePreset,
+  type ConfigField,
+  configFields,
+  configForm,
+  configOverrides,
+  configSections,
+  configValues,
+  fits,
+  parseThemePresetImport,
+  upload,
+} from "@/lib/api"
 
 type Theme = {
   name: string
@@ -136,7 +148,51 @@ function ThemeSettings({ theme, saved, onClose }: {
   // a value, publicly readable, left by a field the theme has since removed.
   const [base, setBase] = useState(saved)
   const [saving, setSaving] = useState(false)
+  const presetPicker = useRef<HTMLInputElement>(null)
   const set = (key: string, value: unknown) => setValues((old) => ({ ...old, [key]: value }))
+
+  function exportPreset() {
+    const preset = buildSanitizedThemePreset(theme.short, fields, values)
+    const blob = new Blob([JSON.stringify(preset, null, 2)], { type: "application/json;charset=utf-8" })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement("a")
+    a.href = url
+    a.download = `lee-probe-theme-${theme.short}.json`
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(url), 5000)
+    toast.success("已导出脱敏主题外观 JSON（不含任何密钥）")
+  }
+
+  function importPreset(file: File) {
+    if (file.size > 64 * 1024) {
+      toast.error("配置文件体积超过 64 KiB 上限")
+      return
+    }
+    file
+      .text()
+      .then((txt) => {
+        const res = parseThemePresetImport(txt, fields, values)
+        if (!res.ok) {
+          toast.error(res.error)
+          return
+        }
+        const normalized = { ...res.values }
+        for (const f of fields) {
+          if (
+            NON_EMPTY_STRING_KEYS.has(f.key) &&
+            typeof normalized[f.key] === "string" &&
+            !(normalized[f.key] as string).trim()
+          ) {
+            normalized[f.key] = f.default
+          }
+        }
+        setValues(normalized)
+        if (res.fullReset) setBase({})
+        const extra = res.ignoredKeys.length > 0 ? `（已自动忽略 ${res.ignoredKeys.length} 个未声明字段）` : ""
+        toast.success(`已载入 ${res.appliedCount} 项外观配置${extra}，点击「保存」生效`)
+      })
+      .catch(() => toast.error("读取配置文件失败"))
+  }
   const label = (field: ConfigField) => field.label || field.key
   // A number box holds its text while being edited; an empty one holds no
   // number, where Number("") would read as 0.
@@ -316,11 +372,11 @@ function ThemeSettings({ theme, saved, onClose }: {
           </div>
           {/* One row on a phone as well: stacked, the three buttons would take a
               third of the height the fields have. */}
-          <DialogFooter className="flex-row items-center border-t pt-4">
+          <DialogFooter className="flex-row flex-wrap items-center gap-1.5 border-t pt-4">
             <Button
               type="button"
               variant="ghost"
-              className="mr-auto"
+              size="sm"
               onClick={() => {
                 setValues(Object.fromEntries(fields.map((f) => [f.key, f.default])))
                 setBase({})
@@ -328,6 +384,30 @@ function ThemeSettings({ theme, saved, onClose }: {
             >
               {paged ? "全部恢复默认" : "恢复默认"}
             </Button>
+            <Button type="button" variant="outline" size="sm" onClick={exportPreset} title="导出脱敏外观配置 JSON（不含密码/密钥）">
+              <Download className="size-3.5" /> 导出 JSON
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="mr-auto"
+              onClick={() => presetPicker.current?.click()}
+              title="导入主题外观 JSON 或 GitOps JSON"
+            >
+              <Upload className="size-3.5" /> 导入 JSON
+            </Button>
+            <input
+              ref={presetPicker}
+              type="file"
+              accept=".json,application/json"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0]
+                e.target.value = ""
+                if (file) importPreset(file)
+              }}
+            />
             <Button type="button" variant="ghost" onClick={onClose}>取消</Button>
             <Button type="submit" disabled={saving}>保存</Button>
           </DialogFooter>

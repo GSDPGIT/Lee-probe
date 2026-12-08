@@ -71,8 +71,13 @@ export function Update({ versions, reload, nodes, site, refusal }: {
   const [saving, setSaving] = useState(false)
   const [platform, setPlatform] = useState<CommandPlatform>("unix")
   if (!versions) return null
+  const reported = nodes.filter((n) => Boolean(n.agent_version))
+  const pendingCount = nodes.length - reported.length
   const outdated = outdatedAgents(nodes, versions.agent_latest)
   const offline = outdated.filter((n) => !n.online).length
+  const onlineOutdated = outdated.length - offline
+  const upToDate = Math.max(0, reported.length - outdated.length)
+  const upToDatePct = reported.length > 0 ? Math.round((upToDate / reported.length) * 100) : 100
   const upgrade = refusal ? "" : upgradeCommand(site, platform)
   const unreachable = !versions.hub_latest && !versions.agent_latest
 
@@ -126,6 +131,32 @@ export function Update({ versions, reload, nodes, site, refusal }: {
               : "查不到版本"}
           </span>
         </div>
+        {versions.agent_latest && reported.length > 0 && (
+          <div className="space-y-1.5">
+            <div className="tnum flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+              <span>
+                升级进度：<strong className="font-medium text-foreground">{upToDate}/{reported.length}</strong> 台已最新 ({upToDatePct}%)
+                {pendingCount > 0 ? ` · ${pendingCount} 台未接入` : ""}
+              </span>
+              {outdated.length > 0 && (
+                <span>
+                  在线待升 {onlineOutdated} 台{offline > 0 ? ` · 离线 ${offline} 台` : ""}
+                </span>
+              )}
+            </div>
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+              <div
+                className="h-full rounded-full bg-emerald-500 transition-all duration-300"
+                style={{ width: `${upToDatePct}%` }}
+              />
+            </div>
+            {outdated.length > 0 && (
+              <p className="text-[11px] text-muted-foreground">
+                升级至最新版 agent 后可解锁 <code className="rounded bg-muted px-1 py-0.5 font-mono text-[10px]">reprobe</code> 立即重测与 Ed25519 签名远程自升级能力。
+              </p>
+            )}
+          </div>
+        )}
         {/* Also where the lookup failed: the command does not depend on it, and a
             hub that fetches agents through the GitHub proxy cannot read tags. */}
         {(outdated.length > 0 || !versions.agent_latest) && (

@@ -23,11 +23,14 @@ import {
   deleteDomainWatch,
   deletePushMonitor,
   type DomainWatch,
+  fetchLatencyMatrix,
   inGroup,
   isDomesticOrHkNode,
+  type LatencyMatrixResponse,
   listDomainWatches,
   listPushMonitors,
   type Node,
+  summarizeLatencyHealth,
   type PingKind,
   type PingTask,
   type PushMonitor,
@@ -1711,25 +1714,41 @@ export function Ping({
       ? tabChoice.value
       : initialTab
   const [tasks, setTasks] = useState<PingTask[] | null>(null)
+  const [matrix24h, setMatrix24h] = useState<LatencyMatrixResponse | null>(null)
   const [loading, setLoading] = useState(false)
   const [editing, setEditing] = useState<Partial<PingTask> | null>(null)
   const [deleting, setDeleting] = useState<PingTask | null>(null)
   const [removing, setRemoving] = useState(false)
   const [view, setView] = useState<"task" | "node">("task")
+  const loadSeqRef = useRef(0)
 
   const pickTab = (next: "probe" | "path") => {
     setTabChoice({ base: initialTab, value: next })
     onTabChange?.(next)
   }
 
-  const load = () =>
-    api<{ tasks: PingTask[] }>("/ping-tasks")
-      .then((d) => setTasks(d.tasks))
+  const load = () => {
+    const seq = ++loadSeqRef.current
+    void fetchLatencyMatrix(24)
+      .then((res) => {
+        if (seq === loadSeqRef.current) setMatrix24h(res)
+      })
+      .catch(() => {})
+    return api<{ tasks: PingTask[] }>("/ping-tasks")
+      .then((d) => {
+        if (seq === loadSeqRef.current) setTasks(d.tasks)
+      })
       .catch((e: Error) => {
+        if (seq !== loadSeqRef.current) return
         toast.error(e.message)
         setTasks((prev) => prev ?? [])
       })
-      .finally(() => setLoading(false))
+      .finally(() => {
+        if (seq === loadSeqRef.current) setLoading(false)
+      })
+  }
+
+  const healthSummary = useMemo(() => summarizeLatencyHealth(nodes, matrix24h), [nodes, matrix24h])
 
   const manualRefresh = () => {
     setLoading(true)
@@ -1738,6 +1757,9 @@ export function Ping({
 
   useEffect(() => {
     load()
+    return () => {
+      loadSeqRef.current++
+    }
   }, [nodes.length])
 
   const drag = useDragOrder(tasks ?? [], "ping-tasks", load)
@@ -1780,6 +1802,106 @@ export function Ping({
         </Suspense>
       ) : tasks ? (
         <>
+          {tasks.length > 0 && healthSummary.items.length > 0 && healthSummary.fleetAvgScore !== null && (
+            <Card className="gap-3 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <HeartPulse className="size-4 text-primary" />
+                  <h3 className="text-sm font-medium">24h 线路健康评分与劣化预警</h3>
+                  <Badge
+                    variant="secondary"
+                    className={`tnum font-semibold ${
+                      healthSummary.fleetAvgScore >= 85
+                        ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                        : healthSummary.fleetAvgScore >= 65
+                          ? "bg-sky-500/15 text-sky-700 dark:text-sky-300"
+                          : healthSummary.fleetAvgScore >= 45
+                            ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                            : "bg-destructive/15 text-destructive"
+                    }`}
+                  >
+                    全网均分 {healthSummary.fleetAvgScore}
+                  </Badge>
+                </div>
+                <div className="flex flex-wrap items-center gap-1" title="各节点 24h 健康热力条（点击切换按节点查看）">
+                  {healthSummary.items.map(({ node, health }) => (
+                    <button
+                      key={node.id}
+                      type="button"
+                      onClick={() => setView("node")}
+                      title={`${node.name} · 健康分 ${health.score}/100${health.avgMs !== null ? ` · 均延迟 ${Math.round(health.avgMs)}ms` : " · 全超时"} · 抖动 ±${Math.round(health.avgJitter)}ms · 丢包 ${health.avgLoss.toFixed(1)}%`}
+                      className={`h-4 w-2.5 rounded-[3px] transition-transform hover:scale-125 ${
+                        health.score >= 85
+                          ? "bg-emerald-500"
+                          : health.score >= 65
+                            ? "bg-sky-500"
+                            : health.score >= 45
+                              ? "bg-amber-500"
+                              : "bg-destructive"
+                      }`}
+                      aria-label={`${node.name} 健康分 ${health.score}`}
+                    />
+                  ))}
+                </div>
+              </div>
+              {(healthSummary.lowestScore.length > 0 ||
+                healthSummary.topJitter.length > 0 ||
+                healthSummary.topLoss.length > 0) && (
+                <div className="grid gap-2 border-t pt-2.5 text-xs sm:grid-cols-3">
+                  <div className="space-y-1">
+                    <div className="text-[11px] font-medium text-muted-foreground">健康分最低 Top 3</div>
+                    {healthSummary.lowestScore.length > 0 ? (
+                      <div className="flex flex-wrap gap-1.5">
+                        {healthSummary.lowestScore.map(({ node, health }) => (
+                          <Badge key={`low-${node.id}`} variant="secondary" className="tnum font-normal">
+                            {node.name} · {health.score}分
+                          </Badge>
+                        ))}
+                      </div>
+                    ) : (
+                      <span className="text-[11px] text-emerald-600 dark:text-emerald-400">全部节点表现良好 (≥85)</span>
+                    )}
+                  </div>
+                  <div className="space-y-1">
+                    <div className="text-[11px] font-medium text-muted-foreground">抖动最大 Top 3</div>
+                    {healthSummary.topJitter.length > 0 ? (
+                      <div className="flex flex-wrap gap-1.5">
+                        {healthSummary.topJitter.map(({ node, health }) => (
+                          <Badge
+                            key={`jit-${node.id}`}
+                            variant="secondary"
+                            className="tnum bg-amber-500/12 font-normal text-amber-700 dark:text-amber-300"
+                          >
+                            {node.name} · ±{Math.round(health.avgJitter)}ms
+                          </Badge>
+                        ))}
+                      </div>
+                    ) : (
+                      <span className="text-[11px] text-muted-foreground">暂无明显抖动 (&lt;5ms)</span>
+                    )}
+                  </div>
+                  <div className="space-y-1">
+                    <div className="text-[11px] font-medium text-muted-foreground">丢包偏高 Top 3</div>
+                    {healthSummary.topLoss.length > 0 ? (
+                      <div className="flex flex-wrap gap-1.5">
+                        {healthSummary.topLoss.map(({ node, health }) => (
+                          <Badge
+                            key={`loss-${node.id}`}
+                            variant="secondary"
+                            className="tnum bg-destructive/12 font-normal text-destructive"
+                          >
+                            {node.name} · {health.avgLoss.toFixed(1)}%
+                          </Badge>
+                        ))}
+                      </div>
+                    ) : (
+                      <span className="text-[11px] text-muted-foreground">暂无异常丢包 (&lt;0.5%)</span>
+                    )}
+                  </div>
+                </div>
+              )}
+            </Card>
+          )}
           <div className="flex flex-wrap items-center justify-between gap-2">
         <Segments
           label="视图"

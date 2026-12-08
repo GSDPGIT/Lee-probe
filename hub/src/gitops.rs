@@ -22,6 +22,8 @@ use crate::db::{Db, Node, NodePatch, PingTask, PushMonitorInput};
 pub struct GitOpsConfig {
     #[serde(default = "default_version")]
     pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme_config: Option<Map<String, Value>>,
     #[serde(default)]
     pub nodes: Vec<GitOpsNode>,
     #[serde(default)]
@@ -32,6 +34,137 @@ pub struct GitOpsConfig {
     pub push_monitors: Vec<GitOpsPushMonitor>,
     #[serde(default)]
     pub status_pages: Vec<GitOpsStatusPage>,
+}
+
+/// Strictly allowlisted public appearance keys for sanitized theme export/import
+/// (guarantees zero credentials, tokens, webhook URLs, or private IPs leak).
+const ALLOWED_THEME_KEYS: &[&str] = &[
+    "layout",
+    "palette",
+    "skin",
+    "show_summary",
+    "default_view",
+    "show_billing",
+    "card_show_routes",
+    "card_show_unlocks",
+    "target_currency",
+    "probe_strip_bars",
+    "push_strip_bars",
+    "probe_placeholder_enabled",
+    "probe_placeholder_title",
+    "probe_placeholder_label",
+    "probe_placeholder_color",
+    "show_sla",
+    "sla_style",
+    "sla_strip_bars",
+    "hover_enabled",
+    "hover_show_latency",
+    "hover_show_routes",
+    "hover_show_unlocks",
+    "hover_show_resources",
+    "hover_show_hardware",
+    "hover_show_traffic",
+    "hover_show_containers",
+    "hover_show_alerts",
+    "hover_show_billing",
+    "hover_show_tags",
+    "notice",
+    "wallpaper_url",
+    "wallpaper_blur",
+    "card_opacity",
+    "custom_css",
+];
+
+fn valid_theme_wallpaper_url(raw: &str) -> bool {
+    let u = raw.trim();
+    if u.is_empty() {
+        return true;
+    }
+    if u.len() > 1024 {
+        return false;
+    }
+    if u.chars().any(|c| {
+        c.is_control()
+            || c.is_whitespace()
+            || matches!(c, '"' | '\'' | '(' | ')' | '\\' | '@' | '<' | '>' | ';')
+    }) {
+        return false;
+    }
+    if let Some(rest) = u.strip_prefix("https://") {
+        let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+        return !host.is_empty() && !host.starts_with('.') && !host.ends_with('.');
+    }
+    u.starts_with('/') && !u.starts_with("//")
+}
+
+fn has_unsafe_custom_css(s: &str) -> bool {
+    if s.len() > 16_384 || s.contains('<') || s.contains('\0') {
+        return true;
+    }
+    let lower = s.to_ascii_lowercase();
+    [
+        "@import",
+        "@charset",
+        "javascript:",
+        "vbscript:",
+        "expression(",
+        "-moz-binding",
+        "behavior:",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+fn sanitize_theme_config(raw: &Map<String, Value>, strict: bool) -> Result<Map<String, Value>> {
+    let mut out = Map::new();
+    for (k, v) in raw {
+        if !ALLOWED_THEME_KEYS.contains(&k.as_str()) {
+            continue;
+        }
+        match v {
+            Value::Bool(_) => {
+                out.insert(k.clone(), v.clone());
+            }
+            Value::Number(n) => {
+                if n.as_f64().is_some_and(f64::is_finite) {
+                    out.insert(k.clone(), v.clone());
+                } else if strict {
+                    bail!("主题配置数值字段 {k} 非法");
+                }
+            }
+            Value::String(s) => {
+                if k == "wallpaper_url" {
+                    if valid_theme_wallpaper_url(s) {
+                        out.insert(k.clone(), Value::String(s.trim().to_owned()));
+                    } else if strict {
+                        bail!("主题壁纸 URL 不合法，仅支持 https:// 或站内相对路径");
+                    }
+                } else if k == "custom_css" {
+                    if !has_unsafe_custom_css(s) {
+                        out.insert(k.clone(), Value::String(s.clone()));
+                    } else if strict {
+                        bail!("自定义 CSS 超出 16 KiB 上限或包含禁用规则");
+                    }
+                } else if k == "notice" {
+                    if s.len() <= 4096 && !s.contains('\0') {
+                        out.insert(k.clone(), Value::String(s.clone()));
+                    } else if strict {
+                        bail!("站点公告长度超出 4 KiB 上限");
+                    }
+                } else if s.len() <= 256 && !s.chars().any(char::is_control) {
+                    out.insert(k.clone(), Value::String(s.clone()));
+                } else if strict {
+                    bail!("主题配置字段 {k} 包含非法字符或超长");
+                }
+            }
+            _ => {
+                if strict {
+                    bail!("主题配置字段 {k} 仅支持布尔、数值或字符串");
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn default_version() -> String {
@@ -732,8 +865,21 @@ pub fn build_export_config(app: &Shared) -> Result<GitOpsConfig> {
         })
         .collect();
 
+    let active_theme = app
+        .db
+        .get("theme")
+        .filter(|s| !s.is_empty() && crate::frontend::valid_short(s))
+        .unwrap_or_else(|| "default".into());
+    let theme_config = app
+        .db
+        .lookup(&format!("theme_config:{active_theme}"))?
+        .and_then(|raw| serde_json::from_str::<Map<String, Value>>(&raw).ok())
+        .and_then(|map| sanitize_theme_config(&map, false).ok())
+        .filter(|clean| !clean.is_empty());
+
     Ok(GitOpsConfig {
         version: "5.0".into(),
+        theme_config,
         nodes: git_nodes,
         ping_tasks,
         domain_watches,
@@ -753,6 +899,11 @@ pub fn apply_gitops_config(app: &Shared, cfg: GitOpsConfig) -> Result<serde_json
     }
 
     let has_ping_tasks = !cfg.ping_tasks.is_empty();
+    let active_theme = app
+        .db
+        .get("theme")
+        .filter(|s| !s.is_empty() && crate::frontend::valid_short(s))
+        .unwrap_or_else(|| "default".into());
     let mut changed_nodes = Vec::new();
     let result = app.db.apply_configuration(|tx| {
         let mut name_to_node_id = config_ids(tx, "node", "name")?;
@@ -946,12 +1097,26 @@ pub fn apply_gitops_config(app: &Shared, cfg: GitOpsConfig) -> Result<serde_json
             applied_sps += 1;
         }
 
+        let applied_theme = if let Some(raw_theme) = cfg.theme_config {
+            let clean = sanitize_theme_config(&raw_theme, true)?;
+            let key = format!("theme_config:{active_theme}");
+            let serialized = Value::Object(clean).to_string();
+            tx.execute(
+                "INSERT INTO setting (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                rusqlite::params![key, serialized],
+            )?;
+            1usize
+        } else {
+            0usize
+        };
+
         Ok(serde_json::json!({
             "nodes": applied_nodes,
             "ping_tasks": applied_pings,
             "domain_watches": applied_watches,
             "push_monitors": applied_pms,
             "status_pages": applied_sps,
+            "theme_config": applied_theme,
         }))
     })?;
     if !changed_nodes.is_empty() {
@@ -1075,8 +1240,14 @@ mod tests {
 
     #[test]
     fn pure_rust_yaml_round_trips_declarative_gitops_config() {
+        let mut sample_theme = Map::new();
+        sample_theme.insert("layout".into(), Value::String("s317".into()));
+        sample_theme.insert("wallpaper_blur".into(), Value::Number(12.into()));
+        sample_theme.insert("show_billing".into(), Value::Bool(true));
+        sample_theme.insert("custom_css".into(), Value::String(".surface { border-radius: 12px; }\n.card { opacity: 0.95; }".into()));
         let sample = GitOpsConfig {
             version: "5.0".into(),
+            theme_config: Some(sample_theme),
             nodes: vec![GitOpsNode {
                 name: "HK-Edge-01".into(),
                 group: "APAC: Prime".into(),
@@ -1149,6 +1320,60 @@ mod tests {
         assert_eq!(decoded.domain_watches[0].domain, "status.example.com");
         assert_eq!(decoded.push_monitors[0].interval_secs, 86400);
         assert_eq!(decoded.status_pages[0].custom_domain, "status.example.com");
+        let tc = decoded.theme_config.expect("theme_config should round-trip in YAML");
+        assert_eq!(tc.get("layout"), Some(&Value::String("s317".into())));
+        assert_eq!(tc.get("show_billing"), Some(&Value::Bool(true)));
+        assert_eq!(
+            tc.get("custom_css"),
+            Some(&Value::String(".surface { border-radius: 12px; }\n.card { opacity: 0.95; }".into()))
+        );
+    }
+
+    #[test]
+    fn gitops_theme_config_sanitizes_secrets_and_rejects_xss() {
+        let db = Db::open(":memory:").unwrap();
+        let app = std::sync::Arc::new(crate::App::for_test(db));
+
+        // Unknown / secret keys are stripped on export & import
+        app.db
+            .set(
+                "theme_config:default",
+                r#"{"layout":"s317","card_opacity":0.88,"api_token":"leaked","password":"secret"}"#,
+            )
+            .unwrap();
+        let exported = build_export_config(&app).unwrap();
+        let tc = exported.theme_config.expect("sanitized theme_config present");
+        assert_eq!(tc.get("layout"), Some(&Value::String("s317".into())));
+        assert!(tc.get("api_token").is_none());
+        assert!(tc.get("password").is_none());
+
+        // Reject dangerous wallpaper URLs & unsafe custom_css rules
+        for bad in [
+            serde_json::json!({ "theme_config": { "wallpaper_url": "javascript:alert(1)" } }),
+            serde_json::json!({ "theme_config": { "wallpaper_url": "https://good.example@evil.example/bg.jpg" } }),
+            serde_json::json!({ "theme_config": { "wallpaper_url": "//evil.example.com/bg.jpg" } }),
+            serde_json::json!({ "theme_config": { "custom_css": "</style><script>alert(1)</script>" } }),
+            serde_json::json!({ "theme_config": { "custom_css": "@import url('https://evil.example/x.css');" } }),
+        ] {
+            let cfg: GitOpsConfig = serde_json::from_value(bad).unwrap();
+            assert!(apply_gitops_config(&app, cfg).is_err());
+        }
+
+        // Valid theme_config applies cleanly and strips non-allowlisted keys
+        let valid_cfg: GitOpsConfig = serde_json::from_value(serde_json::json!({
+            "theme_config": {
+                "layout": "s309",
+                "wallpaper_url": "https://cdn.example.com/bg.webp",
+                "secret_token": "must-drop"
+            }
+        }))
+        .unwrap();
+        let res = apply_gitops_config(&app, valid_cfg).unwrap();
+        assert_eq!(res.get("theme_config"), Some(&Value::Number(1.into())));
+        let stored: Map<String, Value> =
+            serde_json::from_str(&app.db.lookup("theme_config:default").unwrap().unwrap()).unwrap();
+        assert_eq!(stored.get("layout"), Some(&Value::String("s309".into())));
+        assert!(stored.get("secret_token").is_none());
     }
 
     #[test]

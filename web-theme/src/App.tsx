@@ -35,7 +35,7 @@ import {
   type ThemeConfig,
   type ViewMode,
 } from "@/lib/config"
-import { LangSwitcher } from "@/components/Badges"
+import { CountryFlag, LangSwitcher } from "@/components/Badges"
 import {
   IconAlert,
   IconChevronDown,
@@ -61,7 +61,16 @@ import { LinkHealthStrip } from "@/components/LinkHealthStrip"
 import { NodeCard } from "@/components/NodeCard"
 import { Summary } from "@/components/Summary"
 import { cn } from "@/lib/cn"
-import { expiresIn, fetchLiveRates, monthUsage, percent, remainingValue, useLiveRates } from "@/lib/format"
+import {
+  countryDisplayName,
+  expiresIn,
+  fetchLiveRates,
+  monthUsage,
+  normalizeRegionCode,
+  percent,
+  remainingValue,
+  useLiveRates,
+} from "@/lib/format"
 import {
   computeHoverPopoverLayout,
   HOVER_BRIDGE_GRACE_MS,
@@ -690,7 +699,7 @@ function SkinDrawerPanel({
 }
 
 export function App() {
-  const { t } = useI18n()
+  const { lang, t } = useI18n()
   const [themePref, setThemePref, isDarkTheme] = useTriTheme()
   const [statusSlug, setStatusSlug] = useState<string | null>(() => readStatusSlug())
   const [StatusComp, setStatusComp] = useState<ComponentType<StatusPageProps> | null>(null)
@@ -1211,13 +1220,28 @@ export function App() {
     } catch {}
   }
 
-  // Toolbar search, group, status & sort state
+  // Toolbar search, group/region mode, status & sort state
   const [query, setQuery] = useState("")
+  const [groupMode, setGroupMode] = useState<"group" | "region">(() => {
+    try {
+      return localStorage.getItem("lp_group_mode") === "region" ? "region" : "group"
+    } catch {
+      return "group"
+    }
+  })
   const [group, setGroup] = useState<string | null>(null)
+  const [region, setRegion] = useState<string | null>(null)
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all")
   const [sortBy, setSortBy] = useState<SortOption>("default")
   const [sortAsc, setSortAsc] = useState(false)
   const searchInputRef = useRef<HTMLInputElement>(null)
+
+  const changeGroupMode = (next: "group" | "region") => {
+    setGroupMode(next)
+    try {
+      localStorage.setItem("lp_group_mode", next)
+    } catch {}
+  }
 
   const [dismissedNotice, setDismissedNotice] = useState<string>(() => {
     try {
@@ -1296,10 +1320,32 @@ export function App() {
   const validGroup =
     group === null || (group === "" ? ungroupedCount > 0 : groups.includes(group)) ? group : null
 
-  const groupNodes = useMemo(
-    () => (validGroup === null ? baseSorted : baseSorted.filter((n) => (n.group ?? "") === validGroup)),
-    [baseSorted, validGroup],
-  )
+  const regionEntries = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const n of baseSorted) {
+      const code = normalizeRegionCode(n.country)
+      counts.set(code, (counts.get(code) ?? 0) + 1)
+    }
+    return [...counts.entries()].sort((a, b) => {
+      if (a[0] === "" && b[0] !== "") return 1
+      if (b[0] === "" && a[0] !== "") return -1
+      return b[1] - a[1] || a[0].localeCompare(b[0])
+    })
+  }, [baseSorted])
+  const validRegion =
+    region === null || regionEntries.some(([code]) => code === region) ? region : null
+
+  const groupNodes = useMemo(() => {
+    if (groupMode === "region") {
+      return validRegion === null
+        ? baseSorted
+        : baseSorted.filter((n) => normalizeRegionCode(n.country) === validRegion)
+    }
+    return validGroup === null ? baseSorted : baseSorted.filter((n) => (n.group ?? "") === validGroup)
+  }, [baseSorted, groupMode, validGroup, validRegion])
+
+  const summaryGroupKey =
+    groupMode === "region" ? (validRegion === null ? null : `__region:${validRegion}`) : validGroup
 
   const targetCurrency = config?.target_currency ?? "CNY"
   const filteredNodes = useMemo(() => {
@@ -1321,7 +1367,7 @@ export function App() {
           .map((u) => `${u.service} ${u.region}`)
           .join(" ") ?? ""
       const serviceNames = n.metrics?.services?.map((s) => s.name).join(" ") ?? ""
-      const hay = `${n.name} ${n.group ?? ""} ${n.country} ${n.os} ${n.virt} ${n.cpu_name} ${n.public_remark ?? ""} ${n.remark ?? ""} ${gpuNames} ${containerNames} ${routeNames} ${unlockNames} ${serviceNames}`.toLowerCase()
+      const hay = `${n.name} ${n.group ?? ""} ${n.country} ${countryDisplayName(n.country, "zh-CN")} ${countryDisplayName(n.country, lang)} ${n.os} ${n.virt} ${n.cpu_name} ${n.public_remark ?? ""} ${n.remark ?? ""} ${gpuNames} ${containerNames} ${routeNames} ${unlockNames} ${serviceNames}`.toLowerCase()
       return hay.includes(q)
     })
 
@@ -1352,7 +1398,7 @@ export function App() {
       const effectiveDir = sortBy === "expiry" ? -dir : dir
       return (score(a) - score(b)) * effectiveDir
     })
-  }, [groupNodes, query, statusFilter, sortBy, sortAsc, targetCurrency, ratesMeta.updatedAt])
+  }, [groupNodes, query, statusFilter, sortBy, sortAsc, targetCurrency, ratesMeta.updatedAt, lang])
 
   const activeIncidents = useMemo(() => incidents.filter(isIncidentActive), [incidents])
   const activeIncKey = useMemo(
@@ -1864,7 +1910,7 @@ export function App() {
             {config.show_summary && (
               <Summary
                 nodes={groupNodes}
-                group={validGroup}
+                group={summaryGroupKey}
                 layout={activeLayout}
                 showBilling={config.show_billing}
                 targetCurrency={config.target_currency}
@@ -1873,36 +1919,111 @@ export function App() {
 
             {/* Instant Search, Group Capsules, Quick Status & Sort Productivity Toolbar */}
             <div className="surface flex flex-col gap-2.5 px-3.5 py-2.5 lg:flex-row lg:items-center lg:justify-between">
-              {/* Group Capsules */}
+              {/* Group / Region Mode Toggle + Capsules */}
               <div className="flex flex-wrap items-center gap-1.5">
-                {[
-                  [null, t("all"), baseSorted.length] as const,
-                  ...groups.map((g) => [g, g, baseSorted.filter((n) => n.group === g).length] as const),
-                  ...(ungroupedCount > 0 && groups.length > 0
-                    ? ([["", t("ungrouped"), ungroupedCount]] as const)
-                    : []),
-                ].map(([val, label, count]) => {
-                  const active = validGroup === val
-                  return (
+                {baseSorted.length > 0 && (
+                  <div
+                    role="group"
+                    aria-label="分组维度"
+                    className="mr-1 inline-flex h-8 items-center rounded-lg border bg-muted/50 p-0.5 text-[11px]"
+                  >
+                    {(
+                      [
+                        ["group", t("groupByGroup")],
+                        ["region", t("groupByRegion")],
+                      ] as const
+                    ).map(([modeKey, label]) => (
+                      <button
+                        key={modeKey}
+                        type="button"
+                        aria-pressed={groupMode === modeKey}
+                        onClick={() => changeGroupMode(modeKey)}
+                        className={cn(
+                          "inline-flex h-full items-center justify-center rounded-md px-2 leading-none font-medium transition-colors",
+                          groupMode === modeKey
+                            ? "bg-card text-foreground shadow-2xs"
+                            : "text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {groupMode === "region" ? (
+                  <>
                     <button
-                      key={val === null ? "*" : `=${val}`}
                       type="button"
-                      aria-pressed={active}
-                      onClick={() => setGroup(val)}
+                      aria-pressed={validRegion === null}
+                      onClick={() => setRegion(null)}
                       className={cn(
                         "inline-flex h-8 items-center justify-center gap-1.5 rounded-lg px-3 text-xs leading-none font-medium transition-all",
-                        active
+                        validRegion === null
                           ? "bg-primary text-primary-foreground shadow-2xs"
                           : "bg-muted/65 text-muted-foreground hover:bg-muted hover:text-foreground",
                       )}
                     >
-                      <span>{label}</span>
-                      <span className={cn("tnum text-[11px] leading-none", active ? "opacity-85" : "opacity-65")}>
-                        {count}
+                      <span>{t("all")}</span>
+                      <span className={cn("tnum text-[11px] leading-none", validRegion === null ? "opacity-85" : "opacity-65")}>
+                        {baseSorted.length}
                       </span>
                     </button>
-                  )
-                })}
+                    {regionEntries.map(([code, count]) => {
+                      const active = validRegion === code
+                      const label = code ? countryDisplayName(code, lang) : t("unknownRegion")
+                      return (
+                        <button
+                          key={`r=${code}`}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => setRegion(code)}
+                          className={cn(
+                            "inline-flex h-8 items-center justify-center gap-1.5 rounded-lg px-3 text-xs leading-none font-medium transition-all",
+                            active
+                              ? "bg-primary text-primary-foreground shadow-2xs"
+                              : "bg-muted/65 text-muted-foreground hover:bg-muted hover:text-foreground",
+                          )}
+                        >
+                          {code && <CountryFlag code={code} />}
+                          <span>{label}</span>
+                          <span className={cn("tnum text-[11px] leading-none", active ? "opacity-85" : "opacity-65")}>
+                            {count}
+                          </span>
+                        </button>
+                      )
+                    })}
+                  </>
+                ) : (
+                  [
+                    [null, t("all"), baseSorted.length] as const,
+                    ...groups.map((g) => [g, g, baseSorted.filter((n) => n.group === g).length] as const),
+                    ...(ungroupedCount > 0 && groups.length > 0
+                      ? ([["", t("ungrouped"), ungroupedCount]] as const)
+                      : []),
+                  ].map(([val, label, count]) => {
+                    const active = validGroup === val
+                    return (
+                      <button
+                        key={val === null ? "*" : `=${val}`}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => setGroup(val)}
+                        className={cn(
+                          "inline-flex h-8 items-center justify-center gap-1.5 rounded-lg px-3 text-xs leading-none font-medium transition-all",
+                          active
+                            ? "bg-primary text-primary-foreground shadow-2xs"
+                            : "bg-muted/65 text-muted-foreground hover:bg-muted hover:text-foreground",
+                        )}
+                      >
+                        <span>{label}</span>
+                        <span className={cn("tnum text-[11px] leading-none", active ? "opacity-85" : "opacity-65")}>
+                          {count}
+                        </span>
+                      </button>
+                    )
+                  })
+                )}
               </div>
 
               {/* Search, Status Filter & Sort */}
@@ -2010,6 +2131,7 @@ export function App() {
                     setQuery("")
                     setStatusFilter("all")
                     setGroup(null)
+                    setRegion(null)
                   }}
                   className="ml-2 text-brand underline"
                 >
@@ -2033,7 +2155,7 @@ export function App() {
                   : activeLayout === "quitaview"
                     ? "gap-4 sm:grid-cols-2 xl:grid-cols-3"
                     : "gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
-                return (
+                const renderGrid = (list: Node[]) => (
                   <div
                     className={cn("grid items-stretch", gridClasses)}
                     style={
@@ -2042,7 +2164,7 @@ export function App() {
                         : undefined
                     }
                   >
-                    {filteredNodes.map((n) => (
+                    {list.map((n) => (
                       <NodeCard
                         key={n.id}
                         node={n}
@@ -2068,6 +2190,50 @@ export function App() {
                     ))}
                   </div>
                 )
+
+                if (groupMode === "region" && validRegion === null) {
+                  const buckets = new Map<string, Node[]>()
+                  for (const n of filteredNodes) {
+                    const code = normalizeRegionCode(n.country)
+                    const arr = buckets.get(code)
+                    if (arr) arr.push(n)
+                    else buckets.set(code, [n])
+                  }
+                  const sections = [...buckets.entries()].sort((a, b) => {
+                    if (a[0] === "" && b[0] !== "") return 1
+                    if (b[0] === "" && a[0] !== "") return -1
+                    return b[1].length - a[1].length || a[0].localeCompare(b[0])
+                  })
+                  if (sections.length >= 2) {
+                    return (
+                      <div className="space-y-5">
+                        {sections.map(([code, list]) => {
+                          const onlineInRegion = list.filter((n) => n.online).length
+                          return (
+                            <section key={`sec=${code}`} className="space-y-2.5">
+                              <div className="flex items-center justify-between gap-2 px-1">
+                                <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
+                                  {code && <CountryFlag code={code} />}
+                                  <span>{code ? countryDisplayName(code, lang) : t("unknownRegion")}</span>
+                                  {code && (
+                                    <span className="font-mono text-[10px] font-normal text-muted-foreground">
+                                      {code}
+                                    </span>
+                                  )}
+                                  <span className="tnum rounded-full bg-muted px-2 py-0.5 text-[10.5px] font-medium text-muted-foreground">
+                                    {onlineInRegion}/{list.length} {t("online")}
+                                  </span>
+                                </div>
+                              </div>
+                              {renderGrid(list)}
+                            </section>
+                          )
+                        })}
+                      </div>
+                    )
+                  }
+                }
+                return renderGrid(filteredNodes)
               })()
             ) : activeView === "map" ? (
               MapComp ? (

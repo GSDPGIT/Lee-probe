@@ -2796,6 +2796,13 @@ impl Db {
                 issued.push((key, value));
             }
         }
+        {
+            let mut stmt = tx.prepare("SELECT key, value FROM setting WHERE key GLOB 'theme_config:*'")?;
+            let rows = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+            for row in rows {
+                issued.push(row?);
+            }
+        }
         tx.commit()?;
         self.settings.write().unwrap_or_else(|e| e.into_inner()).extend(issued);
         Ok(result)

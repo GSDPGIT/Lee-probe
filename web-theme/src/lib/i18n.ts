@@ -53,6 +53,9 @@ export const ZH_DICT = {
   // Toolbar & Filters
   all: "全部",
   ungrouped: "未分组",
+  groupByGroup: "按分组",
+  groupByRegion: "按地区",
+  unknownRegion: "未知地区",
   searchPlaceholder: "搜索节点、线路、解锁…",
   online: "在线",
   offline: "离线",

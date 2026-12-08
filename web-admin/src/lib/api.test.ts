@@ -7,12 +7,14 @@ import {
   badIfaceName,
   batchNodes,
   behind,
+  buildSanitizedThemePreset,
   buildScriptableWidget,
   byName,
   changes,
   checkDomainWatch,
   checkNodeRbl,
   CHUNK,
+  computeAdminNodeHealth,
   configFields,
   configForm,
   configOverrides,
@@ -53,6 +55,7 @@ import {
   normalizeGroupsCsv,
   normalizePingSeries,
   outdatedAgents,
+  parseThemePresetImport,
   provisioningSite,
   provisionRefusal,
   pushMonitorCurl,
@@ -61,6 +64,7 @@ import {
   shortAddress,
   staticNodeKey,
   subscribeWebPush,
+  summarizeLatencyHealth,
   syncDdnsRule,
   testWebPush,
   trafficCorrection,
@@ -916,6 +920,116 @@ for (const sample of [
 
   globalThis.fetch = async () => new Response("error", { status: 503 })
   assert.equal(await fetchFxRates(), null)
+
+  // Admin 24h latency health scoring & degradation top-3 summary
+  const healthMatrix = {
+    hours: 24,
+    tasks: [
+      { id: 1, name: "广西电信", kind: "tcp" as const, last_status: null, cert_days: null },
+      { id: 2, name: "陕西联通", kind: "tcp" as const, last_status: null, cert_days: null },
+    ],
+    nodes: [
+      {
+        node_id: 10,
+        cells: {
+          "1": { latest: 30, avg: 30, loss: 0, jitter: 2 },
+          "2": { latest: 40, avg: 40, loss: 0, jitter: 3 },
+        },
+      },
+      {
+        node_id: 20,
+        cells: {
+          "1": { latest: 220, avg: 230, loss: 12, jitter: 35 },
+          "2": { latest: -1, avg: null, loss: 100, jitter: null },
+        },
+      },
+    ],
+  }
+  const hGood = computeAdminNodeHealth(healthMatrix.nodes[0].cells, [1, 2])!
+  const hBad = computeAdminNodeHealth(healthMatrix.nodes[1].cells, [1, 2])!
+  assert.equal(hGood.score, 100)
+  assert.ok(hBad.score < 30)
+  const hSum = summarizeLatencyHealth(
+    [
+      { id: 10, name: "HK-Good" } as never,
+      { id: 20, name: "US-Degraded" } as never,
+    ],
+    healthMatrix,
+  )
+  assert.equal(hSum.lowestScore[0].node.id, 20)
+  assert.equal(hSum.topJitter[0].node.id, 20)
+  assert.equal(hSum.topLoss[0].node.id, 20)
+
+  // Sanitized theme preset export & validated import (drops secrets, blocks XSS)
+  const sampleFields = configFields([
+    { key: "layout", type: "select", default: "s317", options: [{ value: "s317" }, { value: "s309" }] },
+    { key: "wallpaper_url", type: "string", default: "" },
+    { key: "wallpaper_blur", type: "number", default: 16, min: 0, max: 40 },
+    { key: "custom_css", type: "text", default: "" },
+    { key: "show_billing", type: "boolean", default: true },
+  ])
+  const preset = buildSanitizedThemePreset("default", sampleFields, {
+    layout: "s309",
+    wallpaper_url: "https://cdn.example.com/bg.webp",
+    wallpaper_blur: 12,
+    custom_css: ".surface { border-radius: 14px; }",
+    show_billing: false,
+    api_token: "must-not-export",
+  })
+  assert.equal((preset.theme_config as Record<string, unknown>).api_token, undefined)
+  assert.equal((preset.theme_config as Record<string, unknown>).layout, "s309")
+
+  const okImp = parseThemePresetImport(
+    JSON.stringify({ ...preset, theme_config: { ...(preset.theme_config as object), secret: "drop" } }),
+    sampleFields,
+    configValues(sampleFields, {}),
+  )
+  assert.equal(okImp.ok, true)
+  if (okImp.ok) {
+    assert.equal(okImp.values.layout, "s309")
+    assert.equal(okImp.values.show_billing, false)
+    assert.deepEqual(okImp.ignoredKeys, ["secret"])
+  }
+  const badUrl = parseThemePresetImport(
+    JSON.stringify({ wallpaper_url: "javascript:alert(1)" }),
+    sampleFields,
+    configValues(sampleFields, {}),
+  )
+  assert.equal(badUrl.ok, false)
+  const userinfoUrl = parseThemePresetImport(
+    JSON.stringify({ wallpaper_url: "https://good.example@evil.example/bg.jpg" }),
+    sampleFields,
+    configValues(sampleFields, {}),
+  )
+  assert.equal(userinfoUrl.ok, false)
+  const badCss = parseThemePresetImport(
+    JSON.stringify({ custom_css: "</style><script>alert(1)</script>" }),
+    sampleFields,
+    configValues(sampleFields, {}),
+  )
+  assert.equal(badCss.ok, false)
+  const importCss = parseThemePresetImport(
+    JSON.stringify({ custom_css: "@import url('https://evil.example/x.css');" }),
+    sampleFields,
+    configValues(sampleFields, {}),
+  )
+  assert.equal(importCss.ok, false)
+  // Whitespace number field in buildSanitizedThemePreset falls back to default (not 0)
+  const blankNumPreset = buildSanitizedThemePreset("default", sampleFields, {
+    wallpaper_blur: "   ",
+  })
+  assert.equal((blankNumPreset.theme_config as Record<string, unknown>).wallpaper_blur, 16)
+  // Sparse GitOps theme_config resets omitted fields back to defaults
+  const sparseReset = parseThemePresetImport(
+    JSON.stringify({ theme_config: { layout: "s309" } }),
+    sampleFields,
+    { ...configValues(sampleFields, {}), show_billing: false },
+  )
+  assert.equal(sparseReset.ok, true)
+  if (sparseReset.ok) {
+    assert.equal(sparseReset.fullReset, true)
+    assert.equal(sparseReset.values.show_billing, true)
+  }
 }
 
 console.log("batch API, stream keys, spend estimation, alert thresholds, WebAuthn, QR & v5.0 contract checks passed")

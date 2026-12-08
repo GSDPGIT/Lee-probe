@@ -288,6 +288,251 @@ export type NodePingPoint = {
   loss?: number
 }
 
+export type AdminNodeHealth = {
+  score: number
+  avgMs: number | null
+  avgJitter: number
+  avgLoss: number
+  validCount: number
+  totalCount: number
+}
+
+export type AdminLatencyHealthSummary = {
+  fleetAvgScore: number | null
+  items: { node: Node; health: AdminNodeHealth }[]
+  lowestScore: { node: Node; health: AdminNodeHealth }[]
+  topJitter: { node: Node; health: AdminNodeHealth }[]
+  topLoss: { node: Node; health: AdminNodeHealth }[]
+}
+
+export function fetchLatencyMatrix(hours = 24): Promise<LatencyMatrixResponse> {
+  return api<LatencyMatrixResponse>(`/latency-matrix?hours=${hours}`)
+}
+
+export function computeAdminNodeHealth(
+  cells: Record<string, LatencyMatrixCell> | undefined,
+  taskIds: readonly number[],
+): AdminNodeHealth | null {
+  if (!cells || taskIds.length === 0) return null
+  let sumMs = 0
+  let sumJitter = 0
+  let jitterCount = 0
+  let sumLoss = 0
+  let validCount = 0
+  let totalCount = 0
+  for (const tid of taskIds) {
+    const c = cells[String(tid)]
+    if (!c) continue
+    totalCount++
+    const loss = Number.isFinite(c.loss) ? Math.max(0, Math.min(100, c.loss)) : 100
+    sumLoss += loss
+    if (c.latest !== null && Number.isFinite(c.latest) && c.latest >= 0 && loss < 100) {
+      const rtt = c.avg !== null && Number.isFinite(c.avg) && c.avg >= 0 ? c.avg : c.latest
+      sumMs += rtt
+      validCount++
+      if (c.jitter !== undefined && c.jitter !== null && Number.isFinite(c.jitter) && c.jitter >= 0) {
+        sumJitter += c.jitter
+        jitterCount++
+      }
+    }
+  }
+  if (totalCount === 0) return null
+  const avgLoss = sumLoss / totalCount
+  const avgMs = validCount > 0 ? sumMs / validCount : null
+  const avgJitter = jitterCount > 0 ? sumJitter / jitterCount : 0
+  if (validCount === 0) {
+    return { score: 0, avgMs: null, avgJitter: 0, avgLoss, validCount: 0, totalCount }
+  }
+  const timeoutPenalty = ((totalCount - validCount) / totalCount) * 55
+  const lossPenalty = Math.min(45, avgLoss * 2.2)
+  const latencyPenalty = avgMs !== null ? Math.min(30, Math.max(0, avgMs - 50) * 0.12) : 0
+  const jitterPenalty = Math.min(20, Math.max(0, avgJitter - 8) * 0.45)
+  const score = Math.round(
+    Math.max(0, Math.min(100, 100 - timeoutPenalty - lossPenalty - latencyPenalty - jitterPenalty)),
+  )
+  return { score, avgMs, avgJitter, avgLoss, validCount, totalCount }
+}
+
+export function summarizeLatencyHealth(
+  nodes: readonly Node[],
+  matrix: LatencyMatrixResponse | null,
+): AdminLatencyHealthSummary {
+  if (!matrix || matrix.tasks.length === 0 || nodes.length === 0) {
+    return { fleetAvgScore: null, items: [], lowestScore: [], topJitter: [], topLoss: [] }
+  }
+  const taskIds = matrix.tasks.map((t) => t.id)
+  const cellMap = new Map<number, Record<string, LatencyMatrixCell>>()
+  for (const row of matrix.nodes) cellMap.set(row.node_id, row.cells)
+
+  const items: { node: Node; health: AdminNodeHealth }[] = []
+  for (const node of nodes) {
+    const health = computeAdminNodeHealth(cellMap.get(node.id), taskIds)
+    if (health) items.push({ node, health })
+  }
+  const fleetAvgScore =
+    items.length > 0 ? Math.round(items.reduce((acc, it) => acc + it.health.score, 0) / items.length) : null
+  const lowestScore = [...items]
+    .filter((it) => it.health.score < 85)
+    .sort((a, b) => a.health.score - b.health.score)
+    .slice(0, 3)
+  const topJitter = [...items]
+    .filter((it) => it.health.avgJitter >= 5)
+    .sort((a, b) => b.health.avgJitter - a.health.avgJitter)
+    .slice(0, 3)
+  const topLoss = [...items]
+    .filter((it) => it.health.avgLoss >= 0.5 || it.health.validCount < it.health.totalCount)
+    .sort((a, b) => b.health.avgLoss - a.health.avgLoss || a.health.score - b.health.score)
+    .slice(0, 3)
+  return { fleetAvgScore, items, lowestScore, topJitter, topLoss }
+}
+
+function isSafeWallpaperUrl(raw: string): boolean {
+  const u = raw.trim()
+  if (!u) return true
+  if (u.length > 1024 || /[\s\x00-\x1f\x7f"'()\\@<>;]/.test(u)) return false
+  if (u.startsWith("https://")) {
+    try {
+      const parsed = new URL(u)
+      return (
+        parsed.protocol === "https:" &&
+        parsed.hostname.length > 0 &&
+        !parsed.username &&
+        !parsed.password
+      )
+    } catch {
+      return false
+    }
+  }
+  return u.startsWith("/") && !u.startsWith("//")
+}
+
+function isUnsafeCustomCss(raw: string): boolean {
+  if (raw.length > 16_384 || raw.includes("<") || raw.includes("\0")) return true
+  const lower = raw.toLowerCase()
+  return (
+    lower.includes("@import") ||
+    lower.includes("@charset") ||
+    lower.includes("javascript:") ||
+    lower.includes("vbscript:") ||
+    lower.includes("expression(") ||
+    lower.includes("-moz-binding") ||
+    lower.includes("behavior:")
+  )
+}
+
+/** Export a sanitized theme preset JSON containing only declared fields (zero secrets/tokens). */
+export function buildSanitizedThemePreset(
+  themeShort: string,
+  fields: readonly ConfigField[],
+  values: Record<string, unknown>,
+): Record<string, unknown> {
+  const config: Record<string, unknown> = {}
+  for (const f of fields) {
+    const raw = values[f.key]
+    if (f.type === "boolean") {
+      config[f.key] = Boolean(raw)
+    } else if (f.type === "number") {
+      const n =
+        typeof raw === "number"
+          ? raw
+          : typeof raw === "string" && raw.trim() !== ""
+            ? Number(raw)
+            : NaN
+      config[f.key] = fits(f, n) ? n : f.default
+    } else {
+      config[f.key] = typeof raw === "string" ? raw : String(f.default ?? "")
+    }
+  }
+  return {
+    schema: "lee-probe-theme-preset/v1",
+    theme: themeShort,
+    exported_at: new Date().toISOString(),
+    theme_config: config,
+  }
+}
+
+/** Validate and parse an imported standalone theme preset or GitOps JSON into form values. */
+export function parseThemePresetImport(
+  rawText: string,
+  fields: readonly ConfigField[],
+  fallbackValues: Record<string, unknown>,
+):
+  | { ok: true; values: Record<string, unknown>; appliedCount: number; ignoredKeys: string[]; fullReset: boolean }
+  | { ok: false; error: string } {
+  if (rawText.length > 64 * 1024) {
+    return { ok: false, error: "配置文件体积超过 64 KiB 上限" }
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(rawText)
+  } catch {
+    return { ok: false, error: "JSON 格式解析失败，请检查文件内容" }
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { ok: false, error: "配置内容必须为 JSON 对象" }
+  }
+  const root = parsed as Record<string, unknown>
+  const hasWrapper = Boolean(
+    root.theme_config && typeof root.theme_config === "object" && !Array.isArray(root.theme_config),
+  )
+  const srcObj = hasWrapper ? (root.theme_config as Record<string, unknown>) : root
+
+  const byKey = new Map(fields.map((f) => [f.key, f]))
+  // Full preset / GitOps wrapper starts cleanly from defaults so omitted fields don't leak stale overrides.
+  const next: Record<string, unknown> = hasWrapper
+    ? Object.fromEntries(fields.map((f) => [f.key, f.default]))
+    : { ...fallbackValues }
+  let appliedCount = 0
+  const ignoredKeys: string[] = []
+
+  for (const [key, val] of Object.entries(srcObj)) {
+    if (key === "__proto__" || key === "constructor" || key === "prototype") continue
+    const field = byKey.get(key)
+    if (!field) {
+      if (key !== "schema" && key !== "theme" && key !== "exported_at" && key !== "version") {
+        ignoredKeys.push(key)
+      }
+      continue
+    }
+    if (field.type === "boolean") {
+      if (typeof val !== "boolean") return { ok: false, error: `字段「${field.label || key}」需要布尔值` }
+      next[key] = val
+      appliedCount++
+    } else if (field.type === "number") {
+      const n = typeof val === "number" ? val : typeof val === "string" && val.trim() !== "" ? Number(val) : NaN
+      if (!fits(field, n)) return { ok: false, error: `字段「${field.label || key}」数值超出有效范围` }
+      next[key] = n
+      appliedCount++
+    } else if (field.type === "select") {
+      if (typeof val !== "string" || !field.options?.some((o) => o.value === val)) {
+        return { ok: false, error: `字段「${field.label || key}」包含不支持的选项值` }
+      }
+      next[key] = val
+      appliedCount++
+    } else {
+      if (typeof val !== "string") return { ok: false, error: `字段「${field.label || key}」需要字符串` }
+      if (key === "wallpaper_url") {
+        if (!isSafeWallpaperUrl(val)) {
+          return { ok: false, error: "壁纸 URL 不合法，仅允许 https:// 或站内相对路径" }
+        }
+        next[key] = val.trim()
+        appliedCount++
+        continue
+      }
+      if (key === "custom_css" && isUnsafeCustomCss(val)) {
+        return { ok: false, error: "自定义 CSS 超出 16 KiB 上限或包含禁用规则" }
+      }
+      next[key] = val
+      appliedCount++
+    }
+  }
+
+  if (appliedCount === 0) {
+    return { ok: false, error: "未在导入文件中找到任何匹配的主题外观字段" }
+  }
+  return { ok: true, values: next, appliedCount, ignoredKeys, fullReset: hasWrapper }
+}
+
 export type NodeMetricsResponse = {
   metrics: MetricPoint[]
   ping?: NodePingPoint[]
