@@ -9853,9 +9853,13 @@ mod tests {
     #[test]
     fn cached_delta_reuses_snapshot_and_invalidate_evicts_hidden_node() {
         let app = app();
-        let n1 = app.db.add_node("hk-cached", "tok-cached", 2).unwrap();
-        let grp_patch: NodePatch = serde_json::from_value(json!({"group": "亚太"})).unwrap();
-        app.db.update_node(n1, &grp_patch).unwrap();
+        let n1 = app
+            .db
+            .create_node(
+                &Node { name: "hk-cached".into(), public: true, group: "亚太".into(), ..Default::default() },
+                "tok-cached",
+            )
+            .unwrap();
 
         let mut pub_state = DeltaState::default();
         let snap1 = ensure_fresh_delta(&app, false);
