@@ -831,6 +831,13 @@ pub async fn deliver(app: Shared, mut inbox: mpsc::Receiver<Note>) {
         for channel in channels_for(&app, &note) {
             let Ok(inflight) = DELIVERY_INFLIGHT.try_acquire() else {
                 warn!("{} alert {:?} dropped: delivery concurrency limit reached", channel.name(), note.title);
+                let dropped = Err(Failure {
+                    retry: false,
+                    http_code: 0,
+                    reason: "delivery concurrency limit reached".to_owned(),
+                    shown: "告警并发队列已满，已丢弃（可在告警日志中手动重试）".to_owned(),
+                });
+                record_delivery(&app, &channel, &note, &dropped);
                 continue;
             };
             let app = app.clone();

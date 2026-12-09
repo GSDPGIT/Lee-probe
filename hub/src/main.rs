@@ -203,11 +203,9 @@ impl App {
         self.db.get("public_page").as_deref() != Some("off")
     }
 
-    /// Invalidates cached public/admin fleet snapshot frames immediately.
+    /// Invalidates cached public/admin/scoped fleet snapshot frames and SLA caches immediately.
     pub fn bust_snapshot(&self) {
-        let mut snap = self.snapshot.write().unwrap_or_else(|e| e.into_inner());
-        *snap = Default::default();
-        self.scoped_frames.write().unwrap_or_else(|e| e.into_inner()).clear();
+        api::invalidate_snapshot(self);
     }
 
     /// Whether a session cookie may be marked Secure. With `--site` this follows

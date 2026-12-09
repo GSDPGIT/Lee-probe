@@ -877,13 +877,25 @@ fn with_scoped_nodes<T>(
     Ok(f(&views))
 }
 
+fn scoped_cache_key(meta: &db::SessionMeta) -> String {
+    let mut parts: Vec<String> = meta
+        .allowed_groups
+        .split(',')
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    parts.sort_unstable();
+    parts.dedup();
+    parts.join(",")
+}
+
 fn scoped_snapshot(app: &App, meta: &db::SessionMeta, gzip: bool) -> Frame {
     #[derive(serde::Serialize)]
     struct ScopedSnapshot<'a, 'b> {
         admin: bool,
         nodes: &'a [NodeView<'b>],
     }
-    let key = meta.allowed_groups.trim().to_ascii_lowercase();
+    let key = scoped_cache_key(meta);
     let now = Utc::now().timestamp_millis();
     let fresh = |frame: &Frame| now >= frame.at && now - frame.at < SNAPSHOT_TTL_MS;
     {
@@ -2542,8 +2554,8 @@ fn ensure_fresh_delta(app: &App, full: bool) -> std::sync::Arc<DeltaSnapshot> {
 }
 
 fn ensure_fresh_scoped_delta(app: &App, meta: &db::SessionMeta) -> std::sync::Arc<DeltaSnapshot> {
-    static SCOPED_DELTA_BUILD: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let key = meta.allowed_groups.trim().to_ascii_lowercase();
+    static SCOPED_DELTA_BUILD: [std::sync::Mutex<()>; 16] = [const { std::sync::Mutex::new(()) }; 16];
+    let key = scoped_cache_key(meta);
     let now_ms = Utc::now().timestamp_millis();
     {
         let frames = app.scoped_frames.read().unwrap_or_else(|e| e.into_inner());
@@ -2553,7 +2565,9 @@ fn ensure_fresh_scoped_delta(app: &App, meta: &db::SessionMeta) -> std::sync::Ar
             }
         }
     }
-    let _build = lock_sync(&SCOPED_DELTA_BUILD);
+    let mut kh = Fnv1a::default();
+    let _ = std::io::Write::write_all(&mut kh, key.as_bytes());
+    let _build = lock_sync(&SCOPED_DELTA_BUILD[(kh.0 as usize) & 15]);
     for attempt in 0..2 {
         let gen_before = SNAPSHOT_GEN.load(std::sync::atomic::Ordering::Acquire);
         let now_ms = Utc::now().timestamp_millis();
@@ -9886,10 +9900,12 @@ mod tests {
         let scoped2 = ensure_fresh_scoped_delta(&app, &meta);
         assert!(std::sync::Arc::ptr_eq(&scoped1, &scoped2), "scoped delta snapshot should be shared within TTL");
 
-        // Hiding the node and invalidating immediately removes it from public delta stream
+        // Hiding the node and calling App::bust_snapshot bumps SNAPSHOT_GEN and evicts cached delta
+        let gen_before = SNAPSHOT_GEN.load(std::sync::atomic::Ordering::Acquire);
         let hide_patch: NodePatch = serde_json::from_value(json!({"public": false})).unwrap();
         app.db.update_node(n1, &hide_patch).unwrap();
-        invalidate_snapshot(&app);
+        app.bust_snapshot();
+        assert!(SNAPSHOT_GEN.load(std::sync::atomic::Ordering::Acquire) > gen_before);
 
         let removed_msg: Value = serde_json::from_str(&build_cached_delta_frame(&app, false, &mut pub_state)).unwrap();
         assert_eq!(removed_msg["type"], "delta");
