@@ -976,6 +976,8 @@ fn consume_recovery_code(app: &App, raw: &str) -> Result<bool> {
     let Some(norm) = normalize_recovery_code(raw) else {
         return Ok(false);
     };
+    // Serialize read-match-write so concurrent logins cannot consume the same single-use code twice.
+    let _guard = crate::db::lock(&app.totp_step_lock);
     let Some(stored) = app.db.get(TOTP_RECOVERY).filter(|s| !s.is_empty()) else {
         return Ok(false);
     };
@@ -2699,6 +2701,12 @@ mod tests {
         )
         .await;
         assert_eq!(reused.status(), StatusCode::UNAUTHORIZED);
+
+        // Legacy 8-char recovery codes remain accepted once and rejected on replay
+        let legacy_norm = "ABCD2345";
+        app.db.set(TOTP_RECOVERY, &sha256(legacy_norm)).unwrap();
+        assert!(consume_recovery_code(&app, "abcd-2345").unwrap());
+        assert!(!consume_recovery_code(&app, "abcd-2345").unwrap());
     }
 
     #[tokio::test]

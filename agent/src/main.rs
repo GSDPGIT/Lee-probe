@@ -1086,7 +1086,10 @@ async fn session(
     let shared_tls = tls_config();
 
     let c = Arc::clone(collector);
-    let _ = tokio::task::spawn_blocking(move || c.lock().unwrap_or_else(|e| e.into_inner()).collect()).await;
+    if let Err(e) = tokio::task::spawn_blocking(move || c.lock().unwrap_or_else(|e| e.into_inner()).collect()).await {
+        eprintln!("initial metrics baseline collection failed: {e}");
+    }
+    let mut collect_failures = 0u8;
     let mut ticker =
         tokio::time::interval_at(Instant::now() + Duration::from_secs(1), Duration::from_secs(interval));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -1108,8 +1111,18 @@ async fn session(
                 })
                 .await
                 {
-                    Ok(m) => m,
-                    Err(e) => break Err(anyhow!("metrics collection failed: {e}")),
+                    Ok(m) => {
+                        collect_failures = 0;
+                        m
+                    }
+                    Err(e) => {
+                        collect_failures = collect_failures.saturating_add(1);
+                        eprintln!("metrics collection task failed ({collect_failures}/3): {e}");
+                        if collect_failures >= 3 {
+                            break Err(anyhow!("metrics collection failed 3 times consecutively: {e}"));
+                        }
+                        continue;
+                    }
                 };
                 let snap = inspect::read_snapshot(&inspector_state);
                 metrics.services = snap.services;
@@ -1146,7 +1159,10 @@ async fn session(
                 .await
                 {
                     Ok(f) => f,
-                    Err(e) => break Err(anyhow!("facts recheck failed: {e}")),
+                    Err(e) => {
+                        eprintln!("facts recheck task failed: {e}");
+                        continue;
+                    }
                 };
                 if fresh == facts {
                     continue;

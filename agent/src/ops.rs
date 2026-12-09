@@ -925,15 +925,23 @@ async fn perform_signed_self_upgrade(ctx: &UpgradeContext, target: &str) -> Resu
 async fn inspect_top_and_ports() -> (Vec<OpsProcess>, Vec<OpsPort>) {
     #[cfg(target_os = "linux")]
     {
-        tokio::task::spawn_blocking(|| (linux_top_processes(), linux_listening_sockets()))
-            .await
-            .unwrap_or_default()
+        match tokio::task::spawn_blocking(|| (linux_top_processes(), linux_listening_sockets())).await {
+            Ok(res) => res,
+            Err(e) => {
+                eprintln!("inspect_top_and_ports task failed: {e}");
+                (Vec::new(), Vec::new())
+            }
+        }
     }
     #[cfg(windows)]
     {
-        let procs = tokio::task::spawn_blocking(windows_top_processes)
-            .await
-            .unwrap_or_default();
+        let procs = match tokio::task::spawn_blocking(windows_top_processes).await {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("windows_top_processes task failed: {e}");
+                Vec::new()
+            }
+        };
         (procs, windows_listening_sockets().await)
     }
     #[cfg(any(target_os = "macos", target_os = "freebsd"))]

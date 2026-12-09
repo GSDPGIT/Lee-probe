@@ -773,7 +773,7 @@ fn record_delivery(app: &App, channel: &Channel, note: &Note, outcome: &Result<u
         http_code,
         error_msg,
     };
-    if let Err(e) = tokio::task::block_in_place(|| app.db.insert_alert_log(&entry)) {
+    if let Err(e) = run_blocking_db(|| app.db.insert_alert_log(&entry)) {
         warn!("recording alert_log failed: {e:#}");
     }
 }
@@ -812,7 +812,8 @@ pub fn emit(app: &App, event: &'static str, node: &str, group: &str, title: Stri
 /// that produced it (`down_since`, the traffic step, the digest date) already
 /// records it as sent, so it is not raised again.
 pub async fn deliver(app: Shared, mut inbox: mpsc::Receiver<Note>) {
-    static CHANNEL_DELIVERY: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
+    static CHANNEL_HTTP: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
+    static DELIVERY_INFLIGHT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(64);
     let (push, mut pushes) = mpsc::channel::<(String, String)>(64);
     let push_app = app.clone();
     tokio::spawn(async move {
@@ -828,12 +829,20 @@ pub async fn deliver(app: Shared, mut inbox: mpsc::Receiver<Note>) {
             warn!("Web Push queue is full; dropped an administrator notification");
         }
         for channel in channels_for(&app, &note) {
+            let Ok(inflight) = DELIVERY_INFLIGHT.try_acquire() else {
+                warn!("{} alert {:?} dropped: delivery concurrency limit reached", channel.name(), note.title);
+                continue;
+            };
             let app = app.clone();
             let note = note.clone();
             tokio::spawn(async move {
-                let Ok(_permit) = CHANNEL_DELIVERY.acquire().await else { return };
+                let _inflight = inflight;
                 for attempt in 1..=ATTEMPTS {
-                    let res = post(&app, &channel, &note).await;
+                    // Hold an HTTP permit only during the network request, never across retry sleep.
+                    let res = {
+                        let Ok(_http_permit) = CHANNEL_HTTP.acquire().await else { return };
+                        post(&app, &channel, &note).await
+                    };
                     match &res {
                         Ok(_) => {
                             record_delivery(&app, &channel, &note, &res);

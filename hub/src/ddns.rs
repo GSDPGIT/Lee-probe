@@ -61,6 +61,13 @@ pub fn trusted_observed_address(peer: IpAddr, headers: &axum::http::HeaderMap) -
         .iter()
         .any(|name| headers.contains_key(*name));
         if proxied {
+            static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                tracing::warn!(
+                    peer = %peer,
+                    "DDNS ignored peer IP behind untrusted proxy headers; configure MONITOR_DDNS_PROXY_IPS to trust your reverse proxy"
+                );
+            }
             return None;
         }
         return is_public_ip(peer).then_some(peer);

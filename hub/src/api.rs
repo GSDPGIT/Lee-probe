@@ -1623,6 +1623,10 @@ fn write_snapshot(app: &App) -> std::sync::RwLockWriteGuard<'_, [Frame; 2]> {
     }
 }
 
+/// Monotonic generation bumped on every [`invalidate_snapshot`] so an in-flight
+/// lock-free snapshot/delta builder never publishes stale pre-invalidation data.
+static SNAPSHOT_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 fn ensure_fresh_frame<T>(app: &App, full: bool, need_gzip: bool, read: impl FnOnce(&Frame) -> T) -> T {
     static SNAP_BUILD: [std::sync::Mutex<()>; 2] =
         [std::sync::Mutex::new(()), std::sync::Mutex::new(())];
@@ -1638,48 +1642,62 @@ fn ensure_fresh_frame<T>(app: &App, full: bool, need_gzip: bool, read: impl FnOn
     }
     // Build JSON and gzip outside the snapshot write lock so concurrent readers never stall.
     let _build = lock_sync(&SNAP_BUILD[slot]);
-    let existing = {
-        let cache = read_snapshot(app);
-        let frame = &cache[slot];
-        let fresh = (0..SNAPSHOT_TTL_MS).contains(&now.saturating_sub(frame.at));
-        if fresh && (!need_gzip || frame.gzip.is_some()) {
-            return read(frame);
-        }
-        fresh.then(|| frame.json.clone())
-    };
-    let rebuilt = existing.is_none();
-    let json: Utf8Bytes = match existing {
-        Some(cached) => cached,
-        None => {
-            #[derive(serde::Serialize)]
-            struct Snapshot<'a, 'b> {
-                admin: bool,
-                nodes: &'a [NodeView<'b>],
+    let mut resolved: Option<Frame> = None;
+    for attempt in 0..2 {
+        let gen_before = SNAPSHOT_GEN.load(std::sync::atomic::Ordering::Acquire);
+        let now = Utc::now().timestamp_millis();
+        let existing = {
+            let cache = read_snapshot(app);
+            let frame = &cache[slot];
+            let fresh = (0..SNAPSHOT_TTL_MS).contains(&now.saturating_sub(frame.at));
+            if fresh && (!need_gzip || frame.gzip.is_some()) {
+                resolved = Some(frame.clone());
+                break;
             }
-            let build = |nodes: &[NodeView<'_>]| serde_json::to_string(&Snapshot { admin: full, nodes });
-            with_visible_nodes(app, full, build)
-                .unwrap_or_else(|_| build(&[]))
-                .unwrap_or_default()
-                .into()
+            fresh.then(|| frame.json.clone())
+        };
+        let rebuilt = existing.is_none();
+        let json: Utf8Bytes = match existing {
+            Some(cached) => cached,
+            None => {
+                #[derive(serde::Serialize)]
+                struct Snapshot<'a, 'b> {
+                    admin: bool,
+                    nodes: &'a [NodeView<'b>],
+                }
+                let build = |nodes: &[NodeView<'_>]| serde_json::to_string(&Snapshot { admin: full, nodes });
+                with_visible_nodes(app, full, build)
+                    .unwrap_or_else(|_| build(&[]))
+                    .unwrap_or_default()
+                    .into()
+            }
+        };
+        let gzip: Option<axum::body::Bytes> = if need_gzip {
+            let mut packed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+            let _ = std::io::Write::write_all(&mut packed, json.as_bytes());
+            Some(packed.finish().unwrap_or_default().into())
+        } else {
+            None
+        };
+        let mut cache = write_snapshot(app);
+        if SNAPSHOT_GEN.load(std::sync::atomic::Ordering::Acquire) == gen_before {
+            let frame = &mut cache[slot];
+            if rebuilt {
+                frame.at = now;
+                frame.json = json;
+                frame.gzip = gzip;
+            } else if gzip.is_some() {
+                frame.gzip = gzip;
+            }
+            resolved = Some(frame.clone());
+            break;
         }
-    };
-    let gzip: Option<axum::body::Bytes> = if need_gzip {
-        let mut packed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-        let _ = std::io::Write::write_all(&mut packed, json.as_bytes());
-        Some(packed.finish().unwrap_or_default().into())
-    } else {
-        None
-    };
-    let mut cache = write_snapshot(app);
-    let frame = &mut cache[slot];
-    if rebuilt {
-        frame.at = now;
-        frame.json = json;
-        frame.gzip = gzip;
-    } else if gzip.is_some() {
-        frame.gzip = gzip;
+        drop(cache);
+        if attempt == 1 {
+            resolved = Some(Frame { at: 0, json, gzip, delta: None });
+        }
     }
-    read(frame)
+    read(&resolved.unwrap_or_default())
 }
 
 fn live_snapshot(app: &App, full: bool) -> Utf8Bytes {
@@ -1718,6 +1736,7 @@ fn live_gzip(app: &App) -> axum::body::Bytes {
 /// Drops the cached frames so the next push rebuilds. Without it a node just
 /// added in the panel would disappear from the list until the frame expires.
 pub(crate) fn invalidate_snapshot(app: &App) {
+    SNAPSHOT_GEN.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     if let Ok(mut scopes) = app.scoped_frames.write() {
         scopes.clear();
     }
@@ -2242,6 +2261,7 @@ struct DeltaState {
     incidents_hash: u64,
 }
 
+#[cfg(test)]
 fn build_delta_frame_from_views(
     views: &[NodeView<'_>],
     incidents: &[db::IncidentRow],
@@ -2401,6 +2421,82 @@ struct DeltaSnapshot {
     nodes: Vec<DeltaNodeSnap>,
 }
 
+fn build_delta_snapshot_from_views(
+    views: &[NodeView<'_>],
+    incidents: &[db::IncidentRow],
+    inc_hash: u64,
+    incidents_raw: Option<Box<serde_json::value::RawValue>>,
+    now_ms: i64,
+    now_ts: i64,
+    admin: bool,
+) -> std::sync::Arc<DeltaSnapshot> {
+    #[derive(Serialize)]
+    struct SnapshotMsg<'a, 'b> {
+        #[serde(rename = "type")]
+        kind: &'static str,
+        admin: bool,
+        nodes: &'a [NodeView<'b>],
+        incidents: &'a [db::IncidentRow],
+    }
+    let snapshot_json = serde_json::to_string(&SnapshotMsg {
+        kind: "snapshot",
+        admin,
+        nodes: views,
+        incidents,
+    })
+    .unwrap_or_default();
+    let nodes = views
+        .iter()
+        .map(|v| {
+            let (slow_h, fast_h) = node_delta_hashes(v);
+            let fast_raw = v
+                .metrics
+                .as_ref()
+                .and_then(|mv| serde_json::value::to_raw_value(&DeltaFast::from_report(mv.report)).ok());
+            let node_raw = serde_json::value::to_raw_value(v).ok();
+            DeltaNodeSnap {
+                id: v.id,
+                slow_h,
+                fast_h,
+                online: v.online,
+                last_seen: v.last_seen,
+                last_seen_ago: v.last_seen_ago,
+                mute_until: v.mute_until,
+                day_rx: v.day_rx,
+                day_tx: v.day_tx,
+                month_rx: v.month_rx,
+                month_tx: v.month_tx,
+                month_used: v.month_used,
+                total_rx: v.total_rx,
+                total_tx: v.total_tx,
+                fast_raw,
+                node_raw,
+            }
+        })
+        .collect();
+    std::sync::Arc::new(DeltaSnapshot {
+        at_ms: now_ms,
+        ts: now_ts,
+        admin,
+        inc_hash,
+        incidents_raw,
+        snapshot_json,
+        nodes,
+    })
+}
+
+fn empty_delta_snapshot(now_ms: i64, now_ts: i64, admin: bool, inc_hash: u64) -> std::sync::Arc<DeltaSnapshot> {
+    std::sync::Arc::new(DeltaSnapshot {
+        at_ms: now_ms,
+        ts: now_ts,
+        admin,
+        inc_hash,
+        incidents_raw: None,
+        snapshot_json: String::new(),
+        nodes: Vec::new(),
+    })
+}
+
 fn ensure_fresh_delta(app: &App, full: bool) -> std::sync::Arc<DeltaSnapshot> {
     static DELTA_BUILD: [std::sync::Mutex<()>; 2] =
         [std::sync::Mutex::new(()), std::sync::Mutex::new(())];
@@ -2412,91 +2508,100 @@ fn ensure_fresh_delta(app: &App, full: bool) -> std::sync::Arc<DeltaSnapshot> {
         }
     }
     let _build = lock_sync(&DELTA_BUILD[slot]);
-    if let Some(snap) = &read_snapshot(app)[slot].delta {
-        if (0..SNAPSHOT_TTL_MS).contains(&now_ms.saturating_sub(snap.at_ms)) {
-            return snap.clone();
+    for attempt in 0..2 {
+        let gen_before = SNAPSHOT_GEN.load(std::sync::atomic::Ordering::Acquire);
+        let now_ms = Utc::now().timestamp_millis();
+        if let Some(snap) = &read_snapshot(app)[slot].delta {
+            if (0..SNAPSHOT_TTL_MS).contains(&now_ms.saturating_sub(snap.at_ms)) {
+                return snap.clone();
+            }
+        }
+        let now_ts = Utc::now().timestamp();
+        let incidents = app.db.public_incidents(None, now_ts).unwrap_or_default();
+        let mut inc_hasher = Fnv1a::default();
+        let _ = serde_json::to_writer(&mut inc_hasher, &incidents);
+        let inc_hash = inc_hasher.0;
+        let incidents_raw = serde_json::value::to_raw_value(&incidents).ok();
+        let snap = with_visible_nodes(app, full, |views| {
+            build_delta_snapshot_from_views(views, &incidents, inc_hash, incidents_raw, now_ms, now_ts, full)
+        })
+        .unwrap_or_else(|_| empty_delta_snapshot(now_ms, now_ts, full, inc_hash));
+        let mut cache = write_snapshot(app);
+        if SNAPSHOT_GEN.load(std::sync::atomic::Ordering::Acquire) == gen_before {
+            if !snap.snapshot_json.is_empty() {
+                cache[slot].delta = Some(snap.clone());
+            }
+            return snap;
+        }
+        drop(cache);
+        if attempt == 1 {
+            return snap;
         }
     }
-    let now_ts = Utc::now().timestamp();
-    let incidents = app.db.public_incidents(None, now_ts).unwrap_or_default();
-    let mut inc_hasher = Fnv1a::default();
-    let _ = serde_json::to_writer(&mut inc_hasher, &incidents);
-    let inc_hash = inc_hasher.0;
-    let incidents_raw = serde_json::value::to_raw_value(&incidents).ok();
-    let snap = with_visible_nodes(app, full, |views| {
-        #[derive(Serialize)]
-        struct SnapshotMsg<'a, 'b> {
-            #[serde(rename = "type")]
-            kind: &'static str,
-            admin: bool,
-            nodes: &'a [NodeView<'b>],
-            incidents: &'a [db::IncidentRow],
-        }
-        let snapshot_json = serde_json::to_string(&SnapshotMsg {
-            kind: "snapshot",
-            admin: full,
-            nodes: views,
-            incidents: &incidents,
-        })
-        .unwrap_or_default();
-        let nodes = views
-            .iter()
-            .map(|v| {
-                let (slow_h, fast_h) = node_delta_hashes(v);
-                let fast_raw = v
-                    .metrics
-                    .as_ref()
-                    .and_then(|mv| serde_json::value::to_raw_value(&DeltaFast::from_report(mv.report)).ok());
-                let node_raw = serde_json::value::to_raw_value(v).ok();
-                DeltaNodeSnap {
-                    id: v.id,
-                    slow_h,
-                    fast_h,
-                    online: v.online,
-                    last_seen: v.last_seen,
-                    last_seen_ago: v.last_seen_ago,
-                    mute_until: v.mute_until,
-                    day_rx: v.day_rx,
-                    day_tx: v.day_tx,
-                    month_rx: v.month_rx,
-                    month_tx: v.month_tx,
-                    month_used: v.month_used,
-                    total_rx: v.total_rx,
-                    total_tx: v.total_tx,
-                    fast_raw,
-                    node_raw,
-                }
-            })
-            .collect();
-        std::sync::Arc::new(DeltaSnapshot {
-            at_ms: now_ms,
-            ts: now_ts,
-            admin: full,
-            inc_hash,
-            incidents_raw,
-            snapshot_json,
-            nodes,
-        })
-    })
-    .unwrap_or_else(|_| {
-        std::sync::Arc::new(DeltaSnapshot {
-            at_ms: now_ms,
-            ts: now_ts,
-            admin: full,
-            inc_hash,
-            incidents_raw: None,
-            snapshot_json: String::new(),
-            nodes: Vec::new(),
-        })
-    });
-    if !snap.snapshot_json.is_empty() {
-        write_snapshot(app)[slot].delta = Some(snap.clone());
-    }
-    snap
+    empty_delta_snapshot(now_ms, Utc::now().timestamp(), full, 0)
 }
 
-fn build_cached_delta_frame(app: &App, full: bool, state: &mut DeltaState) -> String {
-    let snap = ensure_fresh_delta(app, full);
+fn ensure_fresh_scoped_delta(app: &App, meta: &db::SessionMeta) -> std::sync::Arc<DeltaSnapshot> {
+    static SCOPED_DELTA_BUILD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let key = meta.allowed_groups.trim().to_ascii_lowercase();
+    let now_ms = Utc::now().timestamp_millis();
+    {
+        let frames = app.scoped_frames.read().unwrap_or_else(|e| e.into_inner());
+        if let Some(snap) = frames.get(&key).and_then(|f| f.delta.as_ref()) {
+            if (0..SNAPSHOT_TTL_MS).contains(&now_ms.saturating_sub(snap.at_ms)) {
+                return snap.clone();
+            }
+        }
+    }
+    let _build = lock_sync(&SCOPED_DELTA_BUILD);
+    for attempt in 0..2 {
+        let gen_before = SNAPSHOT_GEN.load(std::sync::atomic::Ordering::Acquire);
+        let now_ms = Utc::now().timestamp_millis();
+        {
+            let frames = app.scoped_frames.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(snap) = frames.get(&key).and_then(|f| f.delta.as_ref()) {
+                if (0..SNAPSHOT_TTL_MS).contains(&now_ms.saturating_sub(snap.at_ms)) {
+                    return snap.clone();
+                }
+            }
+        }
+        let now_ts = Utc::now().timestamp();
+        let incidents = app.db.public_incidents(None, now_ts).unwrap_or_default();
+        let mut inc_hasher = Fnv1a::default();
+        let _ = serde_json::to_writer(&mut inc_hasher, &incidents);
+        let inc_hash = inc_hasher.0;
+        let incidents_raw = serde_json::value::to_raw_value(&incidents).ok();
+        let snap = with_scoped_nodes(app, meta, |views| {
+            build_delta_snapshot_from_views(views, &incidents, inc_hash, incidents_raw, now_ms, now_ts, false)
+        })
+        .unwrap_or_else(|_| empty_delta_snapshot(now_ms, now_ts, false, inc_hash));
+        let mut frames = app.scoped_frames.write().unwrap_or_else(|e| e.into_inner());
+        if SNAPSHOT_GEN.load(std::sync::atomic::Ordering::Acquire) == gen_before {
+            if !snap.snapshot_json.is_empty() {
+                if frames.len() >= 64 && !frames.contains_key(&key) {
+                    frames.retain(|_, f| {
+                        (0..SNAPSHOT_TTL_MS).contains(&now_ms.saturating_sub(f.at))
+                            || f.delta
+                                .as_ref()
+                                .is_some_and(|d| (0..SNAPSHOT_TTL_MS).contains(&now_ms.saturating_sub(d.at_ms)))
+                    });
+                    if frames.len() >= 64 {
+                        frames.clear();
+                    }
+                }
+                frames.entry(key).or_default().delta = Some(snap.clone());
+            }
+            return snap;
+        }
+        drop(frames);
+        if attempt == 1 {
+            return snap;
+        }
+    }
+    empty_delta_snapshot(now_ms, Utc::now().timestamp(), false, 0)
+}
+
+fn render_delta_from_snapshot(snap: &DeltaSnapshot, state: &mut DeltaState) -> String {
     if snap.snapshot_json.is_empty() {
         return String::new();
     }
@@ -2593,17 +2698,14 @@ fn build_cached_delta_frame(app: &App, full: bool, state: &mut DeltaState) -> St
     .unwrap_or_default()
 }
 
-fn build_scoped_delta_frame(app: &App, meta: &db::SessionMeta, state: &mut DeltaState) -> String {
-    let now_ts = Utc::now().timestamp();
-    let incidents = app.db.public_incidents(None, now_ts).unwrap_or_default();
-    let mut inc_hasher = Fnv1a::default();
-    let _ = serde_json::to_writer(&mut inc_hasher, &incidents);
-    let inc_hash = inc_hasher.0;
+fn build_cached_delta_frame(app: &App, full: bool, state: &mut DeltaState) -> String {
+    let snap = ensure_fresh_delta(app, full);
+    render_delta_from_snapshot(&snap, state)
+}
 
-    with_scoped_nodes(app, meta, |views| {
-        build_delta_frame_from_views(views, &incidents, inc_hash, now_ts, false, state)
-    })
-    .unwrap_or_default()
+fn build_scoped_delta_frame(app: &App, meta: &db::SessionMeta, state: &mut DeltaState) -> String {
+    let snap = ensure_fresh_scoped_delta(app, meta);
+    render_delta_from_snapshot(&snap, state)
 }
 
 async fn stream_live_delta(app: Shared, mut socket: WebSocket, session: Option<String>, gzip: bool) {
@@ -9746,5 +9848,47 @@ mod tests {
                 "missing currency {code}"
             );
         }
+    }
+
+    #[test]
+    fn cached_delta_reuses_snapshot_and_invalidate_evicts_hidden_node() {
+        let app = app();
+        let n1 = app.db.add_node("hk-cached", "tok-cached", 2).unwrap();
+        let grp_patch: NodePatch = serde_json::from_value(json!({"group": "亚太"})).unwrap();
+        app.db.update_node(n1, &grp_patch).unwrap();
+
+        let mut pub_state = DeltaState::default();
+        let snap1 = ensure_fresh_delta(&app, false);
+        let snap2 = ensure_fresh_delta(&app, false);
+        assert!(std::sync::Arc::ptr_eq(&snap1, &snap2), "public delta snapshot should be shared within TTL");
+
+        let first: Value = serde_json::from_str(&build_cached_delta_frame(&app, false, &mut pub_state)).unwrap();
+        assert_eq!(first["type"], "snapshot");
+        assert_eq!(first["nodes"].as_array().unwrap().len(), 1);
+
+        let quiet: Value = serde_json::from_str(&build_cached_delta_frame(&app, false, &mut pub_state)).unwrap();
+        assert_eq!(quiet["type"], "delta");
+        assert!(quiet["upserts"].as_array().unwrap().is_empty());
+
+        // Scoped delta stream also shares cached snapshot within TTL
+        let meta = db::SessionMeta {
+            expires_at: Utc::now().timestamp() + 3600,
+            user_id: 1,
+            role: "viewer".into(),
+            username: "ops".into(),
+            allowed_groups: "亚太".into(),
+        };
+        let scoped1 = ensure_fresh_scoped_delta(&app, &meta);
+        let scoped2 = ensure_fresh_scoped_delta(&app, &meta);
+        assert!(std::sync::Arc::ptr_eq(&scoped1, &scoped2), "scoped delta snapshot should be shared within TTL");
+
+        // Hiding the node and invalidating immediately removes it from public delta stream
+        let hide_patch: NodePatch = serde_json::from_value(json!({"public": false})).unwrap();
+        app.db.update_node(n1, &hide_patch).unwrap();
+        invalidate_snapshot(&app);
+
+        let removed_msg: Value = serde_json::from_str(&build_cached_delta_frame(&app, false, &mut pub_state)).unwrap();
+        assert_eq!(removed_msg["type"], "delta");
+        assert_eq!(removed_msg["removed"], json!([n1]));
     }
 }
