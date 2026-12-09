@@ -69,6 +69,8 @@ const SWEEP: Duration = Duration::from_secs(30);
 /// a node up for one minute and down for four otherwise sends 23 alerts.
 const FLAP_WINDOW: i64 = 3_600;
 const FLAP_GRACE: i64 = 1_800;
+/// Minimum seconds before the same container/service/homelab item may re-alert after a flap.
+const ITEM_ALERT_COOLDOWN: i64 = 300;
 
 pub const DEFAULT_BODY: &str =
     r#"{"event":"{{event}}","node":"{{node}}","title":"{{title}}","message":"{{message}}"}"#;
@@ -810,6 +812,7 @@ pub fn emit(app: &App, event: &'static str, node: &str, group: &str, title: Stri
 /// that produced it (`down_since`, the traffic step, the digest date) already
 /// records it as sent, so it is not raised again.
 pub async fn deliver(app: Shared, mut inbox: mpsc::Receiver<Note>) {
+    static CHANNEL_DELIVERY: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
     let (push, mut pushes) = mpsc::channel::<(String, String)>(64);
     let push_app = app.clone();
     tokio::spawn(async move {
@@ -818,30 +821,41 @@ pub async fn deliver(app: Shared, mut inbox: mpsc::Receiver<Note>) {
         }
     });
     while let Some(note) = inbox.recv().await {
-        for channel in channels_for(&app, &note) {
-            for attempt in 1..=ATTEMPTS {
-                let res = post(&app, &channel, &note).await;
-                match &res {
-                    Ok(_) => {
-                        record_delivery(&app, &channel, &note, &res);
-                        break;
-                    }
-                    Err(f) if !f.retry || attempt == ATTEMPTS => {
-                        warn!("{} alert {:?} not delivered: {}", channel.name(), note.title, f.reason);
-                        record_delivery(&app, &channel, &note, &res);
-                        break;
-                    }
-                    Err(f) => {
-                        debug!("{} alert {:?}, attempt {attempt}: {}", channel.name(), note.title, f.reason);
-                        tokio::time::sleep(RETRY).await;
-                    }
-                }
-            }
-        }
+        let note = std::sync::Arc::new(note);
         let site = site_name(&app);
         let push_title = format!("[{site}] {}", note.title);
-        if push.try_send((push_title, note.message)).is_err() {
+        if push.try_send((push_title, note.message.clone())).is_err() {
             warn!("Web Push queue is full; dropped an administrator notification");
+        }
+        for channel in channels_for(&app, &note) {
+            let app = app.clone();
+            let note = note.clone();
+            tokio::spawn(async move {
+                let Ok(_permit) = CHANNEL_DELIVERY.acquire().await else { return };
+                for attempt in 1..=ATTEMPTS {
+                    let res = post(&app, &channel, &note).await;
+                    match &res {
+                        Ok(_) => {
+                            record_delivery(&app, &channel, &note, &res);
+                            break;
+                        }
+                        Err(f) if !f.retry || attempt == ATTEMPTS => {
+                            warn!("{} alert {:?} not delivered: {}", channel.name(), note.title, f.reason);
+                            record_delivery(&app, &channel, &note, &res);
+                            break;
+                        }
+                        Err(f) => {
+                            debug!(
+                                "{} alert {:?}, attempt {attempt}: {}",
+                                channel.name(),
+                                note.title,
+                                f.reason
+                            );
+                            tokio::time::sleep(RETRY).await;
+                        }
+                    }
+                }
+            });
         }
     }
 }
@@ -1658,6 +1672,8 @@ pub struct Watch {
     oom_seen: HashMap<i64, (String, u64)>,
     /// Per `node_id`, active Homelab UPS/ZFS abnormal identifiers (`ups`, `zfs:<pool>`).
     homelab_alerted: HashMap<i64, HashSet<String>>,
+    /// Per `(node_id, scoped_key)`, last Unix second an abnormal alert fired (flap cooldown).
+    item_cooldown: HashMap<(i64, String), i64>,
     /// The traffic section of a sweep, which fails apart from the rest of it.
     steps: Recurring,
 }
@@ -1674,6 +1690,7 @@ impl Default for Watch {
             service_down: HashMap::new(),
             oom_seen: HashMap::new(),
             homelab_alerted: HashMap::new(),
+            item_cooldown: HashMap::new(),
             steps: Recurring::new("recording the traffic steps announced"),
         }
     }
@@ -1768,6 +1785,9 @@ fn sweep(app: &App, watch: &mut Watch, now: i64, steady: i64) -> Result<Vec<Note
     watch.service_down.retain(|id, _| ids.contains(id));
     watch.oom_seen.retain(|id, _| ids.contains(id));
     watch.homelab_alerted.retain(|id, _| ids.contains(id));
+    watch
+        .item_cooldown
+        .retain(|(id, _), at| ids.contains(id) && now >= *at && now - *at < ITEM_ALERT_COOLDOWN);
     let grace = number(app, "notify_grace") * 60;
     let armed = has_any_channel(app);
     let allowed_groups = parse_notify_groups(app);
@@ -1837,74 +1857,94 @@ fn sweep(app: &App, watch: &mut Watch, now: i64, steady: i64) -> Result<Vec<Note
     let percent = number(app, "notify_traffic");
     let mut metered = Vec::new();
     let traffic = if percent > 0 && armed { app.db.all_traffic() } else { HashMap::new() };
-    // A failed read skips the section: taken for "nothing stored", it would
-    // record this sweep's crossings without announcing them.
-    let stored = match app.db.lookup(TRAFFIC_ALERTED) {
-        Ok(stored) => stored,
+    // A failed traffic read/save skips only traffic announcements so threshold,
+    // container, service, OOM, and homelab alerts still run on every sweep.
+    match app.db.lookup(TRAFFIC_ALERTED) {
         Err(e) => {
             watch.steps.failed(("read", crate::db::error_code(&e)), e.context("reading them"));
-            return Ok(notes);
         }
-    };
-    // None when nothing was stored: a hub upgraded from a release that kept the
-    // steps in memory, or a database restored from one, records the steps
-    // already reached rather than announcing every one again. Ordered, so that
-    // unchanged state serializes to unchanged text.
-    let alerted: Option<BTreeMap<i64, (String, i64)>> =
-        stored.as_deref().and_then(|s| serde_json::from_str(s).ok());
-    let primed = alerted.is_some();
-    let mut alerted = alerted.unwrap_or_default();
-    alerted.retain(|id, _| ids.contains(id));
-    for node in nodes
-        .iter()
-        .filter(|n| n.traffic_limit > 0 && n.mute_until <= now && alert_group_allowed(&allowed_groups, &n.group))
-    {
-        let Some(t) = traffic.get(&node.id) else { continue };
-        let used = t.month_used(&node.traffic_mode);
-        // i128: 100 × a limit near i64::MAX would overflow.
-        let reached = |p: i64| used as i128 * 100 >= node.traffic_limit as i128 * p as i128;
-        let step = if reached(100) {
-            100
-        } else if reached(percent) {
-            percent
-        } else {
-            0
-        };
-        // A step below the one recorded is a manual correction; storing it lets the
-        // same crossing be announced again.
-        let last = alerted.insert(node.id, (t.month_start.clone(), step));
-        let told = last.is_some_and(|(period, last)| period == t.month_start && last >= step);
-        if step == 0 || told || !primed {
-            continue;
+        Ok(stored) => {
+            // None when nothing was stored: a hub upgraded from a release that kept the
+            // steps in memory, or a database restored from one, records the steps
+            // already reached rather than announcing every one again. Ordered, so that
+            // unchanged state serializes to unchanged text.
+            let alerted: Option<BTreeMap<i64, (String, i64)>> =
+                stored.as_deref().and_then(|s| serde_json::from_str(s).ok());
+            let primed = alerted.is_some();
+            let mut alerted = alerted.unwrap_or_default();
+            alerted.retain(|id, _| ids.contains(id));
+            for node in nodes.iter().filter(|n| {
+                n.traffic_limit > 0 && n.mute_until <= now && alert_group_allowed(&allowed_groups, &n.group)
+            }) {
+                let Some(t) = traffic.get(&node.id) else { continue };
+                let used = t.month_used(&node.traffic_mode);
+                // i128: 100 × a limit near i64::MAX would overflow.
+                let reached = |p: i64| used as i128 * 100 >= node.traffic_limit as i128 * p as i128;
+                let step = if reached(100) {
+                    100
+                } else if reached(percent) {
+                    percent
+                } else {
+                    0
+                };
+                // A step below the one recorded is a manual correction; storing it lets the
+                // same crossing be announced again.
+                let last = alerted.insert(node.id, (t.month_start.clone(), step));
+                let told = last.is_some_and(|(period, last)| period == t.month_start && last >= step);
+                if step == 0 || told || !primed {
+                    continue;
+                }
+                let mode = match node.traffic_mode.as_str() {
+                    "up" => "仅上行",
+                    "down" => "仅下行",
+                    "max" => "取较大值",
+                    _ => "上下行相加",
+                };
+                let share = used as i128 * 100 / node.traffic_limit as i128;
+                let detail = format!(
+                    "已用 {share}%，{} / {}（{mode}），本期自 {} 起",
+                    gb(used, node.traffic_base),
+                    gb(node.traffic_limit, node.traffic_base),
+                    t.month_start
+                );
+                metered.push((node.name.as_str(), node.group.as_str(), detail));
+            }
+            // Announced only once recorded: unrecorded, the next sweep would announce
+            // the same step again, every 30 seconds while writes fail.
+            let state = serde_json::to_string(&alerted)?;
+            let saved = if stored.as_ref() != Some(&state) {
+                match app.db.set(TRAFFIC_ALERTED, &state) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        watch.steps.failed(("save", crate::db::error_code(&e)), e.context("saving them"));
+                        false
+                    }
+                }
+            } else {
+                true
+            };
+            if saved {
+                watch.steps.succeeded();
+                notes.extend(batch_grouped("traffic", "⚠️", "流量提醒", metered));
+            }
         }
-        let mode = match node.traffic_mode.as_str() {
-            "up" => "仅上行",
-            "down" => "仅下行",
-            "max" => "取较大值",
-            _ => "上下行相加",
-        };
-        let share = used as i128 * 100 / node.traffic_limit as i128;
-        let detail = format!(
-            "已用 {share}%，{} / {}（{mode}），本期自 {} 起",
-            gb(used, node.traffic_base),
-            gb(node.traffic_limit, node.traffic_base),
-            t.month_start
-        );
-        metered.push((node.name.as_str(), node.group.as_str(), detail));
     }
-    // Announced only once recorded: unrecorded, the next sweep would announce
-    // the same step again, every 30 seconds while writes fail.
-    let state = serde_json::to_string(&alerted)?;
-    if stored.as_ref() != Some(&state) {
-        if let Err(e) = app.db.set(TRAFFIC_ALERTED, &state) {
-            watch.steps.failed(("save", crate::db::error_code(&e)), e.context("saving them"));
-            return Ok(notes);
-        }
-    }
-    watch.steps.succeeded();
-    notes.extend(batch_grouped("traffic", "⚠️", "流量提醒", metered));
     sweep_thresholds(app, watch, &nodes, &live_reports, armed, now, &mut notes);
     Ok(notes)
+}
+
+fn item_cooldown_ready(
+    cooldowns: &mut HashMap<(i64, String), i64>,
+    node_id: i64,
+    key: String,
+    now: i64,
+) -> bool {
+    let k = (node_id, key);
+    if cooldowns.get(&k).is_some_and(|&last| now >= last && now - last < ITEM_ALERT_COOLDOWN) {
+        return false;
+    }
+    cooldowns.insert(k, now);
+    true
 }
 
 fn is_container_crashed(c: &crate::agent_ws::ContainerInfo) -> bool {
@@ -2099,10 +2139,13 @@ fn sweep_thresholds(
             if let Some(containers) = rep.containers() {
                 let mut current_bad = HashSet::new();
                 let alerted = watch.container_alerted.entry(node.id).or_default();
+                let cooldowns = &mut watch.item_cooldown;
                 for c in containers {
                     if !c.name.is_empty() && is_container_crashed(c) {
                         current_bad.insert(c.name.clone());
-                        if alerted.insert(c.name.clone()) {
+                        if alerted.insert(c.name.clone())
+                            && item_cooldown_ready(cooldowns, node.id, format!("c:{}", c.name), now)
+                        {
                             let detail = if c.status.is_empty() {
                                 format!("容器 {} 异常（{}）", c.name, c.state)
                             } else {
@@ -2139,6 +2182,7 @@ fn sweep_thresholds(
                 let mut current_down = HashSet::new();
                 let mut reported_keys = HashSet::new();
                 let down_set = watch.service_down.entry(node.id).or_default();
+                let cooldowns = &mut watch.item_cooldown;
                 for svc in services {
                     let key = if svc.target.is_empty() {
                         svc.name.clone()
@@ -2158,7 +2202,8 @@ fn sweep_thresholds(
                     };
                     if !svc.ok {
                         current_down.insert(key.clone());
-                        if down_set.insert(key) {
+                        let cd_key = format!("s:{key}");
+                        if down_set.insert(key) && item_cooldown_ready(cooldowns, node.id, cd_key, now) {
                             let detail = if svc.detail.is_empty() {
                                 format!("服务 {label} 异常停止")
                             } else {
@@ -2193,6 +2238,7 @@ fn sweep_thresholds(
 
         if check_homelab {
             let alerted = watch.homelab_alerted.entry(node.id).or_default();
+            let cooldowns = &mut watch.item_cooldown;
             if let Some(ups) = rep.ups() {
                 let ups_bad = ups
                     .status
@@ -2200,7 +2246,9 @@ fn sweep_thresholds(
                     .any(|tok| tok.eq_ignore_ascii_case("OB") || tok.eq_ignore_ascii_case("LB"));
                 let key = "ups".to_owned();
                 if ups_bad {
-                    if alerted.insert(key) {
+                    if alerted.insert(key)
+                        && item_cooldown_ready(cooldowns, node.id, "h:ups".to_owned(), now)
+                    {
                         homelab_bad.push((
                             node.name.as_str(),
                             grp,
@@ -2227,7 +2275,8 @@ fn sweep_thresholds(
                     let unhealthy =
                         !pool.health.eq_ignore_ascii_case("ONLINE") || pool.errors > 0;
                     if unhealthy {
-                        if alerted.insert(key) {
+                        let cd_key = format!("h:{key}");
+                        if alerted.insert(key) && item_cooldown_ready(cooldowns, node.id, cd_key, now) {
                             homelab_bad.push((
                                 node.name.as_str(),
                                 grp,

@@ -276,13 +276,22 @@ pub async fn login(
         };
         let password = body.password;
         let stored_hash = found.as_ref().map(|u| u.password_hash.clone()).unwrap_or_default();
-        let verified = if stored_hash.is_empty() {
-            false
-        } else {
-            match tokio::task::spawn_blocking(move || verify_password(&password, &stored_hash)).await {
-                Ok(ok) => ok,
-                Err(e) => return fail(e),
-            }
+        let has_user = !stored_hash.is_empty();
+        // Run Argon2 against a dummy hash when the username is absent to close the timing oracle.
+        let hash_to_check = has_user.then_some(stored_hash);
+        let verified = match tokio::task::spawn_blocking(move || {
+            static DUMMY_PASSWORD_HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+            let target = hash_to_check.as_deref().unwrap_or_else(|| {
+                DUMMY_PASSWORD_HASH
+                    .get_or_init(|| hash_password("lee-probe-dummy-timing-guard").unwrap_or_default())
+                    .as_str()
+            });
+            verify_password(&password, target)
+        })
+        .await
+        {
+            Ok(ok) => has_user && ok,
+            Err(e) => return fail(e),
         };
         let Some(user) = found.filter(|_| verified) else {
             app.throttle.record_failure(ip);
@@ -938,18 +947,19 @@ fn normalize_recovery_code(raw: &str) -> Option<String> {
         .filter(|c| !c.is_whitespace() && *c != '-')
         .map(|c| c.to_ascii_uppercase())
         .collect();
-    (norm.len() == 8 && norm.bytes().all(|b| b.is_ascii_alphanumeric())).then_some(norm)
+    // Accept both legacy 8-char (40-bit) and upgraded 16-char (80-bit) recovery codes.
+    (matches!(norm.len(), 8 | 16) && norm.bytes().all(|b| b.is_ascii_alphanumeric())).then_some(norm)
 }
 
 fn generate_recovery_codes() -> (Vec<String>, String) {
     let mut codes = Vec::with_capacity(8);
     let mut hashes = Vec::with_capacity(8);
     for _ in 0..8 {
-        let bytes = rand::random::<[u8; 8]>();
-        let mut plain = String::with_capacity(9);
-        let mut raw = String::with_capacity(8);
+        let bytes = rand::random::<[u8; 16]>();
+        let mut plain = String::with_capacity(19);
+        let mut raw = String::with_capacity(16);
         for (i, &b) in bytes.iter().enumerate() {
-            if i == 4 {
+            if i > 0 && i % 4 == 0 {
                 plain.push('-');
             }
             let ch = RECOVERY_ALPHABET[(b & 0x1f) as usize] as char;

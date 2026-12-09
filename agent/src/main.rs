@@ -843,15 +843,18 @@ async fn run(args: Args, url: String, mut stop_rx: watch::Receiver<bool>) -> Res
     }
 
     let path_service = path_service(&args, &url).await;
-    let mut collector = Collector::new(args.ifaces);
+    let collector = Arc::new(std::sync::Mutex::new(Collector::new(args.ifaces)));
     #[cfg(windows)]
     {
         let deadline = Instant::now() + Duration::from_millis(500);
-        while !collector.disk_metrics_ready() && Instant::now() < deadline && !*stop_rx.borrow() {
+        while !collector.lock().unwrap_or_else(|e| e.into_inner()).disk_metrics_ready()
+            && Instant::now() < deadline
+            && !*stop_rx.borrow()
+        {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
-    let counted = collector.counted_ifaces();
+    let counted = collector.lock().unwrap_or_else(|e| e.into_inner()).counted_ifaces();
     eprintln!(
         "counting traffic on: {}",
         if counted.is_empty() { "none".to_owned() } else { counted.join(" ") }
@@ -887,7 +890,7 @@ async fn run(args: Args, url: String, mut stop_rx: watch::Receiver<bool>) -> Res
         let session_res = session(
             &url,
             &args.token,
-            &mut collector,
+            &collector,
             (&ops_verifier, &identity, &ops_slots, &ssh_state),
             path_service.as_ref().map(|service| &service.node),
             args.interval,
@@ -981,7 +984,7 @@ struct ProbeContext {
 async fn session(
     url: &str,
     token: &str,
-    collector: &mut Collector,
+    collector: &Arc<std::sync::Mutex<Collector>>,
     ops_context: (
         &Arc<ops::OpsVerifier>,
         &ops::OpsIdentity,
@@ -1013,7 +1016,10 @@ async fn session(
         .to_owned();
     let (restart_tx, mut restart_rx) = mpsc::channel::<()>(1);
 
-    let mut facts = collector.facts();
+    let c = Arc::clone(collector);
+    let mut facts = tokio::task::spawn_blocking(move || c.lock().unwrap_or_else(|e| e.into_inner()).facts())
+        .await
+        .context("facts collection failed")?;
     let behind_nat = facts.ipv4.parse().is_ok_and(|ip| !collect::is_public(ip));
     let connect = async {
         let stream = dial(&host, port, behind_nat).await?;
@@ -1050,7 +1056,10 @@ async fn session(
 
     let mut last_frame = Instant::now();
 
-    let caps = collector.capacities();
+    let c = Arc::clone(collector);
+    let caps = tokio::task::spawn_blocking(move || c.lock().unwrap_or_else(|e| e.into_inner()).capacities())
+        .await
+        .context("capacity collection failed")?;
     let hello =
         FirstHello { facts: &facts, mem_total: caps[0].1, swap_total: caps[1].1, disk_total: caps[2].1 };
     send(&mut ws, notify("hello", &hello, use_cbor)?, remaining(last_frame)).await?;
@@ -1076,7 +1085,8 @@ async fn session(
     let mut report_buf = Vec::with_capacity(512);
     let shared_tls = tls_config();
 
-    collector.collect();
+    let c = Arc::clone(collector);
+    let _ = tokio::task::spawn_blocking(move || c.lock().unwrap_or_else(|e| e.into_inner()).collect()).await;
     let mut ticker =
         tokio::time::interval_at(Instant::now() + Duration::from_secs(1), Duration::from_secs(interval));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -1092,7 +1102,15 @@ async fn session(
                 }
             }
             _ = ticker.tick() => {
-                let mut metrics = collector.collect();
+                let c = Arc::clone(collector);
+                let mut metrics = match tokio::task::spawn_blocking(move || {
+                    c.lock().unwrap_or_else(|e| e.into_inner()).collect()
+                })
+                .await
+                {
+                    Ok(m) => m,
+                    Err(e) => break Err(anyhow!("metrics collection failed: {e}")),
+                };
                 let snap = inspect::read_snapshot(&inspector_state);
                 metrics.services = snap.services;
                 metrics.routes = snap.routes;
@@ -1121,7 +1139,15 @@ async fn session(
                 if let Err(e) = send(&mut ws, msg, remaining(last_frame)).await { break Err(e); }
             }
             _ = recheck.tick() => {
-                let fresh = collector.facts();
+                let c = Arc::clone(collector);
+                let fresh = match tokio::task::spawn_blocking(move || {
+                    c.lock().unwrap_or_else(|e| e.into_inner()).facts()
+                })
+                .await
+                {
+                    Ok(f) => f,
+                    Err(e) => break Err(anyhow!("facts recheck failed: {e}")),
+                };
                 if fresh == facts {
                     continue;
                 }

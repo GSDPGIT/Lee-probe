@@ -67,6 +67,7 @@ import {
   cycle,
   cycleMonths,
   deployed,
+  escapeCsvCell,
   fleetBilling,
   fleetParts,
   getRatesMeta,
@@ -1213,6 +1214,31 @@ describe("OpenAI latency & 30d SLA gradient telemetry bars", () => {
     expect(partialStyle.topRgb).toBe("245,158,11")
     expect(degradedStyle.topRgb).toBe("249,115,22")
     expect(downStyle.topRgb).toBe("248,113,113")
+  })
+
+  it("treats 255 sentinel and null fallback SLA as neutral no-data instead of 100% online", () => {
+    const withSentinel = buildSlaSamples([255, 100, 0], 3, null)
+    expect(withSentinel[0].sla).toBe(-1)
+    expect(withSentinel[0].tip).toBe("暂无数据")
+    expect(withSentinel[0].pct).toBe(18)
+    expect(withSentinel[1].pct).toBe(100)
+    expect(withSentinel[2].pct).toBe(30)
+
+    const emptyNull = buildSlaSamples(undefined, 2, null)
+    expect(emptyNull.every((s) => s.sla === -1 && s.tip === "暂无数据")).toBe(true)
+
+    const noDataStyle = slaBarStyle(-1, "2,132,199", "16,185,129")
+    expect(noDataStyle.topRgb).toBe("148,163,184")
+    expect(noDataStyle.ghostBg).not.toBeNull()
+  })
+
+  it("neutralizes CSV formula prefixes without altering normal cells", () => {
+    expect(escapeCsvCell("=cmd|' /C calc'!A0")).toBe(`"'=cmd|' /C calc'!A0"`)
+    expect(escapeCsvCell("+SUM(A1:A2)")).toBe(`"'+SUM(A1:A2)"`)
+    expect(escapeCsvCell("-1+1")).toBe(`"'-1+1"`)
+    expect(escapeCsvCell("@HYPERLINK(\"http://x\")")).toBe(`"'@HYPERLINK(""http://x"")"`)
+    expect(escapeCsvCell("HK-Prod-01")).toBe(`"HK-Prod-01"`)
+    expect(escapeCsvCell("—")).toBe(`"—"`)
   })
 })
 

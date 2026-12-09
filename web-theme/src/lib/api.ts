@@ -414,6 +414,7 @@ export function useNodes(enabled = true) {
     let resetMainWatch: (() => void) | null = null
     let poll: ReturnType<typeof setInterval> | null = null
     let retry: ReturnType<typeof setTimeout> | null = null
+    let retryAttempt = 0
     let silent: ReturnType<typeof setTimeout> | null = null
     let gap = false
     let currentNodes: Node[] | null = null
@@ -461,6 +462,7 @@ export function useNodes(enabled = true) {
             if (msg.source === "seed" && streamCurrent) return
             if (msg.source === "stream") {
               workerPreOpenCloses = 0
+              retryAttempt = 0
               streamCurrent = true
               streamRevision++
               resetMainWatch?.()
@@ -488,7 +490,7 @@ export function useNodes(enabled = true) {
               }
             }
             poll ??= setInterval(fetchOnce, 5000)
-            retry = setTimeout(connect, 5000)
+            scheduleReconnect()
           }
         }
         worker.onerror = () => {
@@ -571,6 +573,7 @@ export function useNodes(enabled = true) {
             const parsed = JSON.parse(await frameText(event.data))
             if (socket !== opened || opened.readyState !== WebSocket.OPEN || !isStreamFrame(parsed, streamCurrent)) return
             receiveRawOnMain(parsed)
+            retryAttempt = 0
             streamCurrent = true
             streamRevision++
             watch()
@@ -589,16 +592,31 @@ export function useNodes(enabled = true) {
         postWorker({ cmd: "disconnect" })
         if (silent) clearTimeout(silent)
         poll ??= setInterval(fetchOnce, 5000)
-        retry = setTimeout(connect, 5000)
+        scheduleReconnect()
       }
     }
 
     const connect = () => {
+      if (retry) {
+        clearTimeout(retry)
+        retry = null
+      }
       if (worker && workerOwnsSocket) {
         postWorker({ cmd: "connect", url })
       } else {
         connectMain()
       }
+    }
+
+    const scheduleReconnect = () => {
+      if (retry) clearTimeout(retry)
+      const base = Math.min(30_000, 1000 * 2 ** Math.min(retryAttempt, 5))
+      retryAttempt++
+      const delay = Math.round(base * (0.5 + Math.random() * 0.5))
+      retry = setTimeout(() => {
+        retry = null
+        connect()
+      }, delay)
     }
 
     const pause = () => {
@@ -619,6 +637,7 @@ export function useNodes(enabled = true) {
 
     const resume = () => {
       pause()
+      retryAttempt = 0
       gap = true
       fetchOnce()
       connect()

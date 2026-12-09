@@ -1599,6 +1599,13 @@ fn country_source(ip: &str, ipv4: &str, ipv6: &str) -> Option<IpAddr> {
 static ASKED: OnceLock<Mutex<HashMap<i64, Option<Instant>>>> = OnceLock::new();
 const LOCATE_RETRY: Duration = Duration::from_secs(3_600);
 
+/// Drops a deleted node from the geo-lookup throttle map so its slot does not linger.
+pub(crate) fn forget_locate(node_id: i64) {
+    if let Some(asked) = ASKED.get() {
+        asked.lock().unwrap_or_else(|e| e.into_inner()).remove(&node_id);
+    }
+}
+
 /// Resolves a node's lookup address (see [`country_source`]) to a country, at
 /// most once per hour per node.
 ///

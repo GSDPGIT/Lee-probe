@@ -30,7 +30,7 @@ import {
 import { Meter, UptimeBars } from "@/components/Meter"
 import type { StatusSubscribeModalProps } from "@/components/StatusSubscribeModal"
 import { cn } from "@/lib/cn"
-import { bytes, compactRate, cpuName, deployed, distroShort, isInMaintenance, pair, percent } from "@/lib/format"
+import { bytes, compactRate, cpuName, deployed, distroShort, escapeCsvCell, isInMaintenance, pair, percent } from "@/lib/format"
 import { useI18n } from "@/lib/i18n"
 
 type ThemePref = "light" | "dark" | "system"
@@ -130,7 +130,7 @@ function clipText(ctx: CanvasRenderingContext2D, text: string, maxW: number): st
 }
 
 function exportSlaCsv(data: StatusPageData, nodes: Node[], fleetSla: number | null) {
-  const esc = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`
+  const esc = escapeCsvCell
   const header = ["节点名称", "国家/地区", "分组", "当前状态", "30天SLA(%)", "守护服务状态", "统计时间"]
   const stamp = new Date().toISOString()
   const rows = nodes.map((n) => {

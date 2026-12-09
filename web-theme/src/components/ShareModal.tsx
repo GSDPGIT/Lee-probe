@@ -67,6 +67,7 @@ export function ShareModal({
   onClose: () => void
 }) {
   const ratesMeta = useLiveRates()
+  const [posterNode, setPosterNode] = useState<Node | null>(node)
   const [tab, setTab] = useState<"poster" | "badge">(node ? "poster" : "badge")
   const [currency, setCurrency] = useState<TargetCurrency>(defaultCurrency)
   const [badgeTheme, setBadgeTheme] = useState<"dark" | "light">("dark")
@@ -74,6 +75,11 @@ export function ShareModal({
   const [probes, setProbes] = useState<ProbeSnap[]>([])
   const [svgPreviewUrl, setSvgPreviewUrl] = useState<string>("")
   const canvasRef = useRef<HTMLCanvasElement>(null)
+
+  // Freeze one snapshot per opened node so 2s live WebSocket ticks do not continuously redraw the 2x canvas.
+  useEffect(() => {
+    setPosterNode(node)
+  }, [node?.id])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -138,6 +144,7 @@ export function ShareModal({
 
   // Render 2x Retina Obsidian-Gold Trading & Health Poster onto <canvas>
   useEffect(() => {
+    const node = posterNode
     if (!node || tab !== "poster") return
     const canvas = canvasRef.current
     if (!canvas) return
@@ -156,8 +163,14 @@ export function ShareModal({
       const scale = 2
       const W = 660
       const H = hasNetRibbon ? 444 : 400
-      canvas.width = W * scale
-      canvas.height = H * scale
+      const targetW = W * scale
+      const targetH = H * scale
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW
+        canvas.height = targetH
+      } else {
+        ctx.clearRect(0, 0, targetW, targetH)
+      }
       ctx.save()
       ctx.scale(scale, scale)
 
@@ -565,7 +578,7 @@ export function ShareModal({
     return () => {
       cancelled = true
     }
-  }, [node, tab, currency, probes, siteName, ratesMeta.updatedAt])
+  }, [posterNode, tab, currency, probes, siteName, ratesMeta.updatedAt])
 
   const copyText = async (key: string, val: string) => {
     try {

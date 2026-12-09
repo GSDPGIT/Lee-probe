@@ -77,9 +77,16 @@ export function shortUptime(seconds: number): string {
 
 export function daysUntil(date?: string | null): number | null {
   if (!date) return null
-  const target = new Date(`${date}T00:00:00`).getTime()
+  const target = new Date(`${date}T00:00:00Z`).getTime()
   if (Number.isNaN(target)) return null
   return Math.ceil((target - Date.now()) / 86400000)
+}
+
+/** Escapes a CSV cell and neutralizes spreadsheet formula prefixes (`=`, `+`, `-`, `@`, `\t`, `\r`). */
+export function escapeCsvCell(v: unknown): string {
+  const raw = String(v ?? "")
+  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw
+  return `"${safe.replace(/"/g, '""')}"`
 }
 
 export function expiresIn(node: { expires_in?: number | null; expires_at: string | null }): number | null {

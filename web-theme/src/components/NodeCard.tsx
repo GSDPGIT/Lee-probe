@@ -296,8 +296,9 @@ export function NodeCard({
     return () => obs.disconnect()
   }, [])
 
-  const [shown, setShown] = useState(node)
-  if (near && shown !== node) setShown(node)
+  const lastNearRef = useRef(node)
+  if (near) lastNearRef.current = node
+  const shown = near ? node : lastNearRef.current
 
   const studioSkin = getStudioSkin(layout)
   if (studioSkin) {

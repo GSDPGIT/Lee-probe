@@ -66,20 +66,31 @@ export function latencyGradientFor(
 }
 
 /**
- * Builds 30d SLA bar samples where 100% days render full-height gradient bars while any
- * partial-outage (<99.9%) or offline (0%) day visually drops in height and shifts to amber/red.
+ * Builds 30d SLA bar samples where 100% days render full-height gradient bars,
+ * partial-outage (<99.9%) or offline (0%) days drop in height and shift to amber/red,
+ * and backend `255` unrecorded sentinel (or missing `fallbackPct`) renders a neutral no-data bar.
  */
 export function buildSlaSamples(
   uptimeBars: number[] | undefined,
   slots: number,
-  fallbackPct: number,
+  fallbackPct: number | null,
 ): TelemetryBarSample[] {
-  const src = uptimeBars && uptimeBars.length > 0 ? uptimeBars : Array.from({ length: slots }, () => fallbackPct)
+  const hasBars = Boolean(uptimeBars && uptimeBars.length > 0)
+  const src: (number | null)[] = hasBars
+    ? uptimeBars!
+    : Array.from({ length: slots }, () => fallbackPct)
   const out: TelemetryBarSample[] = []
   for (let i = 0; i < slots; i++) {
     const idx = Math.min(src.length - 1, Math.floor((i / Math.max(1, slots)) * src.length))
     const val = src[idx]
-    const v = typeof val === "number" && Number.isFinite(val) && val >= 0 ? Math.min(100, val) : fallbackPct
+    // `255` is the hub sentinel for days before a node had recorded uptime history.
+    const isNoData =
+      val == null || typeof val !== "number" || !Number.isFinite(val) || val < 0 || val === 255
+    if (isNoData) {
+      out.push({ pct: 18, ok: true, sla: -1, tip: "暂无数据" })
+      continue
+    }
+    const v = Math.min(100, val)
     const isFull = v >= 99.9
     const pct = isFull ? 100 : v <= 0 ? 30 : Math.max(36, Math.min(80, Math.round(32 + (v / 100) * 48)))
     const tip = isFull
@@ -99,6 +110,7 @@ export function slaBarStyle(
   dangerRgb = "248,113,113",
 ): { topRgb: string; botRgb: string; ghostBg: string | null } {
   const v = sla ?? 100
+  if (v < 0) return { topRgb: "148,163,184", botRgb: "100,116,139", ghostBg: "rgba(148,163,184,0.14)" }
   if (v >= 99.9) return { topRgb, botRgb, ghostBg: null }
   if (v >= 95) return { topRgb: "245,158,11", botRgb: "251,191,36", ghostBg: "rgba(245,158,11,0.16)" }
   if (v >= 50) return { topRgb: "249,115,22", botRgb: "239,68,68", ghostBg: "rgba(249,115,22,0.18)" }

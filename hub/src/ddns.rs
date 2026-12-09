@@ -49,6 +49,20 @@ pub fn trusted_observed_address(peer: IpAddr, headers: &axum::http::HeaderMap) -
     });
     let peer = peer.to_canonical();
     if !trusted.contains(&peer) {
+        // Fail closed when forwarding headers indicate an untrusted reverse proxy/CDN hop
+        // so the proxy's own public IP never overwrites a node's DDNS record.
+        let proxied = [
+            "x-lee-probe-client-ip",
+            "x-forwarded-for",
+            "cf-connecting-ip",
+            "x-real-ip",
+            "forwarded",
+        ]
+        .iter()
+        .any(|name| headers.contains_key(*name));
+        if proxied {
+            return None;
+        }
         return is_public_ip(peer).then_some(peer);
     }
     // The explicitly trusted proxy must replace this header, not append to it.
@@ -786,5 +800,16 @@ mod tests {
         assert_eq!(split_sub_and_root("hk1.example.com", "").unwrap(), ("hk1", "example.com"));
         assert_eq!(split_sub_and_root("a.b.example.com", "example.com").unwrap(), ("a.b", "example.com"));
         assert_eq!(split_sub_and_root("example.com", "example.com").unwrap(), ("@", "example.com"));
+    }
+
+    #[test]
+    fn untrusted_proxy_headers_fail_closed_while_direct_public_peer_passes() {
+        let public_peer: IpAddr = "198.51.100.42".parse().unwrap();
+        let empty = axum::http::HeaderMap::new();
+        assert_eq!(trusted_observed_address(public_peer, &empty), Some(public_peer));
+
+        let mut proxied = axum::http::HeaderMap::new();
+        proxied.insert("x-forwarded-for", "203.0.113.9".parse().unwrap());
+        assert_eq!(trusted_observed_address(public_peer, &proxied), None);
     }
 }

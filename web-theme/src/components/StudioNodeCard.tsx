@@ -504,7 +504,7 @@ export const StudioNodeCard = memo(function StudioNodeCard({
   const row2Hex = row2LatestTone ? row2LatestTone.hex : phTone.hex
 
   const slaSlots = Math.max(12, Math.min(36, slaStripBars))
-  const slaVal = node.sla_30d ?? (node.online ? 100 : 0)
+  const slaVal = node.sla_30d ?? null
   const slaSamples = buildSlaSamples(node.uptime_bars ?? undefined, slaSlots, slaVal)
 
   const renderTripleTelemetry = () => {
@@ -613,7 +613,7 @@ export const StudioNodeCard = memo(function StudioNodeCard({
                 </span>
               </span>
               <span className="tnum font-bold" style={{ color: skin.slaHex }}>
-                {slaVal.toFixed(2)}%
+                {slaVal != null ? `${slaVal.toFixed(2)}%` : "—"}
               </span>
             </div>
             {renderG3()}

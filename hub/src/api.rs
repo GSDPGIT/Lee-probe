@@ -743,12 +743,33 @@ pub struct SlaCache {
     diag_by_node: std::collections::HashMap<i64, db::ProbeDiagSummary>,
 }
 
+fn lock_sync<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    match m.try_lock() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            let wait = || m.lock().unwrap_or_else(|e| e.into_inner());
+            match tokio::runtime::Handle::try_current().map(|h| h.runtime_flavor()) {
+                Ok(tokio::runtime::RuntimeFlavor::MultiThread) => tokio::task::block_in_place(wait),
+                _ => wait(),
+            }
+        }
+    }
+}
+
 fn sla_for_nodes(
     app: &App,
     now: DateTime<Utc>,
     hub: &Zone,
 ) -> std::collections::HashMap<i64, db::NodeSla> {
+    static SLA_BUILD: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let now_sec = now.timestamp();
+    if let Ok(cache) = app.sla_cache.read() {
+        if cache.at_sec != 0 && (0..60).contains(&(now_sec - cache.at_sec)) {
+            return cache.by_node.clone();
+        }
+    }
+    let _build = lock_sync(&SLA_BUILD);
     if let Ok(cache) = app.sla_cache.read() {
         if cache.at_sec != 0 && (0..60).contains(&(now_sec - cache.at_sec)) {
             return cache.by_node.clone();
@@ -763,6 +784,13 @@ fn sla_for_nodes(
 }
 
 fn diag_for_nodes(app: &App, now_sec: i64) -> std::collections::HashMap<i64, db::ProbeDiagSummary> {
+    static DIAG_BUILD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    if let Ok(cache) = app.sla_cache.read() {
+        if cache.diag_at_sec != 0 && (0..15).contains(&(now_sec - cache.diag_at_sec)) {
+            return cache.diag_by_node.clone();
+        }
+    }
+    let _build = lock_sync(&DIAG_BUILD);
     if let Ok(cache) = app.sla_cache.read() {
         if cache.diag_at_sec != 0 && (0..15).contains(&(now_sec - cache.diag_at_sec)) {
             return cache.diag_by_node.clone();
@@ -877,7 +905,7 @@ fn scoped_snapshot(app: &App, meta: &db::SessionMeta, gzip: bool) -> Frame {
             serde_json::to_string(&ScopedSnapshot { admin: false, nodes: views }).unwrap_or_default()
         })
         .unwrap_or_else(|_| r#"{"admin":false,"nodes":[]}"#.to_owned());
-        *frame = Frame { at: now, json: text.into(), gzip: None };
+        *frame = Frame { at: now, json: text.into(), gzip: None, delta: None };
     }
     if gzip && frame.gzip.is_none() {
         let mut out = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
@@ -1563,6 +1591,8 @@ pub struct Frame {
     json: Utf8Bytes,
     /// `json` gzipped, made by the first stream or `/api/nodes` request that asks for it.
     gzip: Option<axum::body::Bytes>,
+    /// Pre-hashed delta view shared across `?delta=1` subscribers for `SNAPSHOT_TTL_MS`.
+    delta: Option<std::sync::Arc<DeltaSnapshot>>,
 }
 
 fn read_snapshot(app: &App) -> std::sync::RwLockReadGuard<'_, [Frame; 2]> {
@@ -1594,32 +1624,60 @@ fn write_snapshot(app: &App) -> std::sync::RwLockWriteGuard<'_, [Frame; 2]> {
 }
 
 fn ensure_fresh_frame<T>(app: &App, full: bool, need_gzip: bool, read: impl FnOnce(&Frame) -> T) -> T {
+    static SNAP_BUILD: [std::sync::Mutex<()>; 2] =
+        [std::sync::Mutex::new(()), std::sync::Mutex::new(())];
+    let slot = usize::from(full);
     let now = Utc::now().timestamp_millis();
     {
         let cache = read_snapshot(app);
-        let frame = &cache[usize::from(full)];
+        let frame = &cache[slot];
         let fresh = (0..SNAPSHOT_TTL_MS).contains(&now.saturating_sub(frame.at));
         if fresh && (!need_gzip || frame.gzip.is_some()) {
             return read(frame);
         }
     }
-    let mut cache = write_snapshot(app);
-    let frame = &mut cache[usize::from(full)];
-    if !(0..SNAPSHOT_TTL_MS).contains(&now.saturating_sub(frame.at)) {
-        #[derive(serde::Serialize)]
-        struct Snapshot<'a, 'b> {
-            admin: bool,
-            nodes: &'a [NodeView<'b>],
+    // Build JSON and gzip outside the snapshot write lock so concurrent readers never stall.
+    let _build = lock_sync(&SNAP_BUILD[slot]);
+    let existing = {
+        let cache = read_snapshot(app);
+        let frame = &cache[slot];
+        let fresh = (0..SNAPSHOT_TTL_MS).contains(&now.saturating_sub(frame.at));
+        if fresh && (!need_gzip || frame.gzip.is_some()) {
+            return read(frame);
         }
-        let build = |nodes: &[NodeView<'_>]| serde_json::to_string(&Snapshot { admin: full, nodes });
-        let json =
-            with_visible_nodes(app, full, build).unwrap_or_else(|_| build(&[])).unwrap_or_default().into();
-        *frame = Frame { at: now, json, gzip: None };
-    }
-    if need_gzip && frame.gzip.is_none() {
+        fresh.then(|| frame.json.clone())
+    };
+    let rebuilt = existing.is_none();
+    let json: Utf8Bytes = match existing {
+        Some(cached) => cached,
+        None => {
+            #[derive(serde::Serialize)]
+            struct Snapshot<'a, 'b> {
+                admin: bool,
+                nodes: &'a [NodeView<'b>],
+            }
+            let build = |nodes: &[NodeView<'_>]| serde_json::to_string(&Snapshot { admin: full, nodes });
+            with_visible_nodes(app, full, build)
+                .unwrap_or_else(|_| build(&[]))
+                .unwrap_or_default()
+                .into()
+        }
+    };
+    let gzip: Option<axum::body::Bytes> = if need_gzip {
         let mut packed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-        let _ = std::io::Write::write_all(&mut packed, frame.json.as_bytes());
-        frame.gzip = Some(packed.finish().unwrap_or_default().into());
+        let _ = std::io::Write::write_all(&mut packed, json.as_bytes());
+        Some(packed.finish().unwrap_or_default().into())
+    } else {
+        None
+    };
+    let mut cache = write_snapshot(app);
+    let frame = &mut cache[slot];
+    if rebuilt {
+        frame.at = now;
+        frame.json = json;
+        frame.gzip = gzip;
+    } else if gzip.is_some() {
+        frame.gzip = gzip;
     }
     read(frame)
 }
@@ -1665,6 +1723,7 @@ pub(crate) fn invalidate_snapshot(app: &App) {
     }
     for frame in write_snapshot(app).iter_mut() {
         frame.at = 0;
+        frame.delta = None;
     }
     if let Ok(mut sla) = app.sla_cache.write() {
         sla.at_sec = 0;
@@ -2299,6 +2358,7 @@ fn build_delta_frame_from_views(
     .unwrap_or_default()
 }
 
+#[cfg(test)]
 fn build_delta_frame(app: &App, full: bool, state: &mut DeltaState) -> String {
     let now_ts = Utc::now().timestamp();
     let incidents = app.db.public_incidents(None, now_ts).unwrap_or_default();
@@ -2308,6 +2368,227 @@ fn build_delta_frame(app: &App, full: bool, state: &mut DeltaState) -> String {
 
     with_visible_nodes(app, full, |views| {
         build_delta_frame_from_views(views, &incidents, inc_hash, now_ts, full, state)
+    })
+    .unwrap_or_default()
+}
+
+struct DeltaNodeSnap {
+    id: i64,
+    slow_h: u64,
+    fast_h: u64,
+    online: bool,
+    last_seen: i64,
+    last_seen_ago: Option<i64>,
+    mute_until: i64,
+    day_rx: i64,
+    day_tx: i64,
+    month_rx: i64,
+    month_tx: i64,
+    month_used: i64,
+    total_rx: i64,
+    total_tx: i64,
+    fast_raw: Option<Box<serde_json::value::RawValue>>,
+    node_raw: Option<Box<serde_json::value::RawValue>>,
+}
+
+struct DeltaSnapshot {
+    at_ms: i64,
+    ts: i64,
+    admin: bool,
+    inc_hash: u64,
+    incidents_raw: Option<Box<serde_json::value::RawValue>>,
+    snapshot_json: String,
+    nodes: Vec<DeltaNodeSnap>,
+}
+
+fn ensure_fresh_delta(app: &App, full: bool) -> std::sync::Arc<DeltaSnapshot> {
+    static DELTA_BUILD: [std::sync::Mutex<()>; 2] =
+        [std::sync::Mutex::new(()), std::sync::Mutex::new(())];
+    let slot = usize::from(full);
+    let now_ms = Utc::now().timestamp_millis();
+    if let Some(snap) = &read_snapshot(app)[slot].delta {
+        if (0..SNAPSHOT_TTL_MS).contains(&now_ms.saturating_sub(snap.at_ms)) {
+            return snap.clone();
+        }
+    }
+    let _build = lock_sync(&DELTA_BUILD[slot]);
+    if let Some(snap) = &read_snapshot(app)[slot].delta {
+        if (0..SNAPSHOT_TTL_MS).contains(&now_ms.saturating_sub(snap.at_ms)) {
+            return snap.clone();
+        }
+    }
+    let now_ts = Utc::now().timestamp();
+    let incidents = app.db.public_incidents(None, now_ts).unwrap_or_default();
+    let mut inc_hasher = Fnv1a::default();
+    let _ = serde_json::to_writer(&mut inc_hasher, &incidents);
+    let inc_hash = inc_hasher.0;
+    let incidents_raw = serde_json::value::to_raw_value(&incidents).ok();
+    let snap = with_visible_nodes(app, full, |views| {
+        #[derive(Serialize)]
+        struct SnapshotMsg<'a, 'b> {
+            #[serde(rename = "type")]
+            kind: &'static str,
+            admin: bool,
+            nodes: &'a [NodeView<'b>],
+            incidents: &'a [db::IncidentRow],
+        }
+        let snapshot_json = serde_json::to_string(&SnapshotMsg {
+            kind: "snapshot",
+            admin: full,
+            nodes: views,
+            incidents: &incidents,
+        })
+        .unwrap_or_default();
+        let nodes = views
+            .iter()
+            .map(|v| {
+                let (slow_h, fast_h) = node_delta_hashes(v);
+                let fast_raw = v
+                    .metrics
+                    .as_ref()
+                    .and_then(|mv| serde_json::value::to_raw_value(&DeltaFast::from_report(mv.report)).ok());
+                let node_raw = serde_json::value::to_raw_value(v).ok();
+                DeltaNodeSnap {
+                    id: v.id,
+                    slow_h,
+                    fast_h,
+                    online: v.online,
+                    last_seen: v.last_seen,
+                    last_seen_ago: v.last_seen_ago,
+                    mute_until: v.mute_until,
+                    day_rx: v.day_rx,
+                    day_tx: v.day_tx,
+                    month_rx: v.month_rx,
+                    month_tx: v.month_tx,
+                    month_used: v.month_used,
+                    total_rx: v.total_rx,
+                    total_tx: v.total_tx,
+                    fast_raw,
+                    node_raw,
+                }
+            })
+            .collect();
+        std::sync::Arc::new(DeltaSnapshot {
+            at_ms: now_ms,
+            ts: now_ts,
+            admin: full,
+            inc_hash,
+            incidents_raw,
+            snapshot_json,
+            nodes,
+        })
+    })
+    .unwrap_or_else(|_| {
+        std::sync::Arc::new(DeltaSnapshot {
+            at_ms: now_ms,
+            ts: now_ts,
+            admin: full,
+            inc_hash,
+            incidents_raw: None,
+            snapshot_json: String::new(),
+            nodes: Vec::new(),
+        })
+    });
+    if !snap.snapshot_json.is_empty() {
+        write_snapshot(app)[slot].delta = Some(snap.clone());
+    }
+    snap
+}
+
+fn build_cached_delta_frame(app: &App, full: bool, state: &mut DeltaState) -> String {
+    let snap = ensure_fresh_delta(app, full);
+    if snap.snapshot_json.is_empty() {
+        return String::new();
+    }
+    if !state.initialized {
+        state.initialized = true;
+        state.nodes.clear();
+        for n in &snap.nodes {
+            state.nodes.insert(n.id, (n.slow_h, n.fast_h));
+        }
+        state.incidents_hash = snap.inc_hash;
+        return snap.snapshot_json.clone();
+    }
+
+    #[derive(Serialize)]
+    struct CachedDeltaUpsert<'a> {
+        id: i64,
+        online: bool,
+        last_seen: i64,
+        last_seen_ago: Option<i64>,
+        mute_until: i64,
+        day_rx: i64,
+        day_tx: i64,
+        month_rx: i64,
+        month_tx: i64,
+        month_used: i64,
+        total_rx: i64,
+        total_tx: i64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        fast: Option<&'a serde_json::value::RawValue>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        node: Option<&'a serde_json::value::RawValue>,
+    }
+
+    #[derive(Serialize)]
+    struct CachedDeltaMsg<'a> {
+        #[serde(rename = "type")]
+        kind: &'static str,
+        admin: bool,
+        ts: i64,
+        upserts: Vec<CachedDeltaUpsert<'a>>,
+        removed: Vec<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        incidents: Option<&'a serde_json::value::RawValue>,
+    }
+
+    let mut next_map = std::collections::HashMap::with_capacity(snap.nodes.len());
+    let mut upserts = Vec::new();
+    for n in &snap.nodes {
+        next_map.insert(n.id, (n.slow_h, n.fast_h));
+        match state.nodes.get(&n.id).copied() {
+            Some((prev_slow, prev_fast)) if prev_slow == n.slow_h && prev_fast == n.fast_h => {}
+            prev => {
+                let include_full_node = prev.is_none_or(|(prev_slow, _)| prev_slow != n.slow_h);
+                upserts.push(CachedDeltaUpsert {
+                    id: n.id,
+                    online: n.online,
+                    last_seen: n.last_seen,
+                    last_seen_ago: n.last_seen_ago,
+                    mute_until: n.mute_until,
+                    day_rx: n.day_rx,
+                    day_tx: n.day_tx,
+                    month_rx: n.month_rx,
+                    month_tx: n.month_tx,
+                    month_used: n.month_used,
+                    total_rx: n.total_rx,
+                    total_tx: n.total_tx,
+                    fast: n.fast_raw.as_deref(),
+                    node: if include_full_node { n.node_raw.as_deref() } else { None },
+                });
+            }
+        }
+    }
+
+    let mut removed: Vec<i64> = state
+        .nodes
+        .keys()
+        .copied()
+        .filter(|id| !next_map.contains_key(id))
+        .collect();
+    removed.sort_unstable();
+    state.nodes = next_map;
+
+    let inc_changed = state.incidents_hash != snap.inc_hash;
+    state.incidents_hash = snap.inc_hash;
+
+    serde_json::to_string(&CachedDeltaMsg {
+        kind: "delta",
+        admin: snap.admin,
+        ts: snap.ts,
+        upserts,
+        removed,
+        incidents: if inc_changed { snap.incidents_raw.as_deref() } else { None },
     })
     .unwrap_or_default()
 }
@@ -2357,8 +2638,8 @@ async fn stream_live_delta(app: Shared, mut socket: WebSocket, session: Option<S
             prev_key = Some(cur_key);
         }
         let text = match &audience {
-            LiveAudience::Public => build_delta_frame(&app, false, &mut state),
-            LiveAudience::Admin => build_delta_frame(&app, true, &mut state),
+            LiveAudience::Public => build_cached_delta_frame(&app, false, &mut state),
+            LiveAudience::Admin => build_cached_delta_frame(&app, true, &mut state),
             LiveAudience::Scoped(meta) => build_scoped_delta_frame(&app, meta, &mut state),
         };
         if text.is_empty() {
@@ -3137,6 +3418,7 @@ pub async fn batch_nodes_as(
                     let mut readings = crate::db::lock(&app.readings);
                     for id in &ids {
                         readings.remove(id);
+                        agent_ws::forget_locate(*id);
                     }
                 }
                 invalidate_snapshot(&app);
@@ -3336,6 +3618,7 @@ pub async fn delete_node(_: Admin, State(app): State<Shared>, Path(id): Path<i64
     app.agents.write().unwrap_or_else(|e| e.into_inner()).remove(&id);
     // Its held reading as well, which no node would book.
     crate::db::lock(&app.readings).remove(&id);
+    agent_ws::forget_locate(id);
     invalidate_snapshot(&app);
     Json(json!({"ok": true})).into_response()
 }
@@ -5794,7 +6077,7 @@ pub async fn push_heartbeat(
             {
                 crate::notify::emit(
                     &app,
-                    "push",
+                    "push_ok",
                     &m.name,
                     &m.group_name,
                     format!("🟢 被动心跳已恢复：{}", m.name),
