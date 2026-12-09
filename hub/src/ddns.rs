@@ -804,12 +804,12 @@ mod tests {
 
     #[test]
     fn untrusted_proxy_headers_fail_closed_while_direct_public_peer_passes() {
-        let public_peer: IpAddr = "198.51.100.42".parse().unwrap();
+        let public_peer: IpAddr = "93.184.216.34".parse().unwrap();
         let empty = axum::http::HeaderMap::new();
         assert_eq!(trusted_observed_address(public_peer, &empty), Some(public_peer));
 
         let mut proxied = axum::http::HeaderMap::new();
-        proxied.insert("x-forwarded-for", "203.0.113.9".parse().unwrap());
+        proxied.insert("x-forwarded-for", "1.1.1.1".parse().unwrap());
         assert_eq!(trusted_observed_address(public_peer, &proxied), None);
     }
 }
