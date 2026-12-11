@@ -5450,7 +5450,7 @@ pub async fn public_status_page(State(app): State<Shared>, Path(slug): Path<Stri
             let ok = w.chain_ok.unwrap_or(true)
                 && w.dns_ok.unwrap_or(true)
                 && w.last_error.is_empty()
-                && w.cert_days.map_or(true, |d| d > 0);
+                && w.cert_days.is_none_or(|d| d > 0);
             json!({
                 "id": w.id,
                 "name": w.name,
@@ -6451,7 +6451,7 @@ pub async fn prometheus_metrics(State(app): State<Shared>, headers: HeaderMap) -
                 w.chain_ok.unwrap_or(true)
                     && w.dns_ok.unwrap_or(true)
                     && w.last_error.is_empty()
-                    && w.cert_days.map_or(true, |d| d > 0),
+                    && w.cert_days.is_none_or(|d| d > 0),
             );
             out.push_str(&format!("rustprobe_domain_watch_up{{{w_labels}}} {ok}\n"));
             if let Some(days) = w.cert_days {
