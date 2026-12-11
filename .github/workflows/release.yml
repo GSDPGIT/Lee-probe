@@ -163,7 +163,7 @@ jobs:
           expected='MCowBQYDK2VwAyEAXAlwfRSPPOCakPe7Bf0ty/Usd4RwVf4veSz+FFfrG6U='
           actual="$(openssl pkey -pubin -in "$pub" -outform DER | openssl base64 -A)"
           [[ "$actual" == "$expected" ]] || { echo 'Release signer does not match the embedded public key' >&2; exit 1; }
-          for pin_file in README.md install.sh install.ps1 install-hub.sh web-admin/src/lib/commands.ts; do
+          for pin_file in README.md install.sh install.ps1 install-hub.sh scripts/install.sh web-admin/src/lib/commands.ts; do
             grep -Fq -- "$expected" "$pin_file" || { echo "Release public key mismatch in $pin_file" >&2; exit 1; }
           done
           rust_pin="$(sed -n '/^const AGENT_SIGNING_KEY:/,/^];/p' hub/src/main.rs | sed -n 's/0x\([0-9a-f][0-9a-f]\)/\1/gp' | tr -d ' ,\n')"
@@ -177,13 +177,14 @@ jobs:
               { echo "The tag does not match $manifest" >&2; exit 1; }
           done
           cp install.sh install.ps1 install-hub.sh compose.yaml bin/
+          cp scripts/install.sh bin/rustprobe-install.sh
           cd bin
           printf '%s\n' "$GITHUB_REF_NAME" > release-version.txt
           sha256sum monitor-hub-* monitor-agent-* install.sh install.ps1 install-hub.sh \
-            compose.yaml lee-probe-container-linux-*.tar.gz release-version.txt > sha256sums.txt
+            rustprobe-install.sh compose.yaml lee-probe-container-linux-*.tar.gz release-version.txt > sha256sums.txt
           sha256sum -c sha256sums.txt
           for file in monitor-hub-* monitor-agent-* install.sh install.ps1 install-hub.sh \
-            compose.yaml lee-probe-container-linux-*.tar.gz sha256sums.txt; do
+            rustprobe-install.sh compose.yaml lee-probe-container-linux-*.tar.gz sha256sums.txt; do
             openssl pkeyutl -sign -rawin -inkey "$key" -in "$file" -out "$file.sig"
             openssl pkeyutl -verify -rawin -pubin -inkey "$pub" -in "$file" -sigfile "$file.sig" >/dev/null
           done

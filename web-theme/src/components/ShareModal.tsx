@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks"
 import { api, type LatencyMatrixResponse, type Node } from "@/lib/api"
 import type { TargetCurrency } from "@/lib/config"
-import { carrierName, unlockShortLabel } from "@/components/Badges"
+import { carrierName, ipNativeStatus, unlockShortLabel } from "@/components/Badges"
 import { IconCheck, IconCopy, IconDownload, IconShare, IconX } from "@/components/Icons"
 import { cn } from "@/lib/cn"
 import {
@@ -71,6 +71,7 @@ export function ShareModal({
   const [tab, setTab] = useState<"poster" | "badge">(node ? "poster" : "badge")
   const [currency, setCurrency] = useState<TargetCurrency>(defaultCurrency)
   const [badgeTheme, setBadgeTheme] = useState<"dark" | "light">("dark")
+  const [includeWatermark, setIncludeWatermark] = useState(true)
   const [copiedKey, setCopiedKey] = useState<string>("")
   const [probes, setProbes] = useState<ProbeSnap[]>([])
   const [svgPreviewUrl, setSvgPreviewUrl] = useState<string>("")
@@ -558,9 +559,11 @@ export function ShareModal({
       ctx.fillStyle = "#64748b"
       ctx.fillText(`${siteName || "Aurora Monitor"} · 实时节点体检报告`, padX, H - 16)
 
-      const stamp = `Powered by Lee-Probe v4.0 · ${new Date().toLocaleString("zh-CN", { hour12: false })}`
-      const sw = ctx.measureText(stamp).width
-      ctx.fillText(stamp, W - padX - sw, H - 16)
+      if (includeWatermark) {
+        const stamp = "Powered by RustProbe · rustprobe.com"
+        const sw = ctx.measureText(stamp).width
+        ctx.fillText(stamp, W - padX - sw, H - 16)
+      }
 
       ctx.restore()
     }
@@ -578,7 +581,7 @@ export function ShareModal({
     return () => {
       cancelled = true
     }
-  }, [posterNode, tab, currency, probes, siteName, ratesMeta.updatedAt])
+  }, [posterNode, tab, currency, probes, siteName, includeWatermark, ratesMeta.updatedAt])
 
   const copyText = async (key: string, val: string) => {
     try {
@@ -608,6 +611,51 @@ export function ShareModal({
         setTimeout(() => setCopiedKey((k) => (k === "poster-img" ? "" : k)), 2200)
       } catch {}
     }, "image/png")
+  }
+
+  const copyNodeMarkdown = () => {
+    const node = posterNode
+    if (!node) return
+    const m = node.online ? node.metrics : null
+    const safe = (value: string | number) => String(value).replace(/[\r\n]+/g, " ").trim()
+    const ipStatus = ipNativeStatus(node)
+    const days = expiresIn(node)
+    const remaining = remainingValue(node, currency)
+    const unlocks = (m?.unlocks ?? []).map((u) => {
+      const state = u.status === "ok" ? "解锁" : u.status === "org" ? "仅自制内容" : "未解锁"
+      return `- ${safe(unlockShortLabel(u))}: ${state}`
+    })
+    const latency = probes.map((p) =>
+      p.ms !== null
+        ? `- ${safe(p.name)}: ${p.ms} ms · 丢包 ${p.loss}%${p.jitter != null ? ` · 抖动 ${Math.round(p.jitter)} ms` : ""}`
+        : `- ${safe(p.name)}: 超时 · 丢包 ${p.loss}%`,
+    )
+    const markdown = [
+      `# ${safe(node.name)}`,
+      "",
+      `- 地区：${safe(node.country || "未知")}`,
+      `- 状态：${node.online ? "在线" : "离线"}`,
+      "",
+      "## 节点配置",
+      `- CPU：${safe(cpuName(node.cpu_name) || "未知")} × ${node.cpu_cores} 核`,
+      `- 内存：${m ? pair(m.mem_used, m.mem_total) : bytes(node.mem_total)}`,
+      `- 磁盘：${m ? pair(m.disk_used, m.disk_total) : bytes(node.disk_total)}`,
+      `- 系统：${safe([osName(node.os), node.virt && node.virt !== "none" ? node.virt.toUpperCase() : "", node.arch].filter(Boolean).join(" · ") || "未知")}`,
+      "",
+      "## 三网延迟",
+      ...(latency.length ? latency : ["- 暂无近期探测数据"]),
+      "",
+      "## 流媒体 / AI 解锁",
+      ...(unlocks.length ? unlocks : ["- 暂无解锁数据"]),
+      `- IP 属性：${safe(ipStatus?.label ?? "未知")}`,
+      "",
+      "## 到期与剩余价值",
+      `- 续费：${node.price > 0 ? `${money(node.price, node.currency)} / ${cycle(node.billing_cycle)}` : "免费 / 自持"}`,
+      `- 到期：${safe(node.expires_at ? `${node.expires_at}${days !== null ? `（${days < 0 ? `已过期 ${-days} 天` : `剩余 ${days} 天`}）` : ""}` : "永久有效")}`,
+      `- 剩余价值：${remaining !== null ? shortMoney(remaining, currency) : node.billing_cycle === "once" && node.price > 0 ? "买断" : "—"}`,
+      ...(includeWatermark ? ["", "---", "Powered by RustProbe · rustprobe.com"] : []),
+    ].join("\n")
+    void copyText("node-markdown", markdown)
   }
 
   const snippets = useMemo(() => {
@@ -698,6 +746,15 @@ export function ShareModal({
                   ))}
                 </div>
               </div>
+              <label className="inline-flex cursor-pointer items-center gap-1.5 text-muted-foreground">
+                <input
+                  type="checkbox"
+                  checked={includeWatermark}
+                  onChange={(e) => setIncludeWatermark((e.target as HTMLInputElement).checked)}
+                  className="size-3.5 accent-brand"
+                />
+                <span>保留 RustProbe 水印</span>
+              </label>
             </div>
 
             <div className="overflow-hidden rounded-2xl border border-border/80 bg-[#0b0e17] shadow-inner">
@@ -705,6 +762,23 @@ export function ShareModal({
             </div>
 
             <div className="flex flex-wrap items-center justify-end gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={copyNodeMarkdown}
+                className="inline-flex items-center gap-1.5 rounded-lg border bg-card px-3.5 py-2 text-xs font-medium text-foreground shadow-2xs transition-colors hover:bg-accent"
+              >
+                {copiedKey === "node-markdown" ? (
+                  <>
+                    <IconCheck className="size-3.5 text-online" />
+                    <span className="text-online">Markdown 已复制</span>
+                  </>
+                ) : (
+                  <>
+                    <IconCopy className="size-3.5 text-muted-foreground" />
+                    <span>一键复制 NodeSeek 格式 (Markdown)</span>
+                  </>
+                )}
+              </button>
               <button
                 type="button"
                 onClick={copyPosterImage}

@@ -1,28 +1,31 @@
-# Lee-probe
+# RustProbe (Lee-probe)
+
+<p align="center"><a href="https://rustprobe.com">https://rustprobe.com</a></p>
 
 <p align="center">
   <strong>极致轻量 · 零信任安全 · 全维观测 · 14 套高定皮肤的下一代 Rust 服务器探针</strong>
 </p>
 
 <p align="center">
-  <img alt="Version" src="https://img.shields.io/badge/version-v5.6.6-0284c7?style=flat-square" />
+  <img alt="Version" src="https://img.shields.io/badge/version-v5.8.4-0284c7?style=flat-square" />
   <img alt="Stack" src="https://img.shields.io/badge/Rust-Axum_%2B_SQLite_TSDB-0f172a?style=flat-square&logo=rust" />
   <img alt="Agent" src="https://img.shields.io/badge/Agent-2.5_MB_%7C_~4.5_MB_RAM-059669?style=flat-square" />
   <img alt="Hub" src="https://img.shields.io/badge/Hub-8.0_MB_%7C_~24_MB_RAM-059669?style=flat-square" />
   <img alt="Security" src="https://img.shields.io/badge/Security-Ed25519_%2B_ChaCha20-d97706?style=flat-square" />
-  <img alt="Author" src="https://img.shields.io/badge/Author-GSDP-334155?style=flat-square" />
+  <img alt="Project" src="https://img.shields.io/badge/Project-RustProbe-334155?style=flat-square" />
 </p>
 
 <p align="center">
   <a href="#-界面实拍与核心视图">界面预览</a> ·
   <a href="#-与同类探针面板对比">同类对比</a> ·
   <a href="#-当前状态与实测数据">当前状态</a> ·
+  <a href="#2-零-webshell-只读-mcp">只读 MCP</a> ·
   <a href="docs/guide/README.md"><strong>📚 完整中文指南</strong></a> ·
   <a href="#快速安装部署">快速部署</a>
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/dashboard-light.png" alt="Lee-probe 默认浅色主题 · 冰川琉璃" width="100%" />
+  <img src="docs/screenshots/dashboard-light.png" alt="RustProbe (Lee-probe) 默认浅色主题 · 冰川琉璃" width="100%" />
 </p>
 
 ---
@@ -77,9 +80,9 @@
 
 ## 📊 与同类探针面板对比
 
-> **设计取向**：主打 **极致轻量、零信任安全、全维功能齐全、高颜值即开即用**。以下数据基于各项目公开架构与 Lee-probe `v5.6.6` 生产环境（12 台全球节点在线）实测。
+> **设计取向**：主打 **极致轻量、零信任安全、全维功能齐全、高颜值即开即用**。以下数据基于各项目公开架构与 RustProbe (Lee-probe) 生产环境（12 台全球节点在线）实测。
 
-| 维度 | 对比项 | **Lee-probe (本项目)** | 哪吒监控 (Nezha v1) | Komari | Beszel | ServerStatus-Rust |
+| 维度 | 对比项 | **RustProbe (Lee-probe)** | 哪吒监控 (Nezha v1) | Komari | Beszel | ServerStatus-Rust |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **极致轻量** | 核心技术栈 | **Rust 静态单文件（零依赖）** | Go | Go | Go (PocketBase) | Rust |
 | | Agent 体积 / 常驻内存 | **`2.5 MB` / `~4.5 MB` 实测** | ~15–25 MB / ~15–30 MB | ~10–15 MB / ~10–20 MB | ~10–15 MB / ~10–20 MB | ~3–5 MB / ~5–10 MB |
@@ -103,14 +106,14 @@
 
 ## 🚀 当前状态与实测数据
 
-> 项目目前为私有仓库开发打磨中，由 **GSDP** 持续维护，后续计划正式开源。
+> RustProbe (Lee-probe) 已进入开源发布阶段，由 **GSDP** 持续维护。项目主页：[rustprobe.com](https://rustprobe.com)。
 
-- **当前稳定版本**：`v5.6.6`（全平台 CI 自动构建与 Ed25519 签名发布，含 Linux `x86_64/arm64/armv7`、macOS `arm64`、Windows `x86_64/arm64` 与 Docker 便携镜像）。
+- **当前稳定版本**：`v5.8.4`（全平台 CI 自动构建与 Ed25519 签名发布，含 Linux `x86_64/arm64/armv7`、macOS `arm64`、Windows `x86_64/arm64` 与 Docker 便携镜像）。
 - **生产实测指标**（12 台全球节点覆盖 CN / HK / JP / SG / US / TW / KR）：
   - `monitor-agent`：静态单文件 **`2.5 MB`**，常驻内存 **`~4.5 MB RSS`**；
   - `monitor-hub`：静态单文件 **`8.0 MB`**（内嵌 14 套前端皮肤、管理后台与完整中文使用指南），12 节点在线常驻内存 **`~24.4 MB RSS`**；
   - 公开前端主包：**`~63 KiB Gzip`**，历史图表、世界地图、状态页与分享海报均按需懒加载。
-- **近期迭代亮点（v5.6.x）**：
+- **近期迭代亮点（v5.8.x）**：
   - 精雕 14 套浅/深高定皮肤与自适应品牌图标，右侧皮肤栏无模糊实时预览；
   - 全新悬停全景浮窗状态机（240ms 防误触延迟、离开秒关、卡片专属过渡桥彻底消除闪烁）；
   - OpenAI 延迟分级渐变柱 + 30 天在线率渐变柱（未满/离线红橙缺口高亮）；
@@ -161,12 +164,70 @@
 
 ## 快速安装部署
 
-### 1. 部署 Hub 服务端（Linux）
+### 1. 一行极速安装
+
+```bash
+curl -fsSL https://rustprobe.com/install.sh | sudo sh -s -- --site https://status.example.com
+```
+
+引导脚本从 GitHub Releases 下载官方 `install-hub.sh` 与 Ed25519 签名，验签通过后才执行；`--site` 填写你的 Hub HTTPS 域名。
+
+### 2. 零 WebShell 只读 MCP
+
+MCP 默认关闭。为 Hub 服务配置独立令牌并启用入口，建议把凭据放在权限为 `0600` 的 EnvironmentFile 中：
+
+```sh
+MONITOR_ENABLE_MCP=1
+MONITOR_MCP_TOKEN=替换为随机长令牌
+```
+
+systemd 部署可用 root-only 环境文件保存配置：
+
+```bash
+sudo install -d -m 0755 /etc/monitor
+sudo sh -c 'umask 077; printf "MONITOR_ENABLE_MCP=1\\nMONITOR_MCP_TOKEN=%s\\n" "$(openssl rand -hex 32)" > /etc/monitor/mcp.env'
+sudo systemctl edit monitor-hub
+```
+
+在打开的 override 中添加：
+
+```ini
+[Service]
+EnvironmentFile=/etc/monitor/mcp.env
+```
+
+保存后运行 `sudo systemctl daemon-reload && sudo systemctl restart monitor-hub`。MCP HTTP 地址为 `https://status.example.com/mcp`；请求使用 `Authorization: Bearer <MONITOR_MCP_TOKEN>`。每分钟最多处理 120 次工具调用。服务仅提供 `list_nodes`、`get_node_detail`、`get_ping_matrix`、`get_unlock_status`、`get_recent_alerts` 五个只读工具，没有命令执行、文件读写或 WebShell 工具。
+
+Claude Code 配置示例（把本地配置文件保存在个人目录，不要提交带令牌的文件）：
+
+```json
+{
+  "mcpServers": {
+    "rustprobe": {
+      "type": "http",
+      "url": "https://status.example.com/mcp",
+      "headers": { "Authorization": "Bearer YOUR_MCP_TOKEN" }
+    }
+  }
+}
+```
+
+Codex `~/.codex/config.toml` 示例：
+
+```toml
+[mcp_servers.rustprobe]
+url = "https://status.example.com/mcp"
+bearer_token_env_var = "RUSTPROBE_MCP_TOKEN"
+```
+
+启动 Codex 前设置 `RUSTPROBE_MCP_TOKEN`。Claude Code 与 Codex 当前 HTTP MCP 配置说明：[Claude Code MCP](https://code.claude.com/docs/en/mcp)、[Codex MCP](https://developers.openai.com/codex/mcp)。
+
+### 3. 手动部署 Hub 服务端（Linux）
 
 准备 systemd、curl、OpenSSL 3、coreutils 和 util-linux。从可信项目源取得下列发行公钥，保存为 `leep-release.pem`。将 `VERSION` 换成 GitHub Releases 上实际存在的签名版本。
 
 ```bash
-VERSION=v5.6.6
+VERSION=v5.8.4
 BASE="https://github.com/GSDPGIT/Lee-probe/releases/download/$VERSION"
 cat >leep-release.pem <<'PEM'
 -----BEGIN PUBLIC KEY-----
@@ -205,7 +266,7 @@ docker compose ps
 docker compose logs hub
 ```
 
-若已拥有 GHCR 拉取权限，可设置 `LEE_PROBE_IMAGE=ghcr.io/gsdpgit/lee-probe:5.6.6`，再执行 `docker compose up -d --wait`。
+若已拥有 GHCR 拉取权限，可设置 `LEE_PROBE_IMAGE=ghcr.io/gsdpgit/lee-probe:5.8.4`，再执行 `docker compose up -d --wait`。
 
 首次启动时从日志读取初始密码。升级前先备份数据和密钥，再将 `LEE_PROBE_IMAGE` 固定到目标版本并重新执行 `docker compose up -d --wait`。容器回滚时恢复与旧版相配的卷数据，然后切回旧镜像。更改宿主机监听端口可设置 `LEE_PROBE_PORT`。
 
@@ -270,7 +331,7 @@ cargo build --release --locked --workspace
 
 ### 发行签名
 
-GitHub 环境 `release-signing` 需要配置 `RELEASE_ED25519_PRIVATE_KEY_PEM`，内容为与内置发行公钥匹配的 Ed25519 PKCS#8 PEM 私钥。为每个已复审的版本添加精确标签规则（例如 `v5.6.6`）。工作流在密钥缺失或与固定公钥不符时会停止，发行密钥由维护者在仓库外保管。
+GitHub 环境 `release-signing` 需要配置 `RELEASE_ED25519_PRIVATE_KEY_PEM`，内容为与内置发行公钥匹配的 Ed25519 PKCS#8 PEM 私钥。为每个已复审的版本添加精确标签规则（例如 `v5.8.4`）。工作流在密钥缺失或与固定公钥不符时会停止，发行密钥由维护者在仓库外保管。
 
 ---
 
@@ -281,5 +342,5 @@ GitHub 环境 `release-signing` 需要配置 `RELEASE_ED25519_PRIVATE_KEY_PEM`�
 ---
 
 <p align="center">
-  <sub>© 2026 <strong>GSDP</strong> · <a href="https://github.com/GSDPGIT/Lee-probe">GSDPGIT/Lee-probe</a></sub>
+  <sub>© 2026 <strong>RustProbe</strong> · <a href="https://rustprobe.com">rustprobe.com</a> · <a href="https://github.com/GSDPGIT/Lee-probe">GSDPGIT/Lee-probe</a></sub>
 </p>
