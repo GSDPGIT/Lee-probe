@@ -99,20 +99,21 @@
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
-  /* Crisp ~85% desktop density (like 75-85% browser zoom) with smooth scaling on 2K/4K ultrawides */
+  /* Match crisp 75% desktop visual density natively, scaling smoothly on 2K/4K ultrawide screens.
+   * Scoped to .rp-scale-shell so fixed overlays (HoverPanorama, SkinDrawerPanel, Modals) keep exact 1:1 viewport coords. */
   @media (min-width: 1024px) {
-    html {
-      font-size: 13.75px;
+    .rp-scale-shell {
+      zoom: 0.75;
     }
   }
-  @media (min-width: 2000px) {
-    html {
-      font-size: 15px;
+  @media (min-width: 2200px) {
+    .rp-scale-shell {
+      zoom: 0.86;
     }
   }
-  @media (min-width: 2500px) {
-    html {
-      font-size: 16px;
+  @media (min-width: 2800px) {
+    .rp-scale-shell {
+      zoom: 0.96;
     }
   }
   h1, h2, h3, h4 {
