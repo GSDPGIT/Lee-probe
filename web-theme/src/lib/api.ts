@@ -40,7 +40,7 @@ export {
   type ZfsPool,
 } from "./wsMerge"
 
-export type MetricPoint = {
+export interface MetricPoint {
   ts: number
   minutes?: number
   cpu: number
@@ -61,7 +61,7 @@ export type MetricPoint = {
   temp?: number
 }
 
-export type PingPoint = {
+export interface PingPoint {
   task_id: number
   ts: number
   latency: number | null
@@ -69,14 +69,14 @@ export type PingPoint = {
   loss?: number
 }
 
-export type ProbeMeta = {
+export interface ProbeMeta {
   kind: string
   chain: string
   interval: number
   card_pin?: boolean
 }
 
-export type HistoryResponse = {
+export interface HistoryResponse {
   metrics: MetricPoint[]
   ping: PingPoint[]
   step?: number
@@ -85,13 +85,13 @@ export type HistoryResponse = {
   probe_meta?: Record<string, ProbeMeta>
 }
 
-export type FocusProbeBar = {
+export interface FocusProbeBar {
   ts: number
   ms: number | null
   ok: boolean
 }
 
-export type FocusProbeItem = {
+export interface FocusProbeItem {
   source: "ping"
   task_id: number
   name: string
@@ -105,14 +105,14 @@ export type FocusProbeItem = {
 
 export type FocusProbesMap = Record<string, FocusProbeItem[]>
 
-export type PushMonitorSample = {
+export interface PushMonitorSample {
   ts: number
   ok: boolean
   ping_ms: number | null
   msg: string
 }
 
-export type PublicPushMonitor = {
+export interface PublicPushMonitor {
   id: number
   name: string
   group_name: string
@@ -132,7 +132,7 @@ export type PublicPushMonitor = {
   samples: PushMonitorSample[]
 }
 
-export type MatrixTask = {
+export interface MatrixTask {
   id: number
   name: string
   kind: "tcp" | "http" | "icmp"
@@ -141,23 +141,20 @@ export type MatrixTask = {
   last_jitter?: number | null
 }
 
-export type MatrixCell = {
+export interface MatrixCell {
   latest: number | null
   avg: number | null
   loss: number
   jitter?: number | null
 }
 
-export type LatencyMatrixResponse = {
+export interface LatencyMatrixResponse {
   hours: number
   tasks: MatrixTask[]
-  nodes: {
-    node_id: number
-    cells: Record<string, MatrixCell>
-  }[]
+  nodes: { node_id: number; cells: Record<string, MatrixCell> }[]
 }
 
-export type MeResponse = {
+export interface MeResponse {
   authed: boolean
   github: boolean
   site_name: string
@@ -169,7 +166,7 @@ export type MeResponse = {
   oidc_name?: string
 }
 
-export type StatusPageMeta = {
+export interface StatusPageMeta {
   id: number
   slug: string
   title: string
@@ -180,7 +177,7 @@ export type StatusPageMeta = {
   show_matrix: boolean
 }
 
-export type StatusPageDomainWatch = {
+export interface StatusPageDomainWatch {
   id: number
   name: string
   domain: string
@@ -193,7 +190,7 @@ export type StatusPageDomainWatch = {
   last_check_at?: number
 }
 
-export type StatusPageData = {
+export interface StatusPageData {
   page: StatusPageMeta
   fleet_sla_30d?: number | null
   nodes: Node[]
@@ -205,8 +202,7 @@ export type StatusPageData = {
 export function isIncidentActive(inc: Incident): boolean {
   if (inc.status === "resolved") return false
   if (inc.resolved_at != null && inc.resolved_at !== 0 && inc.resolved_at !== "") return false
-  if (typeof inc.active === "boolean") return inc.active
-  return true
+  return typeof inc.active === "boolean" ? inc.active : true
 }
 
 export function incidentBody(inc: Incident): string {
@@ -214,47 +210,53 @@ export function incidentBody(inc: Incident): string {
 }
 
 export function groupsOf(nodes: Pick<Node, "group">[]): string[] {
-  return [...new Set(nodes.map((n) => n.group ?? "").filter(Boolean))]
+  const seen = new Set<string>()
+  for (const n of nodes) if (n.group) seen.add(n.group)
+  return [...seen]
 }
 
 export class ApiError extends Error {
-  status: number
+  readonly status: number
   constructor(status: number, message: string) {
     super(message)
     this.status = status
   }
 }
 
-async function failure(res: Response): Promise<ApiError> {
-  const ct = res.headers.get("content-type") ?? ""
-  let text = ""
-  if (ct.startsWith("text/plain")) {
-    text = (await res.text()).trim()
-  } else if (ct.startsWith("application/json")) {
-    const j = await res.json().catch(() => null)
-    if (j && typeof j.error === "string") text = j.error.trim()
+const REQUEST_TIMEOUT_MS = 20_000
+const MAX_TIMEOUT_RETRIES = 6
+
+async function buildApiError(res: Response): Promise<ApiError> {
+  const contentType = res.headers.get("content-type") ?? ""
+  let detail = ""
+  if (contentType.startsWith("text/plain")) {
+    detail = (await res.text()).trim()
+  } else if (contentType.startsWith("application/json")) {
+    const body = await res.json().catch(() => null)
+    if (body && typeof body.error === "string") detail = body.error.trim()
   }
-  return new ApiError(
-    res.status,
-    text || (res.status >= 500 ? `服务暂时无法访问（HTTP ${res.status}），稍后再试` : `请求被拦截（HTTP ${res.status}），稍后再试`),
-  )
+  const fallback =
+    res.status >= 500
+      ? `服务暂时无法访问（HTTP ${res.status}），稍后再试`
+      : `请求被拦截（HTTP ${res.status}），稍后再试`
+  return new ApiError(res.status, detail || fallback)
 }
 
-const TIMEOUT = 20_000
-const RETRIES = 6
-
 export async function api<T>(path: string): Promise<T> {
-  for (let attempt = 0; ; attempt++) {
+  for (let tries = 0; ; tries++) {
     try {
-      const res = await fetch(`/api${path}`, { signal: AbortSignal.timeout(TIMEOUT) })
-      if (!res.ok) throw await failure(res)
-      return await res.json().catch((e) => {
-        throw e instanceof SyntaxError ? new ApiError(res.status, "收到的不是状态数据，稍后再试") : e
-      })
-    } catch (e) {
-      if (e instanceof ApiError) throw e
-      const timedOut = e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError")
-      if (!timedOut || attempt === RETRIES) {
+      const res = await fetch(`/api${path}`, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) })
+      if (!res.ok) throw await buildApiError(res)
+      try {
+        return (await res.json()) as T
+      } catch (err) {
+        if (err instanceof SyntaxError) throw new ApiError(res.status, "收到的不是状态数据，稍后再试")
+        throw err
+      }
+    } catch (err) {
+      if (err instanceof ApiError) throw err
+      const isTimeout = err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError")
+      if (!isTimeout || tries >= MAX_TIMEOUT_RETRIES) {
         throw new ApiError(0, "网络连接失败，稍后再试")
       }
     }
@@ -267,35 +269,45 @@ export async function apiPost<T>(path: string, body: unknown): Promise<T> {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(TIMEOUT),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     })
-    if (!res.ok) throw await failure(res)
+    if (!res.ok) throw await buildApiError(res)
     return (await res.json().catch(() => ({}))) as T
-  } catch (e) {
-    if (e instanceof ApiError) throw e
+  } catch (err) {
+    if (err instanceof ApiError) throw err
     throw new ApiError(0, "网络连接失败，稍后再试")
   }
 }
 
-type HistoryCacheEntry = { at: number; data: HistoryResponse }
-const historyCache = new Map<string, HistoryCacheEntry>()
-const historyInFlight = new Map<string, Promise<HistoryResponse>>()
-const HISTORY_TTL_MS = 90_000
+function unwrapArray<T>(raw: unknown, ...keys: string[]): T[] {
+  if (Array.isArray(raw)) return raw as T[]
+  if (raw && typeof raw === "object") {
+    const obj = raw as Record<string, unknown>
+    for (const k of keys) {
+      if (Array.isArray(obj[k])) return obj[k] as T[]
+    }
+  }
+  return []
+}
 
-/** Synchronously reads fresh cached history so hover popovers render charts on frame 0 with zero flicker. */
+const HISTORY_TTL_MS = 90_000
+const HISTORY_CACHE_CAP = 80
+const historyStore = new Map<string, { at: number; data: HistoryResponse }>()
+const historyPending = new Map<string, Promise<HistoryResponse>>()
+
+const historyCacheKey = (nodeId: number, hours: number, series: string, points: number) =>
+  `${nodeId}:${hours}:${series}:${points}`
+
 export function peekNodeHistory(
   nodeId: number,
   hours: number,
   series: "all" | "metrics" | "ping" = "all",
   points = 480,
 ): HistoryResponse | null {
-  const key = `${nodeId}:${hours}:${series}:${points}`
-  const hit = historyCache.get(key)
-  if (hit && Date.now() - hit.at < HISTORY_TTL_MS) return hit.data
-  return null
+  const hit = historyStore.get(historyCacheKey(nodeId, hours, series, points))
+  return hit && Date.now() - hit.at < HISTORY_TTL_MS ? hit.data : null
 }
 
-/** Cached & deduplicated per-node history fetcher (90s TTL, max 80 entries) for instant hover & table expansions. */
 export async function fetchNodeHistory(
   nodeId: number,
   hours: number,
@@ -303,134 +315,119 @@ export async function fetchNodeHistory(
   points = 480,
   force = false,
 ): Promise<HistoryResponse> {
-  const key = `${nodeId}:${hours}:${series}:${points}`
-  const now = Date.now()
+  const key = historyCacheKey(nodeId, hours, series, points)
   if (!force) {
-    const hit = historyCache.get(key)
-    if (hit && now - hit.at < HISTORY_TTL_MS) return hit.data
-    const pending = historyInFlight.get(key)
-    if (pending) return pending
+    const cached = historyStore.get(key)
+    if (cached && Date.now() - cached.at < HISTORY_TTL_MS) return cached.data
+    const inflight = historyPending.get(key)
+    if (inflight) return inflight
   }
-  const seriesParam = series === "metrics" ? "&series=metrics" : series === "ping" ? "&series=ping" : ""
-  const req = api<HistoryResponse>(`/nodes/${nodeId}/metrics?hours=${hours}&points=${points}${seriesParam}`)
+
+  const suffix = series === "all" ? "" : `&series=${series}`
+  const task = api<HistoryResponse>(`/nodes/${nodeId}/metrics?hours=${hours}&points=${points}${suffix}`)
     .catch((err) => {
       if (isDemoShowcaseHost()) return buildDemoNodeHistory(nodeId, hours) as HistoryResponse
       throw err
     })
-    .then((data) => {
-      historyCache.set(key, { at: Date.now(), data })
-      if (historyCache.size > 80) {
-        const oldest = historyCache.keys().next().value
-        if (oldest !== undefined) historyCache.delete(oldest)
+    .then((payload) => {
+      historyStore.set(key, { at: Date.now(), data: payload })
+      if (historyStore.size > HISTORY_CACHE_CAP) {
+        const firstKey = historyStore.keys().next().value
+        if (firstKey !== undefined) historyStore.delete(firstKey)
       }
-      return data
+      return payload
     })
     .finally(() => {
-      historyInFlight.delete(key)
+      historyPending.delete(key)
     })
-  historyInFlight.set(key, req)
-  return req
+
+  historyPending.set(key, task)
+  return task
 }
 
 export function normalizeFocusProbes(raw: unknown): FocusProbesMap {
   if (!raw || typeof raw !== "object") return {}
-  const obj = raw as Record<string, unknown>
-  const source =
-    obj.probes && typeof obj.probes === "object" && !Array.isArray(obj.probes)
-      ? (obj.probes as Record<string, unknown>)
-      : obj.nodes && typeof obj.nodes === "object" && !Array.isArray(obj.nodes)
-        ? (obj.nodes as Record<string, unknown>)
-        : obj
-  const out: FocusProbesMap = {}
-  for (const [k, v] of Object.entries(source)) {
-    if (Array.isArray(v)) {
-      out[k] = v as FocusProbeItem[]
-    } else if (v && typeof v === "object" && "bars" in (v as Record<string, unknown>)) {
-      out[k] = [v as FocusProbeItem]
+  const record = raw as Record<string, unknown>
+  const nested =
+    record.probes && typeof record.probes === "object" && !Array.isArray(record.probes)
+      ? (record.probes as Record<string, unknown>)
+      : record.nodes && typeof record.nodes === "object" && !Array.isArray(record.nodes)
+        ? (record.nodes as Record<string, unknown>)
+        : record
+
+  const normalized: FocusProbesMap = {}
+  for (const [nodeKey, value] of Object.entries(nested)) {
+    if (Array.isArray(value)) normalized[nodeKey] = value as FocusProbeItem[]
+    else if (value && typeof value === "object" && "bars" in value) {
+      normalized[nodeKey] = [value as FocusProbeItem]
     }
   }
-  return out
+  return normalized
 }
 
-/** Fetches pinned per-node focus probes for home card micro-bars (`GET /api/nodes/focus-probes`).
- *  Returns `null` on transient network/503 error so callers preserve cached probes. */
 export async function fetchFocusProbes(limit = 24): Promise<FocusProbesMap | null> {
   try {
     const raw = await api<Record<string, unknown>>(`/nodes/focus-probes?limit=${limit}`)
     const parsed = normalizeFocusProbes(raw)
-    if (Object.keys(parsed).length === 0 && isDemoShowcaseHost()) {
-      return buildDemoFocusProbes(limit)
-    }
+    if (!Object.keys(parsed).length && isDemoShowcaseHost()) return buildDemoFocusProbes(limit)
     return parsed
   } catch {
-    if (isDemoShowcaseHost()) return buildDemoFocusProbes(limit)
-    return null
+    return isDemoShowcaseHost() ? buildDemoFocusProbes(limit) : null
   }
 }
 
-/** Fetches public push monitors for the global key-link strip and node E2E telemetry.
- *  Returns `null` on transient error so callers preserve cached monitors. */
 export async function fetchPublicPushMonitors(): Promise<PublicPushMonitor[] | null> {
   try {
     const raw = await api<unknown>("/push-monitors/public")
-    let list: PublicPushMonitor[] = []
-    if (Array.isArray(raw)) list = raw as PublicPushMonitor[]
-    else if (raw && typeof raw === "object") {
-      const obj = raw as Record<string, unknown>
-      if (Array.isArray(obj.monitors)) list = obj.monitors as PublicPushMonitor[]
-      else if (Array.isArray(obj.items)) list = obj.items as PublicPushMonitor[]
-    }
-    if (list.length === 0 && isDemoShowcaseHost()) return buildDemoPublicPushMonitors()
-    return list
+    const items = unwrapArray<PublicPushMonitor>(raw, "monitors", "items")
+    return !items.length && isDemoShowcaseHost() ? buildDemoPublicPushMonitors() : items
   } catch {
-    if (isDemoShowcaseHost()) return buildDemoPublicPushMonitors()
-    return null
+    return isDemoShowcaseHost() ? buildDemoPublicPushMonitors() : null
   }
 }
 
-/** Fetches historical samples for a specific public push monitor. */
 export async function fetchPushMonitorHistory(id: number, hours: number): Promise<PushMonitorSample[]> {
   try {
     const raw = await api<unknown>(`/push-monitors/${id}/history?hours=${hours}`)
-    let list: PushMonitorSample[] = []
-    if (Array.isArray(raw)) list = raw as PushMonitorSample[]
-    else if (raw && typeof raw === "object") {
-      const obj = raw as Record<string, unknown>
-      if (Array.isArray(obj.samples)) list = obj.samples as PushMonitorSample[]
-      else if (Array.isArray(obj.history)) list = obj.history as PushMonitorSample[]
-    }
-    if (list.length === 0 && isDemoShowcaseHost()) return buildDemoPushMonitorHistory(id, hours)
-    return list
+    const rows = unwrapArray<PushMonitorSample>(raw, "samples", "history")
+    return !rows.length && isDemoShowcaseHost() ? buildDemoPushMonitorHistory(id, hours) : rows
   } catch (err) {
     if (isDemoShowcaseHost()) return buildDemoPushMonitorHistory(id, hours)
     throw err
   }
 }
 
-const KEEP = 60
+const SPEED_SERIES_CAP = 60
 export const speedHistory = new Map<string | null, { rx: number; tx: number }[]>()
 
-export function sample(nodes: Node[]) {
-  const totals = new Map<string | null, { rx: number; tx: number }>()
-  for (const n of nodes) {
-    const rawCode = (n.country ?? "").trim().toUpperCase()
-    const regionKey = `__region:${rawCode === "UK" ? "GB" : rawCode}`
-    for (const key of [null, n.group ?? "", regionKey]) {
-      const total = totals.get(key) ?? { rx: 0, tx: 0 }
-      if (n.online && n.metrics) {
-        total.rx += n.metrics.net_rx
-        total.tx += n.metrics.net_tx
+export function sample(nodes: Node[]): void {
+  const sums = new Map<string | null, { rx: number; tx: number }>()
+  for (const node of nodes) {
+    const cc = (node.country ?? "").trim().toUpperCase()
+    const bucketKeys: (string | null)[] = [null, node.group ?? "", `__region:${cc === "UK" ? "GB" : cc}`]
+    const rx = node.online && node.metrics ? node.metrics.net_rx : 0
+    const tx = node.online && node.metrics ? node.metrics.net_tx : 0
+    for (const k of bucketKeys) {
+      const acc = sums.get(k)
+      if (acc) {
+        acc.rx += rx
+        acc.tx += tx
+      } else {
+        sums.set(k, { rx, tx })
       }
-      totals.set(key, total)
     }
   }
-  for (const key of speedHistory.keys()) if (!totals.has(key)) speedHistory.delete(key)
-  for (const [key, total] of totals) {
-    const series = speedHistory.get(key) ?? []
-    series.push(total)
-    if (series.length > KEEP) series.shift()
-    speedHistory.set(key, series)
+  for (const k of speedHistory.keys()) if (!sums.has(k)) speedHistory.delete(k)
+  for (const [k, point] of sums) {
+    const list = speedHistory.get(k) ?? []
+    list.push(point)
+    if (list.length > SPEED_SERIES_CAP) list.shift()
+    speedHistory.set(k, list)
   }
+}
+
+function canUseModuleWorker(): boolean {
+  return typeof Worker !== "undefined" && location.origin !== "null" && location.protocol !== "file:"
 }
 
 export function useNodes(enabled = true) {
@@ -440,39 +437,60 @@ export function useNodes(enabled = true) {
   const [closed, setClosed] = useState(false)
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null)
   const [syncDegraded, setSyncDegraded] = useState(false)
-  const retryRef = useRef<(() => void) | null>(null)
+  const triggerReconnect = useRef<(() => void) | null>(null)
 
   const retryNow = useCallback(() => {
-    retryRef.current?.()
+    triggerReconnect.current?.()
   }, [])
 
   useEffect(() => {
     if (!enabled) return
-    let socket: WebSocket | null = null
-    let worker: Worker | null = null
-    let workerOwnsSocket = false
-    let workerPreOpenCloses = 0
-    let resetMainWatch: (() => void) | null = null
-    let poll: ReturnType<typeof setInterval> | null = null
-    let retry: ReturnType<typeof setTimeout> | null = null
-    let retryAttempt = 0
-    let silent: ReturnType<typeof setTimeout> | null = null
-    let gap = false
-    let currentNodes: Node[] | null = null
-    let epoch = 0
-    let streamCurrent = false
-    let streamRevision = 0
 
-    const isPreviewMock = Boolean((globalThis as { __LP_PREVIEW_HUB__?: boolean }).__LP_PREVIEW_HUB__)
+    const wsUrl = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/ws${WS_QUERY}`
+    const previewMock = Boolean((globalThis as { __LP_PREVIEW_HUB__?: boolean }).__LP_PREVIEW_HUB__)
 
-    const commitMerged = (merged: { nodes: Node[]; incidents?: Incident[] }) => {
-      const effectiveNodes =
-        merged.nodes.length === 0 && isDemoShowcaseHost() ? buildDemoPreviewNodes() : merged.nodes
-      currentNodes = effectiveNodes
-      if (gap) speedHistory.clear()
-      gap = false
-      sample(effectiveNodes)
-      setNodes(effectiveNodes)
+    const state = {
+      ws: null as WebSocket | null,
+      worker: null as Worker | null,
+      workerOwnsWs: false,
+      workerFailures: 0,
+      pollTimer: null as ReturnType<typeof setInterval> | null,
+      retryTimer: null as ReturnType<typeof setTimeout> | null,
+      silentTimer: null as ReturnType<typeof setTimeout> | null,
+      resetWatch: null as (() => void) | null,
+      backoffStep: 0,
+      hadGap: false,
+      latest: null as Node[] | null,
+      epoch: 0,
+      liveStream: false,
+      streamSeq: 0,
+    }
+
+    const markDegraded = () => {
+      if (state.latest !== null) setSyncDegraded(true)
+    }
+
+    const stopPoll = () => {
+      if (!state.pollTimer) return
+      clearInterval(state.pollTimer)
+      state.pollTimer = null
+    }
+
+    const sendWorker = (cmd: WorkerCmd) => {
+      try {
+        state.worker?.postMessage({ ...cmd, epoch: state.epoch })
+      } catch {}
+    }
+
+    const commitSnapshot = (merged: { nodes: Node[]; incidents?: Incident[] }) => {
+      const list = !merged.nodes.length && isDemoShowcaseHost() ? buildDemoPreviewNodes() : merged.nodes
+      state.latest = list
+      if (state.hadGap) {
+        speedHistory.clear()
+        state.hadGap = false
+      }
+      sample(list)
+      setNodes(list)
       if (merged.incidents !== undefined) setIncidents(merged.incidents)
       setLastSyncedAt(Date.now())
       setSyncDegraded(false)
@@ -480,226 +498,202 @@ export function useNodes(enabled = true) {
       setClosed(false)
     }
 
-    const receiveRawOnMain = (frame: unknown) => {
-      commitMerged(applyWsFrame(currentNodes, frame))
-    }
-
-    const postWorker = (cmd: WorkerCmd) => {
-      try {
-        worker?.postMessage({ ...cmd, epoch })
-      } catch {}
-    }
-
-    if (
-      typeof Worker !== "undefined" &&
-      location.origin !== "null" &&
-      location.protocol !== "file:"
-    ) {
-      try {
-        worker = new Worker(new URL("./wsWorker.ts", import.meta.url), { type: "module" })
-        workerOwnsSocket = !isPreviewMock
-        worker.onmessage = (ev: MessageEvent<WorkerMsg>) => {
-          const msg = ev.data
-          if (!msg || msg.epoch !== epoch) return
-          if (msg.type === "frame") {
-            if (msg.source === "seed" && streamCurrent) return
-            if (msg.source === "stream") {
-              workerPreOpenCloses = 0
-              retryAttempt = 0
-              streamCurrent = true
-              streamRevision++
-              resetMainWatch?.()
-            }
-            if (msg.source === "stream" && poll) {
-              clearInterval(poll)
-              poll = null
-            }
-            commitMerged(msg)
-          } else if (msg.type === "silent") {
-            if (currentNodes !== null) setSyncDegraded(true)
-            setError("实时数据流中断，正在重新连接…")
-            resume()
-          } else if (msg.type === "close") {
-            streamCurrent = false
-            if (currentNodes !== null) setSyncDegraded(true)
-            if (msg.everOpened) {
-              workerPreOpenCloses = 0
-            } else if (workerOwnsSocket) {
-              workerPreOpenCloses++
-              if (workerPreOpenCloses >= 3) {
-                workerOwnsSocket = false
-                connectMain()
-                return
-              }
-            }
-            poll ??= setInterval(fetchOnce, 5000)
-            scheduleReconnect()
-          }
-        }
-        worker.onerror = () => {
-          try {
-            worker?.terminate()
-          } catch {}
-          worker = null
-          if (workerOwnsSocket) {
-            workerOwnsSocket = false
-            connectMain()
-          }
-        }
-      } catch {
-        worker = null
-        workerOwnsSocket = false
-      }
-    }
-
-    const fetchIncidents = () => {
-      const started = epoch
-      const revision = streamRevision
+    const pollSnapshot = () => {
+      const snapEpoch = state.epoch
+      const snapSeq = state.streamSeq
       api<{ incidents: Incident[] }>("/incidents")
-        .then((d) => {
-          if (started === epoch && revision === streamRevision && !streamCurrent && Array.isArray(d.incidents)) setIncidents(d.incidents)
+        .then((res) => {
+          if (snapEpoch === state.epoch && snapSeq === state.streamSeq && !state.liveStream && Array.isArray(res.incidents)) {
+            setIncidents(res.incidents)
+          }
         })
         .catch(() => {})
-    }
 
-    const fetchOnce = () => {
-      const started = epoch
-      const revision = streamRevision
-      fetchIncidents()
       return api<{ nodes: Node[]; incidents?: Incident[] }>("/nodes")
-        .then((d) => {
-          if (started !== epoch || revision !== streamRevision || streamCurrent) return
-          if (worker) postWorker({ cmd: "seed", frame: d })
-          else receiveRawOnMain(d)
+        .then((res) => {
+          if (snapEpoch !== state.epoch || snapSeq !== state.streamSeq || state.liveStream) return
+          if (state.worker) sendWorker({ cmd: "seed", frame: res })
+          else commitSnapshot(applyWsFrame(state.latest, res))
         })
-        .catch((e: Error) => {
-          if (started !== epoch || revision !== streamRevision || streamCurrent) return
-          if (e instanceof ApiError && e.status === 0 && socket?.readyState === WebSocket.OPEN) return
-          if (currentNodes !== null) setSyncDegraded(true)
-          setError(e.message)
-          if (e instanceof ApiError && e.status === 401) setClosed(true)
+        .catch((err: Error) => {
+          if (snapEpoch !== state.epoch || snapSeq !== state.streamSeq || state.liveStream) return
+          if (err instanceof ApiError && err.status === 0 && state.ws?.readyState === WebSocket.OPEN) return
+          markDegraded()
+          setError(err.message)
+          if (err instanceof ApiError && err.status === 401) setClosed(true)
         })
     }
 
-    const url = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/ws${WS_QUERY}`
+    const ensurePolling = () => {
+      state.pollTimer ??= setInterval(pollSnapshot, 5000)
+    }
 
-    const connectMain = () => {
-      let opened: WebSocket
+    const queueReconnect = () => {
+      if (state.retryTimer) clearTimeout(state.retryTimer)
+      const capMs = Math.min(30_000, 1000 * 2 ** Math.min(state.backoffStep, 5))
+      state.backoffStep += 1
+      const jitterMs = Math.round(capMs * (0.5 + Math.random() * 0.5))
+      state.retryTimer = setTimeout(() => {
+        state.retryTimer = null
+        openStream()
+      }, jitterMs)
+    }
+
+    const openMainSocket = () => {
+      let sock: WebSocket
       try {
-        opened = new WebSocket(url)
+        sock = new WebSocket(wsUrl)
       } catch {
-        if (currentNodes !== null) setSyncDegraded(true)
-        poll ??= setInterval(fetchOnce, 5000)
+        markDegraded()
+        ensurePolling()
         return
       }
-      socket = opened
-      const watch = () => {
-        if (silent) clearTimeout(silent)
-        silent = setTimeout(() => {
-          if (currentNodes !== null) setSyncDegraded(true)
+      state.ws = sock
+
+      const armWatchdog = () => {
+        if (state.silentTimer) clearTimeout(state.silentTimer)
+        state.silentTimer = setTimeout(() => {
+          markDegraded()
           setError("实时数据流中断，正在重新连接…")
-          resume()
+          restart()
         }, 10_000)
       }
-      resetMainWatch = watch
-      watch()
+      state.resetWatch = armWatchdog
+      armWatchdog()
 
-      let decoded = Promise.resolve()
-      opened.onmessage = (event) => {
-        if (socket !== opened || opened.readyState !== WebSocket.OPEN) return
-        if (worker) {
-          postWorker({ cmd: "ingest", data: event.data })
+      let queue = Promise.resolve()
+      sock.onmessage = (ev) => {
+        if (state.ws !== sock || sock.readyState !== WebSocket.OPEN) return
+        if (state.worker) {
+          sendWorker({ cmd: "ingest", data: ev.data })
           return
         }
-        decoded = decoded
+        queue = queue
           .then(async () => {
-            const parsed = JSON.parse(await frameText(event.data))
-            if (socket !== opened || opened.readyState !== WebSocket.OPEN || !isStreamFrame(parsed, streamCurrent)) return
-            receiveRawOnMain(parsed)
-            retryAttempt = 0
-            streamCurrent = true
-            streamRevision++
-            watch()
-            if (poll) {
-              clearInterval(poll)
-              poll = null
-            }
+            const parsed = JSON.parse(await frameText(ev.data))
+            if (state.ws !== sock || sock.readyState !== WebSocket.OPEN || !isStreamFrame(parsed, state.liveStream)) return
+            commitSnapshot(applyWsFrame(state.latest, parsed))
+            state.backoffStep = 0
+            state.liveStream = true
+            state.streamSeq += 1
+            armWatchdog()
+            stopPoll()
           })
           .catch((e) => console.warn("live frame dropped:", e))
       }
-      opened.onerror = () => opened.close()
-      opened.onclose = () => {
-        streamCurrent = false
-        resetMainWatch = null
-        if (currentNodes !== null) setSyncDegraded(true)
-        postWorker({ cmd: "disconnect" })
-        if (silent) clearTimeout(silent)
-        poll ??= setInterval(fetchOnce, 5000)
-        scheduleReconnect()
+      sock.onerror = () => sock.close()
+      sock.onclose = () => {
+        state.liveStream = false
+        state.resetWatch = null
+        markDegraded()
+        sendWorker({ cmd: "disconnect" })
+        if (state.silentTimer) clearTimeout(state.silentTimer)
+        ensurePolling()
+        queueReconnect()
       }
     }
 
-    const connect = () => {
-      if (retry) {
-        clearTimeout(retry)
-        retry = null
+    const openStream = () => {
+      if (state.retryTimer) {
+        clearTimeout(state.retryTimer)
+        state.retryTimer = null
       }
-      if (worker && workerOwnsSocket) {
-        postWorker({ cmd: "connect", url })
-      } else {
-        connectMain()
+      if (state.worker && state.workerOwnsWs) sendWorker({ cmd: "connect", url: wsUrl })
+      else openMainSocket()
+    }
+
+    const suspend = () => {
+      state.epoch += 1
+      state.liveStream = false
+      state.resetWatch = null
+      sendWorker({ cmd: "disconnect" })
+      if (state.ws) {
+        state.ws.onclose = null
+        state.ws.close()
+        state.ws = null
+      }
+      stopPoll()
+      if (state.retryTimer) clearTimeout(state.retryTimer)
+      if (state.silentTimer) clearTimeout(state.silentTimer)
+      state.retryTimer = null
+      state.silentTimer = null
+    }
+
+    const restart = () => {
+      suspend()
+      state.backoffStep = 0
+      state.hadGap = true
+      pollSnapshot()
+      openStream()
+    }
+
+    if (canUseModuleWorker()) {
+      try {
+        const w = new Worker(new URL("./wsWorker.ts", import.meta.url), { type: "module" })
+        state.worker = w
+        state.workerOwnsWs = !previewMock
+        w.onmessage = (ev: MessageEvent<WorkerMsg>) => {
+          const msg = ev.data
+          if (!msg || msg.epoch !== state.epoch) return
+          if (msg.type === "frame") {
+            if (msg.source === "seed" && state.liveStream) return
+            if (msg.source === "stream") {
+              state.workerFailures = 0
+              state.backoffStep = 0
+              state.liveStream = true
+              state.streamSeq += 1
+              state.resetWatch?.()
+              stopPoll()
+            }
+            commitSnapshot(msg)
+          } else if (msg.type === "silent") {
+            markDegraded()
+            setError("实时数据流中断，正在重新连接…")
+            restart()
+          } else if (msg.type === "close") {
+            state.liveStream = false
+            markDegraded()
+            if (msg.everOpened) {
+              state.workerFailures = 0
+            } else if (state.workerOwnsWs && ++state.workerFailures >= 3) {
+              state.workerOwnsWs = false
+              openMainSocket()
+              return
+            }
+            ensurePolling()
+            queueReconnect()
+          }
+        }
+        w.onerror = () => {
+          try {
+            state.worker?.terminate()
+          } catch {}
+          state.worker = null
+          if (state.workerOwnsWs) {
+            state.workerOwnsWs = false
+            openMainSocket()
+          }
+        }
+      } catch {
+        state.worker = null
+        state.workerOwnsWs = false
       }
     }
 
-    const scheduleReconnect = () => {
-      if (retry) clearTimeout(retry)
-      const base = Math.min(30_000, 1000 * 2 ** Math.min(retryAttempt, 5))
-      retryAttempt++
-      const delay = Math.round(base * (0.5 + Math.random() * 0.5))
-      retry = setTimeout(() => {
-        retry = null
-        connect()
-      }, delay)
-    }
-
-    const pause = () => {
-      epoch++
-      streamCurrent = false
-      resetMainWatch = null
-      postWorker({ cmd: "disconnect" })
-      if (socket) {
-        socket.onclose = null
-        socket.close()
-        socket = null
-      }
-      if (poll) clearInterval(poll)
-      if (retry) clearTimeout(retry)
-      if (silent) clearTimeout(silent)
-      poll = retry = silent = null
-    }
-
-    const resume = () => {
-      pause()
-      retryAttempt = 0
-      gap = true
-      fetchOnce()
-      connect()
-    }
-
-    retryRef.current = resume
-    const visibility = () => (document.hidden ? pause() : resume())
-    document.addEventListener("visibilitychange", visibility)
-    resume()
+    triggerReconnect.current = restart
+    const onVisibility = () => (document.hidden ? suspend() : restart())
+    document.addEventListener("visibilitychange", onVisibility)
+    restart()
 
     return () => {
-      retryRef.current = null
-      document.removeEventListener("visibilitychange", visibility)
-      pause()
-      if (worker) {
+      triggerReconnect.current = null
+      document.removeEventListener("visibilitychange", onVisibility)
+      suspend()
+      if (state.worker) {
         try {
-          worker.terminate()
+          state.worker.terminate()
         } catch {}
-        worker = null
+        state.worker = null
       }
     }
   }, [enabled])

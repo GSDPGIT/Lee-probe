@@ -1,8 +1,8 @@
 import type { Node } from "@/lib/api"
 import type { TargetCurrency } from "@/lib/config"
-import { CompactList } from "@/components/CompactList"
+import { CompactFleetList } from "@/components/CompactFleetList"
 import { LatencyMatrix } from "@/components/LatencyMatrix"
-import { ServerTable } from "@/components/ServerTable"
+import { FleetTable } from "@/components/FleetTable"
 
 export function SecondaryViews({
   mode,
@@ -23,7 +23,7 @@ export function SecondaryViews({
 }) {
   if (mode === "compact") {
     return (
-      <CompactList
+      <CompactFleetList
         nodes={nodes}
         showBilling={showBilling}
         targetCurrency={targetCurrency}
@@ -34,7 +34,7 @@ export function SecondaryViews({
   }
   if (mode === "table") {
     return (
-      <ServerTable
+      <FleetTable
         nodes={nodes}
         showBilling={showBilling}
         targetCurrency={targetCurrency}

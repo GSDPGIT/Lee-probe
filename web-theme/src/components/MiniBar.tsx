@@ -1,28 +1,29 @@
 import { cn } from "@/lib/cn"
 
-/** High-density inline GPU-composited progress bar for Compact and Table views. */
-export function MiniBar({
-  pct,
-  secondaryPct,
-  label,
-  tooltip,
-  className,
-}: {
+type Tone = { fill: string; text: string }
+
+function pickTone(pct: number): Tone {
+  if (pct >= 90) return { fill: "bg-danger/28 dark:bg-danger/35", text: "text-danger" }
+  if (pct >= 75) return { fill: "bg-warn/28 dark:bg-warn/35", text: "text-warn" }
+  return { fill: "bg-brand/20 dark:bg-brand/28", text: "text-foreground/90" }
+}
+
+const clampPct = (v: number, ceiling = 100) => Math.max(0, Math.min(ceiling, v))
+
+export interface MiniBarProps {
   pct: number | null
   secondaryPct?: number | null
   label?: string
   tooltip?: string
   className?: string
-}) {
-  const clamped = pct === null ? 0 : Math.min(100, Math.max(0, pct))
-  const sec = secondaryPct && pct !== null ? Math.min(100 - clamped, Math.max(0, secondaryPct)) : 0
-  const combined = clamped + sec
-  const fillTone =
-    clamped >= 90
-      ? "bg-danger/28 dark:bg-danger/35"
-      : clamped >= 75
-        ? "bg-warn/28 dark:bg-warn/35"
-        : "bg-brand/20 dark:bg-brand/28"
+}
+
+/** Inline GPU-composited progress bar used by compact list & fleet table cells. */
+export function MiniBar({ pct, secondaryPct, label, tooltip, className }: MiniBarProps) {
+  const primary = pct === null ? 0 : clampPct(pct)
+  const extra = pct !== null && secondaryPct ? clampPct(secondaryPct, 100 - primary) : 0
+  const tone = pickTone(primary)
+  const caption = label ?? (pct === null ? "—" : `${pct.toFixed(1)}%`)
 
   return (
     <div
@@ -32,26 +33,26 @@ export function MiniBar({
         className,
       )}
     >
-      {sec > 0 && (
+      {extra > 0 && (
         <div
           className="absolute inset-0 origin-left bg-brand/10 dark:bg-brand/14 transition-transform duration-300 ease-out will-change-transform"
-          style={{ transform: `scaleX(${combined / 100})` }}
+          style={{ transform: `scaleX(${(primary + extra) / 100})` }}
         />
       )}
       <div
         className={cn(
           "absolute inset-0 origin-left transition-transform duration-300 ease-out will-change-transform",
-          fillTone,
+          tone.fill,
         )}
-        style={{ transform: `scaleX(${clamped / 100})` }}
+        style={{ transform: `scaleX(${primary / 100})` }}
       />
       <span
         className={cn(
           "tnum relative z-1 flex h-full items-center justify-between px-1.5 text-[11px] leading-none font-medium",
-          clamped >= 90 ? "text-danger" : clamped >= 75 ? "text-warn" : "text-foreground/90",
+          tone.text,
         )}
       >
-        <span className="truncate">{label ?? (pct === null ? "—" : `${pct.toFixed(1)}%`)}</span>
+        <span className="truncate">{caption}</span>
       </span>
     </div>
   )
