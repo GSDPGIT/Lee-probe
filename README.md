@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version" src="https://img.shields.io/badge/version-v5.8.4-0284c7?style=flat-square" />
+  <img alt="Version" src="https://img.shields.io/badge/version-v5.9.0-0284c7?style=flat-square" />
   <img alt="Stack" src="https://img.shields.io/badge/Rust-Axum_%2B_SQLite_TSDB-0f172a?style=flat-square&logo=rust" />
   <img alt="Agent" src="https://img.shields.io/badge/Agent-2.5_MB_%7C_~4.5_MB_RAM-059669?style=flat-square" />
   <img alt="Hub" src="https://img.shields.io/badge/Hub-8.0_MB_%7C_~24_MB_RAM-059669?style=flat-square" />
@@ -108,7 +108,7 @@
 
 > RustProbe (Lee-probe) 已进入开源发布阶段，由 **GSDP** 持续维护。项目主页：[rustprobe.com](https://rustprobe.com)。
 
-- **当前稳定版本**：`v5.8.4`（全平台 CI 自动构建与 Ed25519 签名发布，含 Linux `x86_64/arm64/armv7`、macOS `arm64`、Windows `x86_64/arm64` 与 Docker 便携镜像）。
+- **当前稳定版本**：`v5.9.0`（全平台 CI 自动构建与 Ed25519 签名发布，含 Linux `x86_64/arm64/armv7`、macOS `arm64`、Windows `x86_64/arm64` 与 Docker 便携镜像）。
 - **生产实测指标**（12 台全球节点覆盖 CN / HK / JP / SG / US / TW / KR）：
   - `monitor-agent`：静态单文件 **`2.5 MB`**，常驻内存 **`~4.5 MB RSS`**；
   - `monitor-hub`：静态单文件 **`8.0 MB`**（内嵌 14 套前端皮肤、管理后台与完整中文使用指南），12 节点在线常驻内存 **`~24.4 MB RSS`**；
@@ -227,7 +227,7 @@ bearer_token_env_var = "RUSTPROBE_MCP_TOKEN"
 准备 systemd、curl、OpenSSL 3、coreutils 和 util-linux。从可信项目源取得下列发行公钥，保存为 `leep-release.pem`。将 `VERSION` 换成 GitHub Releases 上实际存在的签名版本。
 
 ```bash
-VERSION=v5.8.4
+VERSION=v5.9.0
 BASE="https://github.com/GSDPGIT/Lee-probe/releases/download/$VERSION"
 cat >leep-release.pem <<'PEM'
 -----BEGIN PUBLIC KEY-----
@@ -266,7 +266,7 @@ docker compose ps
 docker compose logs hub
 ```
 
-若已拥有 GHCR 拉取权限，可设置 `LEE_PROBE_IMAGE=ghcr.io/gsdpgit/lee-probe:5.8.4`，再执行 `docker compose up -d --wait`。
+若已拥有 GHCR 拉取权限，可设置 `LEE_PROBE_IMAGE=ghcr.io/gsdpgit/lee-probe:5.9.0`，再执行 `docker compose up -d --wait`。
 
 首次启动时从日志读取初始密码。升级前先备份数据和密钥，再将 `LEE_PROBE_IMAGE` 固定到目标版本并重新执行 `docker compose up -d --wait`。容器回滚时恢复与旧版相配的卷数据，然后切回旧镜像。更改宿主机监听端口可设置 `LEE_PROBE_PORT`。
 
@@ -331,7 +331,7 @@ cargo build --release --locked --workspace
 
 ### 发行签名
 
-GitHub 环境 `release-signing` 需要配置 `RELEASE_ED25519_PRIVATE_KEY_PEM`，内容为与内置发行公钥匹配的 Ed25519 PKCS#8 PEM 私钥。为每个已复审的版本添加精确标签规则（例如 `v5.8.4`）。工作流在密钥缺失或与固定公钥不符时会停止，发行密钥由维护者在仓库外保管。
+GitHub 环境 `release-signing` 需要配置 `RELEASE_ED25519_PRIVATE_KEY_PEM`，内容为与内置发行公钥匹配的 Ed25519 PKCS#8 PEM 私钥。为每个已复审的版本添加精确标签规则（例如 `v5.9.0`）。工作流在密钥缺失或与固定公钥不符时会停止，发行密钥由维护者在仓库外保管。
 
 ---
 
