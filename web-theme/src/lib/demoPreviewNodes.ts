@@ -404,7 +404,7 @@ export function buildDemoPublicPushMonitors(): PublicPushMonitor[] {
     {
       id: 901,
       nameZh: "家里→HK-HKG CMI",
-      nameEn: "Home→HK-HKG CMI",
+      nameEn: "HK-HKG CMI",
       group: "active",
       nodeId: 3,
       chainZh: "家里宽带 → 深港直连 → HK-HKG · CMI Direct",
@@ -414,7 +414,7 @@ export function buildDemoPublicPushMonitors(): PublicPushMonitor[] {
     {
       id: 902,
       nameZh: "家里→JP-TYO IIJ",
-      nameEn: "Home→JP-TYO IIJ",
+      nameEn: "JP-TYO IIJ",
       group: "exit:jp-tyo",
       nodeId: 2,
       chainZh: "家里宽带 → IIJ 直连 → JP-TYO · IIJ Edge",
@@ -434,7 +434,7 @@ export function buildDemoPublicPushMonitors(): PublicPushMonitor[] {
     {
       id: 904,
       nameZh: "家里→SG-SIN BGP",
-      nameEn: "Home→SG-SIN BGP",
+      nameEn: "SG-SIN BGP",
       group: "exit:sg-sin",
       nodeId: 4,
       chainZh: "家里宽带 → CMI 直连 → SG-SIN · BGP Native",
@@ -444,7 +444,7 @@ export function buildDemoPublicPushMonitors(): PublicPushMonitor[] {
     {
       id: 905,
       nameZh: "家里→DE-FRA 9929",
-      nameEn: "Home→DE-FRA 9929",
+      nameEn: "DE-FRA 9929",
       group: "exit:de-fra",
       nodeId: 5,
       chainZh: "家里宽带 → AS9929 直连 → DE-FRA · 9929 Core",
