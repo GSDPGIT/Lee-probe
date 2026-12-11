@@ -99,6 +99,22 @@
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
+  /* Crisp ~85% desktop density (like 75-85% browser zoom) with smooth scaling on 2K/4K ultrawides */
+  @media (min-width: 1024px) {
+    html {
+      font-size: 13.75px;
+    }
+  }
+  @media (min-width: 2000px) {
+    html {
+      font-size: 15px;
+    }
+  }
+  @media (min-width: 2500px) {
+    html {
+      font-size: 16px;
+    }
+  }
   h1, h2, h3, h4 {
     letter-spacing: -0.02em;
   }
