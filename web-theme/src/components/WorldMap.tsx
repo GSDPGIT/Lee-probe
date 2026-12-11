@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from "preact/hooks"
 import type { Node } from "@/lib/api"
 import { CountryFlag, EdgeTelemetryPills, StatusBadge, WorkloadBadges } from "@/components/Badges"
-import { IconArrowDown, IconArrowUp, IconChevronRight, IconGlobe, IconShare, IconX } from "@/components/Icons"
+import { IconArrowDown, IconArrowUp, IconChevronRight, IconGlobe, IconShare, IconX } from "@/components/Glyphs"
 import { compactRate, isInMaintenance, percent, rate } from "@/lib/format"
 import { useI18n } from "@/lib/i18n"
 

@@ -9,7 +9,7 @@ import {
   TempBadge,
   WorkloadBadges,
 } from "@/components/Badges"
-import { IconArrowDown, IconArrowUp, OsIcon } from "@/components/Icons"
+import { IconArrowDown, IconArrowUp, OsIcon } from "@/components/Glyphs"
 import { UptimeBars } from "@/components/Meter"
 import { MiniBar } from "@/components/MiniBar"
 import { cn } from "@/lib/cn"

@@ -14,7 +14,7 @@ import {
   unlockShortLabel,
 } from "@/components/Badges"
 import { LatencyChart, ResourceCharts } from "@/components/Charts"
-import { IconArrowDown, IconArrowUp, IconX } from "@/components/Icons"
+import { IconArrowDown, IconArrowUp, IconX } from "@/components/Glyphs"
 import { cn } from "@/lib/cn"
 import {
   baseOf,

@@ -12,7 +12,7 @@ import {
   TempBadge,
   WorkloadBadges,
 } from "@/components/Badges"
-import { IconChevronDown, IconChevronRight, IconShare, IconSort, OsIcon } from "@/components/Icons"
+import { IconChevronDown, IconChevronRight, IconShare, IconSort, OsIcon } from "@/components/Glyphs"
 import { MiniBar } from "@/components/MiniBar"
 import { cn } from "@/lib/cn"
 import {

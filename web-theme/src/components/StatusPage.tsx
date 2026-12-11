@@ -26,7 +26,7 @@ import {
   IconSun,
   IconSystem,
   OsIcon,
-} from "@/components/Icons"
+} from "@/components/Glyphs"
 import { Meter, UptimeBars } from "@/components/Meter"
 import type { StatusSubscribeModalProps } from "@/components/StatusSubscribeModal"
 import { cn } from "@/lib/cn"

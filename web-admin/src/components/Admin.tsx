@@ -4,7 +4,7 @@ import { useEffect, useRef } from "react"
 import { behind, outdatedAgents, useNodes, type UserRole, useStaticNodes } from "@/lib/api"
 import { Data } from "@/pages/Data"
 import { Guide } from "@/pages/Guide"
-import { Nodes } from "@/pages/Nodes"
+import { FleetPage } from "@/pages/fleet/FleetPage"
 import { Notify } from "@/pages/Notify"
 import { Ping } from "@/pages/Ping"
 import { Security } from "@/pages/Security"
@@ -39,7 +39,7 @@ function UpdateDot({ versions }: { versions: Versions | null }) {
 
 function LiveNodesRoute({ site, refusal, role }: { site: string; refusal: string; role: UserRole }) {
   const { nodes, refresh } = useNodes()
-  return <Nodes nodes={nodes ?? []} refresh={refresh} site={site} refusal={refusal} role={role} />
+  return <FleetPage nodes={nodes ?? []} refresh={refresh} site={site} refusal={refusal} role={role} />
 }
 
 function PingRoute({

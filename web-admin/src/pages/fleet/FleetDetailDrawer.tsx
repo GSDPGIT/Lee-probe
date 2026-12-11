@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import {
   Activity,
   Box,
@@ -23,17 +23,14 @@ import {
 import { Dialog as DialogPrimitive } from "radix-ui"
 import { toast } from "sonner"
 
-import { copy, Field, Segments } from "@/components/common"
+import { copy, Segments } from "@/components/common"
 import { CountryBadge } from "@/components/Flag"
 import { nameText } from "@/components/pickers"
+import { TrendChart } from "@/components/TrendChart"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
-import { Input } from "@/components/ui/input"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import {
   api,
-  batchNodes,
   type ContainerInfo,
   type DiskMount,
   type GpuInfo,
@@ -43,7 +40,6 @@ import {
   type NodeMetricsResponse,
   normalizePingSeries,
   type PingSeries,
-  type PingTask,
   type PveInfo,
   reprobeNode,
   type RouteInfo,
@@ -54,7 +50,6 @@ import {
   type ZfsPool,
 } from "@/lib/api"
 import { bytes, rate, uptime } from "@/lib/format"
-import { GroupInput } from "@/pages/NodeDialogs"
 
 type RangeKey = "1h" | "6h" | "24h" | "7d"
 
@@ -79,254 +74,6 @@ function barTone(pct: number, warn = 80, crit = 92) {
   return "bg-primary"
 }
 
-function formatChartTime(ts: number, hours: number) {
-  const d = new Date(ts * 1000)
-  const hh = String(d.getHours()).padStart(2, "0")
-  const mm = String(d.getMinutes()).padStart(2, "0")
-  if (hours <= 24) return `${hh}:${mm}`
-  const mo = String(d.getMonth() + 1).padStart(2, "0")
-  const da = String(d.getDate()).padStart(2, "0")
-  return `${mo}-${da} ${hh}:${mm}`
-}
-
-type SeriesSpec = {
-  label: string
-  color: string
-  fill?: boolean
-  values: (number | null)[]
-}
-
-function SvgTrendChart({
-  title,
-  subtitle,
-  timestamps,
-  series,
-  hours,
-  fixedMax,
-  formatValue,
-  emptyText = "暂无该时段历史采样",
-}: {
-  title: string
-  subtitle?: React.ReactNode
-  timestamps: number[]
-  series: SeriesSpec[]
-  hours: number
-  fixedMax?: number
-  formatValue: (v: number) => string
-  emptyText?: string
-}) {
-  const uid = useId().replace(/:/g, "")
-  const [hoverIdx, setHoverIdx] = useState<number | null>(null)
-
-  const W = 600
-  const H = 140
-  const PAD_TOP = 10
-  const PAD_BOTTOM = 10
-  const plotH = H - PAD_TOP - PAD_BOTTOM
-
-  const computed = useMemo(() => {
-    if (!timestamps.length || !series.some((s) => s.values.some((v) => v !== null && Number.isFinite(v)))) {
-      return null
-    }
-    const minTs = timestamps[0]
-    const maxTs = timestamps[timestamps.length - 1]
-    const spanTs = Math.max(60, maxTs - minTs)
-    let peak = fixedMax ?? 0
-    if (fixedMax === undefined) {
-      for (const s of series) {
-        for (const v of s.values) {
-          if (v !== null && Number.isFinite(v) && v > peak) peak = v
-        }
-      }
-    }
-    const maxVal = peak > 0 ? (fixedMax ?? peak * 1.12) : 100
-    const gapLimit = Math.max(600, (hours * 3600) / 36)
-
-    const xOf = (ts: number, i: number) =>
-      timestamps.length === 1 ? W / 2 : ((ts - minTs) / spanTs) * W || (i / (timestamps.length - 1)) * W
-    const yOf = (v: number) => PAD_TOP + plotH - Math.max(0, Math.min(1, v / maxVal)) * plotH
-    const baseY = PAD_TOP + plotH
-
-    const paths = series.map((s) => {
-      const lineParts: string[] = []
-      const areaParts: string[] = []
-      let seg: { x: number; y: number }[] = []
-
-      const flush = () => {
-        if (!seg.length) return
-        if (seg.length === 1) {
-          const p = seg[0]
-          lineParts.push(`M ${(p.x - 1).toFixed(1)} ${p.y.toFixed(1)} L ${(p.x + 1).toFixed(1)} ${p.y.toFixed(1)}`)
-        } else {
-          const d = seg.map((p, idx) => `${idx === 0 ? "M" : "L"} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(" ")
-          lineParts.push(d)
-          if (s.fill) {
-            areaParts.push(
-              `${d} L ${seg[seg.length - 1].x.toFixed(1)} ${baseY.toFixed(1)} L ${seg[0].x.toFixed(1)} ${baseY.toFixed(1)} Z`,
-            )
-          }
-        }
-        seg = []
-      }
-
-      for (let i = 0; i < timestamps.length; i++) {
-        const v = s.values[i]
-        if (v === null || !Number.isFinite(v) || v < 0) {
-          flush()
-          continue
-        }
-        if (seg.length > 0 && i > 0 && timestamps[i] - timestamps[i - 1] > gapLimit) {
-          flush()
-        }
-        seg.push({ x: xOf(timestamps[i], i), y: yOf(v) })
-      }
-      flush()
-      return { ...s, line: lineParts.join(" "), area: areaParts.join(" ") }
-    })
-
-    return { maxVal, paths, xOf, yOf }
-  }, [timestamps, series, fixedMax, hours, plotH])
-
-  const activeIdx = hoverIdx !== null && hoverIdx < timestamps.length ? hoverIdx : timestamps.length - 1
-
-  return (
-    <div className="rounded-xl border bg-muted/20 p-3.5">
-      <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
-        <div className="flex items-baseline gap-2">
-          <h4 className="text-xs font-medium">{title}</h4>
-          {subtitle && <span className="tnum text-[11px] text-muted-foreground">{subtitle}</span>}
-        </div>
-        {computed && activeIdx >= 0 && (
-          <div className="tnum flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs">
-            {hoverIdx !== null && (
-              <span className="text-muted-foreground">{formatChartTime(timestamps[activeIdx], hours)}</span>
-            )}
-            {series.map((s) => {
-              const val = s.values[activeIdx]
-              return (
-                <span key={s.label} className="inline-flex items-center gap-1">
-                  <span className="size-2 rounded-full" style={{ backgroundColor: s.color }} />
-                  <span className="text-muted-foreground">{s.label}</span>
-                  <span className="font-medium">{val !== null && val >= 0 ? formatValue(val) : "—"}</span>
-                </span>
-              )
-            })}
-          </div>
-        )}
-      </div>
-
-      {!computed ? (
-        <div className="grid h-32 place-items-center text-xs text-muted-foreground">{emptyText}</div>
-      ) : (
-        <div className="relative select-none">
-          <svg
-            viewBox={`0 0 ${W} ${H}`}
-            preserveAspectRatio="none"
-            className="h-32 w-full overflow-visible"
-            onPointerMove={(e) => {
-              const rect = e.currentTarget.getBoundingClientRect()
-              if (!rect.width) return
-              const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width))
-              const targetTs = timestamps[0] + ratio * (timestamps[timestamps.length - 1] - timestamps[0])
-              let best = 0
-              let bestDist = Infinity
-              for (let i = 0; i < timestamps.length; i++) {
-                const dist = Math.abs(timestamps[i] - targetTs)
-                if (dist < bestDist) {
-                  bestDist = dist
-                  best = i
-                }
-              }
-              setHoverIdx(best)
-            }}
-            onPointerLeave={() => setHoverIdx(null)}
-          >
-            <defs>
-              {computed.paths.map((p, idx) =>
-                p.fill ? (
-                  <linearGradient key={p.label} id={`${uid}-g-${idx}`} x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor={p.color} stopOpacity="0.24" />
-                    <stop offset="100%" stopColor={p.color} stopOpacity="0.01" />
-                  </linearGradient>
-                ) : null,
-              )}
-            </defs>
-
-            {[0, 0.5, 1].map((step) => {
-              const y = PAD_TOP + plotH * step
-              return (
-                <line
-                  key={step}
-                  x1={0}
-                  x2={W}
-                  y1={y}
-                  y2={y}
-                  stroke="currentColor"
-                  strokeDasharray={step === 1 ? undefined : "3 3"}
-                  className="text-border"
-                  vectorEffect="non-scaling-stroke"
-                />
-              )
-            })}
-
-            {computed.paths.map((p, idx) => (
-              <g key={p.label}>
-                {p.fill && p.area && <path d={p.area} fill={`url(#${uid}-g-${idx})`} />}
-                {p.line && (
-                  <path
-                    d={p.line}
-                    fill="none"
-                    stroke={p.color}
-                    strokeWidth={1.75}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    vectorEffect="non-scaling-stroke"
-                  />
-                )}
-              </g>
-            ))}
-
-            {hoverIdx !== null && hoverIdx < timestamps.length && (
-              <g>
-                <line
-                  x1={computed.xOf(timestamps[hoverIdx], hoverIdx)}
-                  x2={computed.xOf(timestamps[hoverIdx], hoverIdx)}
-                  y1={PAD_TOP}
-                  y2={PAD_TOP + plotH}
-                  stroke="currentColor"
-                  strokeDasharray="2 2"
-                  className="text-muted-foreground/60"
-                  vectorEffect="non-scaling-stroke"
-                />
-                {computed.paths.map((p) => {
-                  const val = p.values[hoverIdx]
-                  if (val === null || val < 0) return null
-                  return (
-                    <circle
-                      key={p.label}
-                      cx={computed.xOf(timestamps[hoverIdx], hoverIdx)}
-                      cy={computed.yOf(val)}
-                      r={3.5}
-                      fill={p.color}
-                      stroke="var(--background)"
-                      strokeWidth={1.5}
-                      vectorEffect="non-scaling-stroke"
-                    />
-                  )
-                })}
-              </g>
-            )}
-          </svg>
-          <div className="tnum mt-1 flex justify-between text-[10px] text-muted-foreground">
-            <span>{formatChartTime(timestamps[0], hours)}</span>
-            <span>峰值 {formatValue(computed.maxVal / (fixedMax !== undefined ? 1 : 1.12))}</span>
-            <span>{formatChartTime(timestamps[timestamps.length - 1], hours)}</span>
-          </div>
-        </div>
-      )}
-    </div>
-  )
-}
 
 function DiskList({ disks, totalUsed, totalSize }: { disks?: DiskMount[]; totalUsed: number; totalSize: number }) {
   const items: DiskMount[] =
@@ -860,7 +607,7 @@ function HomelabSection({ pve, zfs, ups }: { pve?: PveInfo | null; zfs?: ZfsPool
   )
 }
 
-export function NodeMonitorDrawer({
+export function FleetDetailDrawer({
   nodeId,
   initialNode,
   nodes,
@@ -1244,7 +991,7 @@ export function NodeMonitorDrawer({
               {err && <p className="text-xs text-destructive">读取历史数据失败：{err}</p>}
 
               <div className="space-y-3">
-                <SvgTrendChart
+                <TrendChart
                   title="CPU 使用率"
                   subtitle={peakTemp > 0 ? `最高温度 ${peakTemp.toFixed(1)}°C` : undefined}
                   timestamps={timestamps}
@@ -1270,7 +1017,7 @@ export function NodeMonitorDrawer({
                   ]}
                 />
 
-                <SvgTrendChart
+                <TrendChart
                   title="内存占用"
                   subtitle={memTotal > 0 ? `总量 ${bytes(memTotal)}` : undefined}
                   timestamps={timestamps}
@@ -1296,7 +1043,7 @@ export function NodeMonitorDrawer({
                   ]}
                 />
 
-                <SvgTrendChart
+                <TrendChart
                   title="网络吞吐速率"
                   timestamps={timestamps}
                   hours={currentRange.hours}
@@ -1318,7 +1065,7 @@ export function NodeMonitorDrawer({
                 />
 
                 {pingChart && (
-                  <SvgTrendChart
+                  <TrendChart
                     title="探测延迟曲线"
                     timestamps={pingChart.ts}
                     hours={currentRange.hours}
@@ -1387,297 +1134,5 @@ export function NodeMonitorDrawer({
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>
     </DialogPrimitive.Root>
-  )
-}
-
-export function BatchGroupModal({
-  ids,
-  nodes,
-  onClose,
-  onDone,
-}: {
-  ids: number[]
-  nodes: Node[]
-  onClose: () => void
-  onDone: () => void
-}) {
-  const [group, setGroup] = useState("")
-  const [saving, setSaving] = useState(false)
-
-  async function submit(e: React.FormEvent) {
-    e.preventDefault()
-    const clean = group.trim()
-    setSaving(true)
-    try {
-      await batchNodes({ ids, action: "set_group", group: clean })
-      toast.success(clean ? `已将 ${ids.length} 台节点设为分组「${clean}」` : `已将 ${ids.length} 台节点移出分组`)
-      onDone()
-    } catch (err) {
-      toast.error((err as Error).message)
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>批量修改分组</DialogTitle>
-          <DialogDescription className="tnum">已选中 {ids.length} 台节点，留空保存表示移出分组。</DialogDescription>
-        </DialogHeader>
-        <form className="space-y-4" onSubmit={submit}>
-          <Field label="目标分组" hint="公开页可见，最多 13 字">
-            <GroupInput nodes={nodes} value={group} onChange={setGroup} />
-          </Field>
-          <DialogFooter className="border-t pt-4">
-            <Button type="button" variant="ghost" onClick={onClose}>
-              取消
-            </Button>
-            <Button type="submit" disabled={saving}>
-              {group.trim() ? `设为「${group.trim()}」` : "移出分组"}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
-  )
-}
-
-const BATCH_CYCLES = [
-  { value: "monthly", label: "月付 (monthly)" },
-  { value: "quarterly", label: "季付 (quarterly)" },
-  { value: "semiannual", label: "半年付 (semiannual)" },
-  { value: "yearly", label: "年付 (yearly)" },
-  { value: "biennial", label: "两年付 (biennial)" },
-  { value: "triennial", label: "三年付 (triennial)" },
-  { value: "once", label: "一次性买断 (once)" },
-]
-
-export function BatchBillingModal({
-  ids,
-  onClose,
-  onDone,
-}: {
-  ids: number[]
-  onClose: () => void
-  onDone: () => void
-}) {
-  const [cycle, setCycle] = useState("monthly")
-  const [currency, setCurrency] = useState("CNY")
-  const [saving, setSaving] = useState(false)
-
-  async function submit(e: React.FormEvent) {
-    e.preventDefault()
-    const code = currency.trim().toUpperCase()
-    if (!/^[A-Z]{3}$/.test(code)) return toast.error("请填写 3 个字母的 ISO 货币代码，如 CNY、USD、HKD")
-    setSaving(true)
-    try {
-      await batchNodes({ ids, action: "set_billing", billing_cycle: cycle, currency: code })
-      toast.success(`已批量更新 ${ids.length} 台节点的计费周期与币种`)
-      onDone()
-    } catch (err) {
-      toast.error((err as Error).message)
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>批量修改计费周期与币种</DialogTitle>
-          <DialogDescription className="tnum">统一设置已选中的 {ids.length} 台节点的计费周期与结算货币。</DialogDescription>
-        </DialogHeader>
-        <form className="space-y-4" onSubmit={submit}>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="计费周期">
-              <Select value={cycle} onValueChange={setCycle}>
-                <SelectTrigger className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent position="popper">
-                  {BATCH_CYCLES.map((c) => (
-                    <SelectItem key={c.value} value={c.value}>
-                      {c.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </Field>
-            <Field label="结算币种" hint="如 CNY、USD、EUR、HKD、JPY">
-              <Input
-                maxLength={3}
-                spellCheck={false}
-                className="uppercase"
-                value={currency}
-                onChange={(e) => setCurrency(e.target.value)}
-                placeholder="CNY"
-              />
-            </Field>
-          </div>
-          <DialogFooter className="border-t pt-4">
-            <Button type="button" variant="ghost" onClick={onClose}>
-              取消
-            </Button>
-            <Button type="submit" disabled={saving}>
-              应用到 {ids.length} 台
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
-  )
-}
-
-export function BatchPingBindModal({
-  ids,
-  onClose,
-  onDone,
-}: {
-  ids: number[]
-  onClose: () => void
-  onDone: () => void
-}) {
-  const [tasks, setTasks] = useState<PingTask[] | null>(null)
-  const [picked, setPicked] = useState<Set<number>>(new Set())
-  const [mode, setMode] = useState<"bind_ping_tasks" | "unbind_ping_tasks">("bind_ping_tasks")
-  const [saving, setSaving] = useState(false)
-
-  useEffect(() => {
-    let active = true
-    api<{ tasks?: PingTask[] } | PingTask[]>("/ping-tasks")
-      .then((res) => {
-        if (!active) return
-        const list = Array.isArray(res) ? res : (res.tasks ?? [])
-        setTasks(list)
-      })
-      .catch((err: Error) => {
-        if (active) {
-          toast.error(err.message)
-          setTasks([])
-        }
-      })
-    return () => {
-      active = false
-    }
-  }, [])
-
-  function toggleTask(id: number) {
-    setPicked((prev) => {
-      const next = new Set(prev)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
-      return next
-    })
-  }
-
-  async function submit(e: React.FormEvent) {
-    e.preventDefault()
-    const task_ids = [...picked]
-    if (!task_ids.length) return toast.error("请至少勾选一个探测任务")
-    setSaving(true)
-    try {
-      const res = await batchNodes({ ids, action: mode, task_ids })
-      toast.success(
-        mode === "bind_ping_tasks"
-          ? `已为 ${ids.length} 台节点批量绑定 ${task_ids.length} 项探测任务（新增 ${res.affected ?? 0} 条绑定）`
-          : `已为 ${ids.length} 台节点批量解除 ${task_ids.length} 项探测任务（移除 ${res.affected ?? 0} 条绑定）`,
-      )
-      onDone()
-    } catch (err) {
-      toast.error((err as Error).message)
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  return (
-    <Dialog open onOpenChange={(o) => !o && !saving && onClose()}>
-      <DialogContent className="sm:max-w-lg">
-        <DialogHeader>
-          <DialogTitle>批量绑定 / 解绑探测任务</DialogTitle>
-          <DialogDescription className="tnum">
-            为已选中的 {ids.length} 台节点一键追加或解除三网 TCP / ICMP / HTTP 监控项，下发后实时生效。
-          </DialogDescription>
-        </DialogHeader>
-        <form className="space-y-4" onSubmit={submit}>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <Segments
-              label="绑定模式"
-              value={mode}
-              onPick={setMode}
-              options={[
-                { key: "bind_ping_tasks", label: "批量追加绑定" },
-                { key: "unbind_ping_tasks", label: "批量解除绑定" },
-              ]}
-            />
-            {tasks && tasks.length > 0 && (
-              <div className="flex items-center gap-1.5 text-xs">
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="ghost"
-                  onClick={() => setPicked(new Set(tasks.map((t) => t.id)))}
-                >
-                  全选
-                </Button>
-                <Button type="button" size="xs" variant="ghost" onClick={() => setPicked(new Set())}>
-                  清空
-                </Button>
-              </div>
-            )}
-          </div>
-
-          <div className="max-h-64 space-y-1.5 overflow-y-auto rounded-lg border p-2">
-            {tasks === null ? (
-              <p className="py-6 text-center text-xs text-muted-foreground">正在加载探测任务列表…</p>
-            ) : tasks.length === 0 ? (
-              <p className="py-6 text-center text-xs text-muted-foreground">暂无可用探测任务，请先在「网络拨测」中添加</p>
-            ) : (
-              tasks.map((task) => {
-                const checked = picked.has(task.id)
-                return (
-                  <label
-                    key={task.id}
-                    className={`flex cursor-pointer items-center justify-between gap-2 rounded-md border px-2.5 py-2 text-xs transition-colors ${
-                      checked ? "border-primary/40 bg-primary/8" : "border-transparent hover:bg-muted/50"
-                    }`}
-                  >
-                    <span className="flex min-w-0 items-center gap-2">
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() => toggleTask(task.id)}
-                        className="size-3.5 accent-primary"
-                      />
-                      <span className="truncate font-medium text-foreground">{task.name}</span>
-                      <Badge variant="outline" className="px-1 py-0 text-[10px] font-normal uppercase">
-                        {task.kind}
-                      </Badge>
-                    </span>
-                    <span className="tnum shrink-0 font-mono text-[11px] text-muted-foreground">{task.target}</span>
-                  </label>
-                )
-              })
-            )}
-          </div>
-
-          <DialogFooter className="border-t pt-4">
-            <Button type="button" variant="ghost" onClick={onClose}>
-              取消
-            </Button>
-            <Button type="submit" disabled={saving || picked.size === 0}>
-              {saving
-                ? "处理中…"
-                : mode === "bind_ping_tasks"
-                  ? `绑定 ${picked.size} 项到 ${ids.length} 台`
-                  : `解绑 ${picked.size} 项（${ids.length} 台）`}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
   )
 }

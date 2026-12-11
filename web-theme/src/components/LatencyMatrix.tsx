@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks"
 import { api, type LatencyMatrixResponse, type MatrixCell, type Node } from "@/lib/api"
 import { buildDemoLatencyMatrix, isDemoShowcaseHost } from "@/lib/demoPreviewNodes"
 import { CountryFlag } from "@/components/Badges"
-import { IconDownload, IconLock, IconRefresh } from "@/components/Icons"
+import { IconDownload, IconLock, IconRefresh } from "@/components/Glyphs"
 import { cn } from "@/lib/cn"
 import { isInMaintenance } from "@/lib/format"
 

@@ -1882,7 +1882,7 @@ export function refreshNodes() {
 }
 
 /**
- * Full live node list for real-time views (`Nodes.tsx`, monitor drawer).
+ * Full live node list for real-time views (`FleetPage.tsx`, fleet detail drawer).
  * Uses a shared WebSocket pushed every two seconds, falling back to polling.
  */
 export function useNodes() {

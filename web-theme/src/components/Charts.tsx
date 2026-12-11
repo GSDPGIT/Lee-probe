@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from "preact/hooks"
 import type { ComponentChildren } from "preact"
 import type { MetricPoint, PingPoint, ProbeMeta, PushMonitorSample } from "@/lib/api"
-import { IconRefresh } from "@/components/Icons"
+import { IconRefresh } from "@/components/Glyphs"
 import { cn } from "@/lib/cn"
 import { bytes, rate } from "@/lib/format"
 import {

@@ -45,4 +45,4 @@
 
 ---
 
-[← 上一章：04. 网络监控与关键链路](./network-monitors.md) · [下一章：06. 告警、安全与备份 →](./notify-security-backup.md)
+[← 上一章：04. 网络监控与关键链路](./network-probes.md) · [下一章：06. 告警、安全与备份 →](./notify-security-backup.md)

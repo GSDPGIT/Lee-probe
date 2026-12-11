@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks"
 import { api, type LatencyMatrixResponse, type Node } from "@/lib/api"
 import type { TargetCurrency } from "@/lib/config"
 import { carrierName, ipNativeStatus, unlockShortLabel } from "@/components/Badges"
-import { IconCheck, IconCopy, IconDownload, IconShare, IconX } from "@/components/Icons"
+import { IconCheck, IconCopy, IconDownload, IconShare, IconX } from "@/components/Glyphs"
 import { cn } from "@/lib/cn"
 import {
   baseOf,

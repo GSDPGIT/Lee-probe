@@ -120,6 +120,47 @@ pub(crate) fn host_domain(headers: &HeaderMap) -> Option<String> {
     (!lower.is_empty()).then_some(lower)
 }
 
+/// Injects `fragment` immediately after the opening `<head...>` tag (UTF-8 byte-safe).
+/// When `<head>` is absent, `fallback_before_script` inserts before `<script` (leaving HTML
+/// unchanged if no `<script` exists), otherwise prepends `fragment` at offset 0.
+fn inject_after_head(html: Vec<u8>, fragment: &str, fallback_before_script: bool) -> Vec<u8> {
+    let text = match String::from_utf8(html) {
+        Ok(text) => text,
+        Err(e) => return e.into_bytes(),
+    };
+    let lower = text.to_ascii_lowercase();
+    let mut cursor = 0;
+    while let Some(rel) = lower[cursor..].find("<head") {
+        let start = cursor + rel;
+        let after = lower.as_bytes().get(start + 5).copied();
+        if matches!(after, Some(b'>' | b' ' | b'\t' | b'\r' | b'\n')) {
+            if let Some(close_rel) = lower[start + 5..].find('>') {
+                let at = start + 5 + close_rel + 1;
+                let mut out = String::with_capacity(text.len() + fragment.len());
+                out.push_str(&text[..at]);
+                out.push_str(fragment);
+                out.push_str(&text[at..]);
+                return out.into_bytes();
+            }
+        }
+        cursor = start + 5;
+    }
+    if fallback_before_script {
+        if let Some(script_at) = lower.find("<script") {
+            let mut out = String::with_capacity(text.len() + fragment.len());
+            out.push_str(&text[..script_at]);
+            out.push_str(fragment);
+            out.push_str(&text[script_at..]);
+            return out.into_bytes();
+        }
+        return text.into_bytes();
+    }
+    let mut out = String::with_capacity(fragment.len() + text.len());
+    out.push_str(fragment);
+    out.push_str(&text);
+    out.into_bytes()
+}
+
 fn inject_status_slug(slug: &str, html: Vec<u8>) -> Vec<u8> {
     if !slug
         .bytes()
@@ -127,26 +168,8 @@ fn inject_status_slug(slug: &str, html: Vec<u8>) -> Vec<u8> {
     {
         return html;
     }
-    let text = match String::from_utf8(html) {
-        Ok(t) => t,
-        Err(e) => return e.into_bytes(),
-    };
     let meta = format!("<meta name=\"leeprobe-status-slug\" content=\"{slug}\">");
-    let lower = text.to_ascii_lowercase();
-    if let Some(rel) = lower.find("<head") {
-        if let Some(close) = lower[rel + 5..].find('>') {
-            let at = rel + 5 + close + 1;
-            let mut out = String::with_capacity(text.len() + meta.len());
-            out.push_str(&text[..at]);
-            out.push_str(&meta);
-            out.push_str(&text[at..]);
-            return out.into_bytes();
-        }
-    }
-    let mut out = String::with_capacity(meta.len() + text.len());
-    out.push_str(&meta);
-    out.push_str(&text);
-    out.into_bytes()
+    inject_after_head(html, &meta, false)
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -216,36 +239,7 @@ fn harden_sandbox(mut response: Response, is_html: bool) -> Response {
 /// the first `<script` if `<head>` is absent) so sandboxed themes can call
 /// `localStorage`, `sessionStorage`, and `history.pushState` safely.
 fn inject_sandbox_shim(html: Vec<u8>) -> Vec<u8> {
-    let text = match String::from_utf8(html) {
-        Ok(text) => text,
-        Err(e) => return e.into_bytes(),
-    };
-    // `to_ascii_lowercase` preserves exact byte offsets for UTF-8 strings.
-    let lower = text.to_ascii_lowercase();
-    let mut search_from = 0;
-    while let Some(rel) = lower[search_from..].find("<head") {
-        let start = search_from + rel;
-        let after = lower.as_bytes().get(start + 5).copied();
-        if matches!(after, Some(b'>' | b' ' | b'\t' | b'\r' | b'\n')) {
-            if let Some(close_rel) = lower[start + 5..].find('>') {
-                let insert_at = start + 5 + close_rel + 1;
-                let mut out = String::with_capacity(text.len() + SANDBOX_SHIM.len());
-                out.push_str(&text[..insert_at]);
-                out.push_str(SANDBOX_SHIM);
-                out.push_str(&text[insert_at..]);
-                return out.into_bytes();
-            }
-        }
-        search_from = start + 5;
-    }
-    if let Some(script_at) = lower.find("<script") {
-        let mut out = String::with_capacity(text.len() + SANDBOX_SHIM.len());
-        out.push_str(&text[..script_at]);
-        out.push_str(SANDBOX_SHIM);
-        out.push_str(&text[script_at..]);
-        return out.into_bytes();
-    }
-    text.into_bytes()
+    inject_after_head(html, SANDBOX_SHIM, true)
 }
 
 /// What `serve` answers for `path`. `shell` rewrites the HTML shell on its way

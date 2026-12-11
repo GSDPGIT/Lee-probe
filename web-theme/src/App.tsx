@@ -57,9 +57,9 @@ import {
   IconSystem,
   IconTable,
   IconX,
-} from "@/components/Icons"
+} from "@/components/Glyphs"
 import { LinkHealthStrip } from "@/components/LinkHealthStrip"
-import { NodeCard } from "@/components/NodeCard"
+import { TelemetryCard } from "@/components/TelemetryCard"
 import { Summary } from "@/components/Summary"
 import { cn } from "@/lib/cn"
 import {
@@ -2199,7 +2199,7 @@ export function App() {
                     }
                   >
                     {list.map((n) => (
-                      <NodeCard
+                      <TelemetryCard
                         key={n.id}
                         node={n}
                         layout={activeLayout}

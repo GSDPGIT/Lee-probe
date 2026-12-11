@@ -1064,8 +1064,19 @@ export function getStudioSkin(id: string | undefined | null): StudioSkinDef | nu
   return isStudioSkin(id) ? STUDIO_SKIN_MAP[id] : null
 }
 
-/** Resolve any Studio Skin in either its crafted Light or Dark palette (same layout, same skin). */
+const LEGACY_LAYOUT_FALLBACK: Record<string, StudioSkinId> = {
+  bento: "s317",
+  nezha: "s374",
+  komari: "s06",
+  terminal: "s94",
+  glass: "s788",
+  editorial: "s256",
+  quitaview: "s516",
+}
+
+/** Resolve any Studio or legacy layout ID into its crafted Light or Dark Studio skin. */
 export function resolveStudioSkin(id: string | undefined | null, dark: boolean): StudioSkinDef | null {
-  if (!isStudioSkin(id)) return null
-  return dark ? RESOLVED_DARK_MAP[id] : STUDIO_SKIN_MAP[id]
+  const mapped = id && id in LEGACY_LAYOUT_FALLBACK ? LEGACY_LAYOUT_FALLBACK[id] : id
+  if (!isStudioSkin(mapped)) return null
+  return dark ? RESOLVED_DARK_MAP[mapped] : STUDIO_SKIN_MAP[mapped]
 }

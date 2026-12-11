@@ -9,7 +9,7 @@ import {
   IconGauge,
   IconServer,
   IconWallet,
-} from "@/components/Icons"
+} from "@/components/Glyphs"
 import { cn } from "@/lib/cn"
 import { bytes, convertCurrency, fleetBilling, fleetParts, pair, rate, shortMoney, useLiveRates } from "@/lib/format"
 import { useI18n } from "@/lib/i18n"

@@ -1,6 +1,6 @@
 import { useState } from "preact/hooks"
 import type { PublicPushMonitor } from "@/lib/api"
-import { IconActivity, IconChevronRight } from "@/components/Icons"
+import { IconActivity, IconChevronRight } from "@/components/Glyphs"
 import { cn } from "@/lib/cn"
 import { useI18n } from "@/lib/i18n"
 

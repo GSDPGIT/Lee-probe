@@ -41,7 +41,7 @@ import {
   IconShield,
   IconSparkles,
   OsIcon,
-} from "@/components/Icons"
+} from "@/components/Glyphs"
 import { Meter, slaBarTone } from "@/components/Meter"
 import { cn } from "@/lib/cn"
 import {

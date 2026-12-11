@@ -1,6 +1,6 @@
 import { useEffect, useState } from "preact/hooks"
 import { api, apiPost } from "@/lib/api"
-import { IconBell, IconCheck, IconCopy, IconRss, IconX } from "@/components/Icons"
+import { IconBell, IconCheck, IconCopy, IconRss, IconX } from "@/components/Glyphs"
 import { cn } from "@/lib/cn"
 
 export type StatusSubscribeModalProps = {

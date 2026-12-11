@@ -29,7 +29,7 @@ import {
   trafficResetCountdown,
   uptime,
 } from "@/lib/format"
-import { IconShare } from "@/components/Icons"
+import { IconShare } from "@/components/Glyphs"
 import { useI18n } from "@/lib/i18n"
 import {
   buildSlaSamples,

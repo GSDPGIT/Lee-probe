@@ -13,7 +13,7 @@
 | [01. 安装、反代、升级与回滚](./install.md) | Linux `systemd` / Docker Compose 一键部署、Caddy/Nginx 反代、Agent 接入与签名校验 | `/admin/nodes` · `/admin/update` |
 | [02. 节点管理、流量计费与资产统计](./nodes.md) | 双向/单向流量、月流量重置日、价格与残值计算、分组标签、批量编辑 | `/admin/nodes` |
 | [03. 三网回程路由、流媒体解锁与安全深采](./probe-extra.md) | `probe_extra` 开关全解、为什么没有回程路由（`traceroute` 补装）、RBL 黑名单、原生 DDNS、Proxmox/ZFS/UPS | `/admin/nodes` → 编辑节点 |
-| [04. 网络监控：延迟矩阵、顶栏关键链路与卡片专属监控](./network-monitors.md) | 三网延迟矩阵、顶栏 5 胶囊动态切换、仅卡片监控（`card`）、零脚本节点互测（`push:<ID>`）、软路由上报参数 | `/admin/ping` |
+| [04. 网络监控：延迟矩阵、顶栏关键链路与卡片专属监控](./network-probes.md) | 三网延迟矩阵、顶栏 5 胶囊动态切换、仅卡片监控（`card`）、零脚本节点互测（`push:<ID>`）、软路由上报参数 | `/admin/ping` |
 | [05. 主题外观、卡片柱子数、30 天 SLA 与独立状态页](./themes-and-sla.md) | 6 套主题皮肤、6 种 SLA 样式、悬浮全景卡开关、`/s/<slug>` 独立状态页与 CNAME、iOS 小组件 | `/admin/themes` · `/admin/status-pages` |
 | [06. 告警通知、多用户分权、轻运维与加密备份](./notify-security-backup.md) | Telegram/Webhook/邮件/Web Push、Admin/Operator/Viewer 分权、Ed25519 签名运维、S3/R2/WebDAV 备份 | `/admin/notify` · `/admin/security` · `/admin/data` |
 | [07. 常见问题与排障 FAQ](./faq.md) | 回程路由空白、甲骨文禁 Ping 监控、卡片不占顶栏、软路由超时下线、数据迁移排障 | 全站排障 |

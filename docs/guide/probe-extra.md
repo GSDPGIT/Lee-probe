@@ -73,4 +73,4 @@ apk add --no-cache traceroute && rc-service monitor-agent restart
 
 ---
 
-[← 上一章：02. 节点管理与流量计费](./nodes.md) · [下一章：04. 网络监控与关键链路 →](./network-monitors.md)
+[← 上一章：02. 节点管理与流量计费](./nodes.md) · [下一章：04. 网络监控与关键链路 →](./network-probes.md)

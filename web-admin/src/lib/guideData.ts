@@ -319,7 +319,7 @@ export const GUIDE_SECTIONS: GuideSection[] = [
     title: "04. 网络监控：三网延迟矩阵、顶部关键链路与卡片专属监控",
     shortTitle: "04. 顶栏与卡片监控",
     summary: "掌握主动探测、顶部 5 胶囊动态主出口去重、仅卡片展示 (card) 以及零脚本节点互测 (push:<ID>)。",
-    githubFile: "network-monitors.md",
+    githubFile: "network-probes.md",
     entryBreadcrumbs: ["后台 → 探测 → 主动探测 / 展开「关键链路 / 被动心跳监控」"],
     primaryActions: [{ label: "前往探测页配置监控", path: "/admin/ping" }],
     keywords: [

@@ -1184,40 +1184,16 @@ pub async fn test_channel(
     }
 }
 
+const KNOWN_EVENTS: &[&str] = &[
+    "offline", "online", "traffic", "expiry", "renew",
+    "cpu", "cpu_ok", "mem", "mem_ok", "disk", "disk_ok", "loss", "loss_ok",
+    "cert", "container", "smart", "service", "service_ok", "oom", "ssh", "rbl",
+    "homelab", "homelab_ok", "domain", "domain_ok", "push", "push_ok",
+    "digest", "login", "test",
+];
+
 fn known_event(raw: &str) -> &'static str {
-    match raw {
-        "offline" => "offline",
-        "online" => "online",
-        "traffic" => "traffic",
-        "expiry" => "expiry",
-        "renew" => "renew",
-        "cpu" => "cpu",
-        "cpu_ok" => "cpu_ok",
-        "mem" => "mem",
-        "mem_ok" => "mem_ok",
-        "disk" => "disk",
-        "disk_ok" => "disk_ok",
-        "loss" => "loss",
-        "loss_ok" => "loss_ok",
-        "cert" => "cert",
-        "container" => "container",
-        "smart" => "smart",
-        "service" => "service",
-        "service_ok" => "service_ok",
-        "oom" => "oom",
-        "ssh" => "ssh",
-        "rbl" => "rbl",
-        "homelab" => "homelab",
-        "homelab_ok" => "homelab_ok",
-        "domain" => "domain",
-        "domain_ok" => "domain_ok",
-        "push" => "push",
-        "push_ok" => "push_ok",
-        "digest" => "digest",
-        "login" => "login",
-        "test" => "test",
-        _ => "retry",
-    }
+    KNOWN_EVENTS.iter().copied().find(|&ev| ev == raw).unwrap_or("retry")
 }
 
 fn run_blocking_db<R>(f: impl FnOnce() -> R) -> R {

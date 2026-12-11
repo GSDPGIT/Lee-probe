@@ -43,8 +43,9 @@ import { type CommandPlatform, uninstallCommand } from "@/lib/commands"
 import { bytes, cycleLabel, estimateMonthlySpend, FOREVER, money, rate, uptime } from "@/lib/format"
 import { useSettings } from "@/lib/settings"
 import { InstallDialog, RegisterDialog, useRegisterWindow } from "@/pages/Install"
-import { CreateNode, GroupDialog, NodeForm } from "@/pages/NodeDialogs"
-import { BatchBillingModal, BatchGroupModal, BatchPingBindModal, NodeMonitorDrawer } from "@/pages/NodeMonitor"
+import { CreateNode, GroupDialog, NodeForm } from "@/pages/fleet/FleetDialogs"
+import { BatchBillingModal, BatchGroupModal, BatchPingBindModal } from "@/pages/fleet/BatchActions"
+import { FleetDetailDrawer } from "@/pages/fleet/FleetDetailDrawer"
 import { BatchOpsUpgradeModal, OpsModal } from "@/pages/OpsModal"
 
 const SOURCES: Record<Source, string> = {
@@ -573,7 +574,7 @@ const NodeRow = memo(
     ),
 )
 
-export function Nodes({
+export function FleetPage({
   nodes,
   refresh,
   site,
@@ -1356,7 +1357,7 @@ export function Nodes({
 
       {/* Dialogs & Drawers */}
       {monitoring && (
-        <NodeMonitorDrawer
+        <FleetDetailDrawer
           nodeId={monitoring.id}
           initialNode={monitoring}
           nodes={nodes}
