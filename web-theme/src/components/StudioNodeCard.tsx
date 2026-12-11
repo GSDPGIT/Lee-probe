@@ -520,7 +520,7 @@ export const StudioNodeCard = memo(function StudioNodeCard({
   const row2Bound = Boolean(secondaryProbe)
   const row2HasLatest = Boolean(secondaryProbe && secondaryProbe.latest_ms != null && secondaryProbe.latest_ms >= 0)
   const row2Name = secondaryProbe?.name || phTitle
-  const row2MsText = row2Bound ? (row2HasLatest ? `${secondaryProbe!.latest_ms} ms` : (isEn ? "Timeout" : "超时")) : ""
+  const row2MsText = row2Bound ? (row2HasLatest ? `${secondaryProbe!.latest_ms} ms` : (isEn ? "Timeout" : isJa ? "タイムアウト" : "超时")) : ""
   const row2FailRate = secondaryProbe?.fail_rate ?? 0
   const row2RightText = row2Bound ? `${failWord} ${row2FailRate.toFixed(1)}%` : phLabel
   const row2RightColor =
