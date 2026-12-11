@@ -1,20 +1,34 @@
-import { useId, useMemo, useState } from "react"
+import { useId, useMemo, useState, type ReactNode } from "react"
 
-function formatChartTime(ts: number, hours: number) {
-  const d = new Date(ts * 1000)
-  const hh = String(d.getHours()).padStart(2, "0")
-  const mm = String(d.getMinutes()).padStart(2, "0")
-  if (hours <= 24) return `${hh}:${mm}`
-  const mo = String(d.getMonth() + 1).padStart(2, "0")
-  const da = String(d.getDate()).padStart(2, "0")
-  return `${mo}-${da} ${hh}:${mm}`
-}
-
-export type SeriesSpec = {
+export interface SeriesSpec {
   label: string
   color: string
   fill?: boolean
   values: (number | null)[]
+}
+
+const VIEW_W = 600
+const VIEW_H = 140
+const PAD_Y = 10
+const PLOT_H = VIEW_H - PAD_Y * 2
+
+function stampLabel(epochSec: number, hours: number): string {
+  const d = new Date(epochSec * 1000)
+  const p = (n: number) => String(n).padStart(2, "0")
+  const hhmm = `${p(d.getHours())}:${p(d.getMinutes())}`
+  return hours <= 24 ? hhmm : `${p(d.getMonth() + 1)}-${p(d.getDate())} ${hhmm}`
+}
+
+function nearestIndex(ts: number[], target: number): number {
+  let lo = 0
+  let hi = ts.length - 1
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (ts[mid] < target) lo = mid + 1
+    else hi = mid
+  }
+  if (lo > 0 && Math.abs(ts[lo - 1] - target) < Math.abs(ts[lo] - target)) return lo - 1
+  return lo
 }
 
 export function TrendChart({
@@ -28,7 +42,7 @@ export function TrendChart({
   emptyText = "暂无该时段历史采样",
 }: {
   title: string
-  subtitle?: React.ReactNode
+  subtitle?: ReactNode
   timestamps: number[]
   series: SeriesSpec[]
   hours: number
@@ -36,79 +50,71 @@ export function TrendChart({
   formatValue: (v: number) => string
   emptyText?: string
 }) {
-  const uid = useId().replace(/:/g, "")
-  const [hoverIdx, setHoverIdx] = useState<number | null>(null)
+  const gradPrefix = useId().replace(/:/g, "")
+  const [cursorIdx, setCursorIdx] = useState<number | null>(null)
 
-  const W = 600
-  const H = 140
-  const PAD_TOP = 10
-  const PAD_BOTTOM = 10
-  const plotH = H - PAD_TOP - PAD_BOTTOM
-
-  const computed = useMemo(() => {
-    if (!timestamps.length || !series.some((s) => s.values.some((v) => v !== null && Number.isFinite(v)))) {
-      return null
-    }
-    const minTs = timestamps[0]
-    const maxTs = timestamps[timestamps.length - 1]
-    const spanTs = Math.max(60, maxTs - minTs)
+  const layout = useMemo(() => {
+    if (!timestamps.length) return null
     let peak = fixedMax ?? 0
-    if (fixedMax === undefined) {
-      for (const s of series) {
-        for (const v of s.values) {
-          if (v !== null && Number.isFinite(v) && v > peak) peak = v
+    let anyValid = false
+    for (const s of series) {
+      for (const v of s.values) {
+        if (v !== null && Number.isFinite(v)) {
+          anyValid = true
+          if (fixedMax === undefined && v > peak) peak = v
         }
       }
     }
-    const maxVal = peak > 0 ? (fixedMax ?? peak * 1.12) : 100
-    const gapLimit = Math.max(600, (hours * 3600) / 36)
+    if (!anyValid) return null
+
+    const t0 = timestamps[0]
+    const tSpan = Math.max(60, timestamps[timestamps.length - 1] - t0)
+    const ceiling = peak > 0 ? (fixedMax ?? peak * 1.12) : 100
+    const gapSec = Math.max(600, (hours * 3600) / 36)
+    const baseY = PAD_Y + PLOT_H
 
     const xOf = (ts: number, i: number) =>
-      timestamps.length === 1 ? W / 2 : ((ts - minTs) / spanTs) * W || (i / (timestamps.length - 1)) * W
-    const yOf = (v: number) => PAD_TOP + plotH - Math.max(0, Math.min(1, v / maxVal)) * plotH
-    const baseY = PAD_TOP + plotH
+      timestamps.length === 1 ? VIEW_W / 2 : ((ts - t0) / tSpan) * VIEW_W || (i / (timestamps.length - 1)) * VIEW_W
+    const yOf = (val: number) => baseY - Math.max(0, Math.min(1, val / ceiling)) * PLOT_H
 
-    const paths = series.map((s) => {
-      const lineParts: string[] = []
-      const areaParts: string[] = []
-      let seg: { x: number; y: number }[] = []
+    const shapes = series.map((spec) => {
+      const strokes: string[] = []
+      const fills: string[] = []
+      let run: [number, number][] = []
 
-      const flush = () => {
-        if (!seg.length) return
-        if (seg.length === 1) {
-          const p = seg[0]
-          lineParts.push(`M ${(p.x - 1).toFixed(1)} ${p.y.toFixed(1)} L ${(p.x + 1).toFixed(1)} ${p.y.toFixed(1)}`)
+      const seal = () => {
+        if (!run.length) return
+        if (run.length === 1) {
+          const [x, y] = run[0]
+          strokes.push(`M ${(x - 1).toFixed(1)} ${y.toFixed(1)} L ${(x + 1).toFixed(1)} ${y.toFixed(1)}`)
         } else {
-          const d = seg.map((p, idx) => `${idx === 0 ? "M" : "L"} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(" ")
-          lineParts.push(d)
-          if (s.fill) {
-            areaParts.push(
-              `${d} L ${seg[seg.length - 1].x.toFixed(1)} ${baseY.toFixed(1)} L ${seg[0].x.toFixed(1)} ${baseY.toFixed(1)} Z`,
-            )
+          const d = run.map(([x, y], k) => `${k ? "L" : "M"} ${x.toFixed(1)} ${y.toFixed(1)}`).join(" ")
+          strokes.push(d)
+          if (spec.fill) {
+            fills.push(`${d} L ${run[run.length - 1][0].toFixed(1)} ${baseY.toFixed(1)} L ${run[0][0].toFixed(1)} ${baseY.toFixed(1)} Z`)
           }
         }
-        seg = []
+        run = []
       }
 
       for (let i = 0; i < timestamps.length; i++) {
-        const v = s.values[i]
-        if (v === null || !Number.isFinite(v) || v < 0) {
-          flush()
+        const val = spec.values[i]
+        if (val === null || !Number.isFinite(val) || val < 0) {
+          seal()
           continue
         }
-        if (seg.length > 0 && i > 0 && timestamps[i] - timestamps[i - 1] > gapLimit) {
-          flush()
-        }
-        seg.push({ x: xOf(timestamps[i], i), y: yOf(v) })
+        if (run.length && i > 0 && timestamps[i] - timestamps[i - 1] > gapSec) seal()
+        run.push([xOf(timestamps[i], i), yOf(val)])
       }
-      flush()
-      return { ...s, line: lineParts.join(" "), area: areaParts.join(" ") }
+      seal()
+      return { ...spec, stroke: strokes.join(" "), area: fills.join(" ") }
     })
 
-    return { maxVal, paths, xOf, yOf }
-  }, [timestamps, series, fixedMax, hours, plotH])
+    return { ceiling, shapes, xOf, yOf }
+  }, [timestamps, series, fixedMax, hours])
 
-  const activeIdx = hoverIdx !== null && hoverIdx < timestamps.length ? hoverIdx : timestamps.length - 1
+  const shownIdx = cursorIdx !== null && cursorIdx < timestamps.length ? cursorIdx : timestamps.length - 1
+  const rawPeak = layout ? layout.ceiling / (fixedMax !== undefined ? 1 : 1.12) : 0
 
   return (
     <div className="rounded-xl border bg-muted/20 p-3.5">
@@ -117,18 +123,16 @@ export function TrendChart({
           <h4 className="text-xs font-medium">{title}</h4>
           {subtitle && <span className="tnum text-[11px] text-muted-foreground">{subtitle}</span>}
         </div>
-        {computed && activeIdx >= 0 && (
+        {layout && shownIdx >= 0 && (
           <div className="tnum flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs">
-            {hoverIdx !== null && (
-              <span className="text-muted-foreground">{formatChartTime(timestamps[activeIdx], hours)}</span>
-            )}
+            {cursorIdx !== null && <span className="text-muted-foreground">{stampLabel(timestamps[shownIdx], hours)}</span>}
             {series.map((s) => {
-              const val = s.values[activeIdx]
+              const v = s.values[shownIdx]
               return (
                 <span key={s.label} className="inline-flex items-center gap-1">
                   <span className="size-2 rounded-full" style={{ backgroundColor: s.color }} />
                   <span className="text-muted-foreground">{s.label}</span>
-                  <span className="font-medium">{val !== null && val >= 0 ? formatValue(val) : "—"}</span>
+                  <span className="font-medium">{v !== null && v >= 0 ? formatValue(v) : "—"}</span>
                 </span>
               )
             })}
@@ -136,68 +140,59 @@ export function TrendChart({
         )}
       </div>
 
-      {!computed ? (
+      {!layout ? (
         <div className="grid h-32 place-items-center text-xs text-muted-foreground">{emptyText}</div>
       ) : (
         <div className="relative select-none">
           <svg
-            viewBox={`0 0 ${W} ${H}`}
+            viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}
             preserveAspectRatio="none"
             className="h-32 w-full overflow-visible"
-            onPointerMove={(e) => {
-              const rect = e.currentTarget.getBoundingClientRect()
-              if (!rect.width) return
-              const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width))
-              const targetTs = timestamps[0] + ratio * (timestamps[timestamps.length - 1] - timestamps[0])
-              let best = 0
-              let bestDist = Infinity
-              for (let i = 0; i < timestamps.length; i++) {
-                const dist = Math.abs(timestamps[i] - targetTs)
-                if (dist < bestDist) {
-                  bestDist = dist
-                  best = i
-                }
-              }
-              setHoverIdx(best)
+            onPointerMove={(ev) => {
+              const box = ev.currentTarget.getBoundingClientRect()
+              if (!box.width) return
+              const frac = Math.max(0, Math.min(1, (ev.clientX - box.left) / box.width))
+              const tTarget = timestamps[0] + frac * (timestamps[timestamps.length - 1] - timestamps[0])
+              setCursorIdx(nearestIndex(timestamps, tTarget))
             }}
-            onPointerLeave={() => setHoverIdx(null)}
+            onPointerLeave={() => setCursorIdx(null)}
           >
             <defs>
-              {computed.paths.map((p, idx) =>
-                p.fill ? (
-                  <linearGradient key={p.label} id={`${uid}-g-${idx}`} x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor={p.color} stopOpacity="0.24" />
-                    <stop offset="100%" stopColor={p.color} stopOpacity="0.01" />
+              {layout.shapes.map((s, idx) =>
+                s.fill ? (
+                  <linearGradient key={s.label} id={`${gradPrefix}-g-${idx}`} x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor={s.color} stopOpacity="0.24" />
+                    <stop offset="100%" stopColor={s.color} stopOpacity="0.01" />
                   </linearGradient>
                 ) : null,
               )}
             </defs>
 
-            {[0, 0.5, 1].map((step) => {
-              const y = PAD_TOP + plotH * step
+            {[0, 0.5, 1].map((frac) => {
+              const y = PAD_Y + PLOT_H * frac
               return (
                 <line
-                  key={step}
+                  key={frac}
                   x1={0}
-                  x2={W}
+                  x2={VIEW_W}
                   y1={y}
                   y2={y}
                   stroke="currentColor"
-                  strokeDasharray={step === 1 ? undefined : "3 3"}
+                  strokeDasharray={frac === 1 ? undefined : "3 3"}
                   className="text-border"
                   vectorEffect="non-scaling-stroke"
                 />
               )
             })}
 
-            {computed.paths.map((p, idx) => (
-              <g key={p.label}>
-                {p.fill && p.area && <path d={p.area} fill={`url(#${uid}-g-${idx})`} />}
-                {p.line && (
+            {layout.shapes.map((s, idx) => (
+              <g key={s.label}>
+                {s.fill && s.area && <path d={s.area} fill={`url(#${gradPrefix}-g-${idx})`} />}
+                {s.stroke && (
                   <path
-                    d={p.line}
+                    d={s.stroke}
                     fill="none"
-                    stroke={p.color}
+                    stroke={s.color}
                     strokeWidth={1.75}
                     strokeLinecap="round"
                     strokeLinejoin="round"
@@ -207,41 +202,45 @@ export function TrendChart({
               </g>
             ))}
 
-            {hoverIdx !== null && hoverIdx < timestamps.length && (
-              <g>
-                <line
-                  x1={computed.xOf(timestamps[hoverIdx], hoverIdx)}
-                  x2={computed.xOf(timestamps[hoverIdx], hoverIdx)}
-                  y1={PAD_TOP}
-                  y2={PAD_TOP + plotH}
-                  stroke="currentColor"
-                  strokeDasharray="2 2"
-                  className="text-muted-foreground/60"
-                  vectorEffect="non-scaling-stroke"
-                />
-                {computed.paths.map((p) => {
-                  const val = p.values[hoverIdx]
-                  if (val === null || val < 0) return null
-                  return (
-                    <circle
-                      key={p.label}
-                      cx={computed.xOf(timestamps[hoverIdx], hoverIdx)}
-                      cy={computed.yOf(val)}
-                      r={3.5}
-                      fill={p.color}
-                      stroke="var(--background)"
-                      strokeWidth={1.5}
-                      vectorEffect="non-scaling-stroke"
-                    />
-                  )
-                })}
-              </g>
-            )}
+            {cursorIdx !== null && cursorIdx < timestamps.length && (() => {
+              const cx = layout.xOf(timestamps[cursorIdx], cursorIdx)
+              return (
+                <g>
+                  <line
+                    x1={cx}
+                    x2={cx}
+                    y1={PAD_Y}
+                    y2={PAD_Y + PLOT_H}
+                    stroke="currentColor"
+                    strokeDasharray="2 2"
+                    className="text-muted-foreground/60"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                  {layout.shapes.map((s) => {
+                    const val = s.values[cursorIdx]
+                    if (val === null || val < 0) return null
+                    return (
+                      <circle
+                        key={s.label}
+                        cx={cx}
+                        cy={layout.yOf(val)}
+                        r={3.5}
+                        fill={s.color}
+                        stroke="var(--background)"
+                        strokeWidth={1.5}
+                        vectorEffect="non-scaling-stroke"
+                      />
+                    )
+                  })}
+                </g>
+              )
+            })()}
           </svg>
+
           <div className="tnum mt-1 flex justify-between text-[10px] text-muted-foreground">
-            <span>{formatChartTime(timestamps[0], hours)}</span>
-            <span>峰值 {formatValue(computed.maxVal / (fixedMax !== undefined ? 1 : 1.12))}</span>
-            <span>{formatChartTime(timestamps[timestamps.length - 1], hours)}</span>
+            <span>{stampLabel(timestamps[0], hours)}</span>
+            <span>峰值 {formatValue(rawPeak)}</span>
+            <span>{stampLabel(timestamps[timestamps.length - 1], hours)}</span>
           </div>
         </div>
       )}

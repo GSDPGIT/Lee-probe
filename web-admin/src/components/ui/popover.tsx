@@ -1,50 +1,41 @@
-import * as React from "react"
+import type { ComponentProps } from "react"
+import { Popover as RadixPopover } from "radix-ui"
 import { cn } from "@/lib/utils"
-import { Popover as PopoverPrimitive } from "radix-ui"
 
-function Popover({
-  ...props
-}: React.ComponentProps<typeof PopoverPrimitive.Root>) {
-  return <PopoverPrimitive.Root data-slot="popover" {...props} />
+const POPOVER_CLS = [
+  "z-50 w-72 origin-(--radix-popover-content-transform-origin) rounded-md border bg-popover p-4 text-popover-foreground shadow-md outline-hidden",
+  "data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95",
+  "data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95",
+  "data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2",
+]
+
+export function Popover(props: ComponentProps<typeof RadixPopover.Root>) {
+  return <RadixPopover.Root data-slot="popover" {...props} />
 }
 
-function PopoverTrigger({
-  ...props
-}: React.ComponentProps<typeof PopoverPrimitive.Trigger>) {
-  return <PopoverPrimitive.Trigger data-slot="popover-trigger" {...props} />
+export function PopoverTrigger(props: ComponentProps<typeof RadixPopover.Trigger>) {
+  return <RadixPopover.Trigger data-slot="popover-trigger" {...props} />
 }
 
-function PopoverContent({
+export function PopoverAnchor(props: ComponentProps<typeof RadixPopover.Anchor>) {
+  return <RadixPopover.Anchor data-slot="popover-anchor" {...props} />
+}
+
+export function PopoverContent({
   className,
   align = "center",
   sideOffset = 4,
-  ...props
-}: React.ComponentProps<typeof PopoverPrimitive.Content>) {
+  ...rest
+}: ComponentProps<typeof RadixPopover.Content>) {
   return (
-    <PopoverPrimitive.Portal>
-      <PopoverPrimitive.Content
+    <RadixPopover.Portal>
+      <RadixPopover.Content
         data-slot="popover-content"
         align={align}
         sideOffset={sideOffset}
-        className={cn(
-          "z-50 w-72 origin-(--radix-popover-content-transform-origin) rounded-md border bg-popover p-4 text-popover-foreground shadow-md outline-hidden data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95",
-          className
-        )}
-        {...props}
+        className={cn(POPOVER_CLS, className)}
+        {...rest}
       />
-    </PopoverPrimitive.Portal>
+    </RadixPopover.Portal>
   )
-}
-
-function PopoverAnchor({
-  ...props
-}: React.ComponentProps<typeof PopoverPrimitive.Anchor>) {
-  return <PopoverPrimitive.Anchor data-slot="popover-anchor" {...props} />
-}
-
-export {
-  Popover,
-  PopoverTrigger,
-  PopoverContent,
-  PopoverAnchor,
 }

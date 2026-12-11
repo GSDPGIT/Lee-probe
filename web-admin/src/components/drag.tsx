@@ -1,235 +1,204 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useRef, useState, type ComponentProps, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react"
 import { flushSync } from "react-dom"
 import { GripVertical } from "lucide-react"
 import { toast } from "sonner"
-
 import { api, keepOrder } from "@/lib/api"
 
-// Displaced rows slide from where they were drawn to their new place: each is
-// offset back by the distance it moved, then released. Transforms leave layout
-// and stacking alone, so hit-testing mid-slide reads layout positions and the
-// sticky header stays on top. A slide cut short restarts from where it was drawn.
-function slide(rows: HTMLTableSectionElement | null, update: () => void) {
-  const before = new Map([...(rows?.rows ?? [])].map((row) => [row, row.getBoundingClientRect().top]))
-  for (const row of before.keys()) row.getAnimations().forEach((a) => a.id === "slide" && a.cancel())
-  flushSync(update)
+function flipRows(tbody: HTMLTableSectionElement | null, mutate: () => void) {
+  const prevTop = new Map<HTMLTableRowElement, number>()
+  for (const tr of tbody?.rows ?? []) {
+    prevTop.set(tr, tr.getBoundingClientRect().top)
+    for (const anim of tr.getAnimations()) if (anim.id === "slide") anim.cancel()
+  }
+  flushSync(mutate)
   if (matchMedia("(prefers-reduced-motion: reduce)").matches) return
-  for (const [row, top] of before) {
-    const dy = top - row.getBoundingClientRect().top
-    if (dy) row.animate({ transform: [`translateY(${dy}px)`, "none"] }, { id: "slide", duration: 150, easing: "ease-out" })
+  for (const [tr, y0] of prevTop) {
+    const delta = y0 - tr.getBoundingClientRect().top
+    if (delta) {
+      tr.animate({ transform: [`translateY(${delta}px)`, "none"] }, { id: "slide", duration: 150, easing: "ease-out" })
+    }
   }
 }
 
-// Drag-to-reorder for a table whose order the hub stores at `/${path}/order`.
-// Rows are displaced while the pointer is down and the whole order is saved on
-// release, so a filtered table must disable its handles: the rows on screen are
-// then not `order`.
-//
-// Pointer events, not HTML5 drag and drop: a touch never starts a native drag,
-// and where Android synthesizes one from a long press, `dropEffect` reads
-// "none" on every release, so each drop would count as cancelled.
-export function useDragOrder<T extends { id: number }>(items: T[], path: string, reload: () => void) {
-  const [manualOrder, setManualOrder] = useState<number[]>([])
-  const [dragging, setDragging] = useState<number | null>(null)
-  const orderBeforeDrag = useRef<number[]>([])
-  const body = useRef<HTMLTableSectionElement | null>(null)
-  // The pointer that owns the drag, where it was pressed, and where it last
-  // was: a scroll moves rows under a pointer that holds still.
-  const pointer = useRef({ id: 0, x: 0, y: 0, y0: 0 })
-  // One save in flight at a time, so two quick reorders reach the hub in order.
-  const saving = useRef<Promise<unknown>>(Promise.resolve())
-  const byId = new Map(items.map((item) => [item.id, item]))
-  const orderedIds = new Set(manualOrder)
-  const order = keepOrder(manualOrder, items)
-  const ids = () => order.map((item) => item.id)
+export function useDragOrder<T extends { id: number }>(items: T[], endpoint: string, reload: () => void) {
+  const [draftOrder, setDraftOrder] = useState<number[]>([])
+  const [activeId, setActiveId] = useState<number | null>(null)
+  const snapshotRef = useRef<number[]>([])
+  const tbodyRef = useRef<HTMLTableSectionElement | null>(null)
+  const ptrRef = useRef({ id: 0, x: 0, y: 0, originY: 0 })
+  const saveChain = useRef<Promise<unknown>>(Promise.resolve())
 
-  // Once the hub lists this order, its list is followed again, so a reorder made
-  // in another tab appears here instead of being overwritten by the next drag.
-  // Rows added or deleted meanwhile do not count: the hub's list places them.
-  if (dragging === null && manualOrder.length
-    && manualOrder.filter((id) => byId.has(id)).join() === items.filter((item) => orderedIds.has(item.id)).map((item) => item.id).join()) {
-    setManualOrder([])
+  const itemIds = new Set(items.map((x) => x.id))
+  const draftSet = new Set(draftOrder)
+  const order = keepOrder(draftOrder, items)
+  const currentIds = () => order.map((x) => x.id)
+
+  if (
+    activeId === null &&
+    draftOrder.length &&
+    draftOrder.filter((id) => itemIds.has(id)).join() ===
+      items.filter((it) => draftSet.has(it.id)).map((it) => it.id).join()
+  ) {
+    setDraftOrder([])
   }
 
-  function move(id: number, to: number) {
-    const next = [...ids()]
-    const from = next.indexOf(id)
-    if (from < 0 || to < 0 || to >= next.length || from === to) return
-    next.splice(to, 0, ...next.splice(from, 1))
-    slide(body.current, () => setManualOrder(next))
-    return next
+  function persistOrder(nextIds: number[]) {
+    snapshotRef.current = nextIds
+    const write = () => api(`/${endpoint}/order`, { method: "PUT", body: JSON.stringify({ ids: nextIds }) })
+    const done = saveChain.current.then(write).then(
+      () => {
+        reload()
+        return true
+      },
+      (err: Error) => {
+        setDraftOrder([])
+        reload()
+        toast.error(err.message)
+        return false
+      },
+    )
+    saveChain.current = done
+    return done
   }
 
-  // Dropped outside the table or cancelled with Escape: the order is restored.
-  function cancel() {
-    setDragging(null)
-    const before = orderBeforeDrag.current
-    if (before.length) slide(body.current, () => setManualOrder(before))
+  function shiftRow(id: number, destIndex: number) {
+    const ids = [...currentIds()]
+    const srcIndex = ids.indexOf(id)
+    if (srcIndex < 0 || destIndex < 0 || destIndex >= ids.length || srcIndex === destIndex) return
+    ids.splice(destIndex, 0, ...ids.splice(srcIndex, 1))
+    flipRows(tbodyRef.current, () => setDraftOrder(ids))
+    return ids
   }
 
-  function save(next: number[]) {
-    setDragging(null)
-    const before = orderBeforeDrag.current
-    // Compared on the rows held when the drag began: one the hub listed since is
-    // not a move, and a drag that ended where it started saves nothing.
+  function abortDrag() {
+    setActiveId(null)
+    if (snapshotRef.current.length) flipRows(tbodyRef.current, () => setDraftOrder(snapshotRef.current))
+  }
+
+  function finishDrag(nextIds: number[]) {
+    setActiveId(null)
+    const before = snapshotRef.current
     const held = new Set(before)
-    if (!before.length || next.filter((id) => held.has(id)).join() === before.join()) return
-    commit(next).then((ok) => {
-      if (ok) toast.success("默认排序已更新", { id: "order-saved", duration: 2000 })
-    })
+    if (!before.length || nextIds.filter((id) => held.has(id)).join() === before.join()) return
+    void persistOrder(nextIds).then((ok) => ok && toast.success("默认排序已更新", { id: "order-saved", duration: 2000 }))
   }
 
-  // The whole order at once, as sorting it or undoing a sort sets it.
-  function arrange(next: number[], rows: HTMLTableSectionElement | null) {
-    slide(rows, () => setManualOrder(next))
-    return commit(next)
+  function arrange(nextIds: number[], tbody: HTMLTableSectionElement | null) {
+    flipRows(tbody, () => setDraftOrder(nextIds))
+    return persistOrder(nextIds)
   }
 
-  function commit(next: number[]) {
-    orderBeforeDrag.current = next
-    const put = () => api(`/${path}/order`, { method: "PUT", body: JSON.stringify({ ids: next }) })
-    // A refusal falls back to whatever the hub holds, which a save queued
-    // behind it may still change.
-    const saved = saving.current.then(put).then(() => {
-      reload()
-      return true
-    }, (e: Error) => {
-      setManualOrder([])
-      reload()
-      toast.error(e.message)
-      return false
-    })
-    saving.current = saved
-    return saved
-  }
-
-  // Handled on the document by layout position, not by the row under the
-  // pointer: a sliding row is drawn away from its place, and the one under the
-  // pointer mid-slide is not the one it would displace. Re-attached on every
-  // render, since `order` changes as rows are displaced.
   useEffect(() => {
-    const rows = body.current
-    if (dragging === null || !rows) return
-    const p = pointer.current
-    // The header row counts as inside: a drag to the top readily overshoots
-    // onto it, and a release there would otherwise discard the drag.
-    const inside = () => {
-      const table = rows.parentElement!.getBoundingClientRect()
-      return p.x >= table.left && p.x <= table.right && p.y >= table.top && p.y <= table.bottom
+    const tbody = tbodyRef.current
+    if (activeId === null || !tbody) return
+    const p = ptrRef.current
+
+    const withinTable = () => {
+      const rect = tbody.parentElement!.getBoundingClientRect()
+      return p.x >= rect.left && p.x <= rect.right && p.y >= rect.top && p.y <= rect.bottom
     }
-    const at = () => {
-      if (!inside()) return
-      const list = [...rows.rows]
-      // Offsets count from the rows' container, which does not slide.
-      const y = p.y - list[0].offsetParent!.getBoundingClientRect().top
-      const from = list.findIndex((row) => row.dataset.id === String(dragging))
-      const to = list.findIndex((row) => y >= row.offsetTop && y < row.offsetTop + row.offsetHeight)
-      if (from < 0 || to < 0 || from === to) return
-      // Moved only where the pointer would then rest on the dragged row. Rows
-      // differ in height: a short row moved past a tall one would leave the
-      // tall one under the pointer, and the two would swap back and forth.
-      const target = list[to]
-      const height = list[from].offsetHeight
-      if (to > from ? y < target.offsetTop + target.offsetHeight - height : y >= target.offsetTop + height) return
-      move(dragging, to)
+
+    const syncHit = () => {
+      if (!withinTable()) return
+      const rows = [...tbody.rows]
+      const relY = p.y - rows[0].offsetParent!.getBoundingClientRect().top
+      const src = rows.findIndex((r) => r.dataset.id === String(activeId))
+      const dst = rows.findIndex((r) => relY >= r.offsetTop && relY < r.offsetTop + r.offsetHeight)
+      if (src < 0 || dst < 0 || src === dst) return
+      const dstRow = rows[dst]
+      const srcH = rows[src].offsetHeight
+      if (dst > src ? relY < dstRow.offsetTop + dstRow.offsetHeight - srcH : relY >= dstRow.offsetTop + srcH) return
+      shiftRow(activeId, dst)
     }
-    const onPointer = (e: PointerEvent) => {
-      if (e.pointerId !== p.id) return
-      p.x = e.clientX
-      p.y = e.clientY
-      // A move with no button down follows a release the page never saw, as
-      // when a context menu took it; the drag would otherwise trail the
-      // pointer until the next click saved wherever it was.
-      if (e.type === "pointermove" && e.buttons) at()
-      else if (e.type === "pointerup" && inside()) save(ids())
-      else cancel()
+
+    const onPtr = (ev: PointerEvent) => {
+      if (ev.pointerId !== p.id) return
+      p.x = ev.clientX
+      p.y = ev.clientY
+      if (ev.type === "pointermove" && ev.buttons) syncHit()
+      else if (ev.type === "pointerup" && withinTable()) finishDrag(currentIds())
+      else abortDrag()
     }
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && cancel()
-    const types = ["pointermove", "pointerup", "pointercancel"] as const
-    for (const type of types) document.addEventListener(type, onPointer)
-    document.addEventListener("keydown", onKey)
-    addEventListener("scroll", at)
+    const onEsc = (ev: KeyboardEvent) => ev.key === "Escape" && abortDrag()
+    const ptrEvents = ["pointermove", "pointerup", "pointercancel"] as const
+    for (const kind of ptrEvents) document.addEventListener(kind, onPtr)
+    document.addEventListener("keydown", onEsc)
+    addEventListener("scroll", syncHit)
     return () => {
-      for (const type of types) document.removeEventListener(type, onPointer)
-      document.removeEventListener("keydown", onKey)
-      removeEventListener("scroll", at)
+      for (const kind of ptrEvents) document.removeEventListener(kind, onPtr)
+      document.removeEventListener("keydown", onEsc)
+      removeEventListener("scroll", syncHit)
     }
   })
 
-  // While a drag lasts. A touch on the handle never scrolls the page
-  // (`touch-none`), so a drag held near the top or bottom edge scrolls it,
-  // faster the closer it gets -- only toward the edge it has moved toward, or
-  // a press on a row near the edge would scroll rows under a still pointer.
-  // The cursor is flagged on the root once per drag: a `:has()` on the dragged
-  // row would restyle the whole page on every displacement, 25 times the style
-  // work of a drag across 200 nodes.
   useEffect(() => {
-    if (dragging === null) return
-    const root = document.documentElement
-    root.dataset.dragging = ""
-    let last = 0
-    const step = (now: number) => {
-      const edge = Math.min(120, innerHeight / 4)
-      const { y, y0 } = pointer.current
-      const depth = y > y0 ? Math.max(0, y - innerHeight + edge) : -Math.max(0, edge - y)
-      scrollBy(0, (Math.max(-1, Math.min(1, depth / edge)) * 900 * Math.min(32, last && now - last)) / 1000)
-      last = now
-      frame = requestAnimationFrame(step)
+    if (activeId === null) return
+    const html = document.documentElement
+    html.dataset.dragging = ""
+    let prevTime = 0
+    let rafId = 0
+    const tick = (ts: number) => {
+      const band = Math.min(120, innerHeight / 4)
+      const { y, originY } = ptrRef.current
+      const depth = y > originY ? Math.max(0, y - innerHeight + band) : -Math.max(0, band - y)
+      const speed = Math.max(-1, Math.min(1, depth / band)) * 900
+      scrollBy(0, (speed * Math.min(32, prevTime && ts - prevTime)) / 1000)
+      prevTime = ts
+      rafId = requestAnimationFrame(tick)
     }
-    let frame = requestAnimationFrame(step)
+    rafId = requestAnimationFrame(tick)
     return () => {
-      cancelAnimationFrame(frame)
-      delete root.dataset.dragging
+      cancelAnimationFrame(rafId)
+      delete html.dataset.dragging
     }
-  }, [dragging])
+  }, [activeId])
 
   return {
     order,
     arrange,
     row: (id: number) => ({
       "data-id": id,
-      "data-dragging": dragging === id || undefined,
-      // Opaque, with the dragged row beneath the rest: two rows crossing mid-slide
-      // would otherwise draw their text over each other. No hover tint during a
-      // drag, since the browser keeps it on whichever row reaches the start point.
-      className: `relative z-1 bg-card transition-opacity data-[dragging]:z-0 data-[dragging]:opacity-40 ${dragging === null ? "" : "hover:bg-card"}`,
+      "data-dragging": activeId === id || undefined,
+      className: `relative z-1 bg-card transition-opacity data-[dragging]:z-0 data-[dragging]:opacity-40 ${
+        activeId === null ? "" : "hover:bg-card"
+      }`,
     }),
     handle: (id: number) => ({
-      onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
-        if (dragging !== null || e.button !== 0) return
-        orderBeforeDrag.current = ids()
-        body.current = e.currentTarget.closest("tbody")!
-        // Captured by the rows' container, which stays put: the handle's row
-        // is moved in the document as it is displaced, and that releases a
-        // capture it holds, so a release outside the window would go unseen.
-        body.current.setPointerCapture(e.pointerId)
-        pointer.current = { id: e.pointerId, x: e.clientX, y: e.clientY, y0: e.clientY }
-        setDragging(id)
+      onPointerDown: (ev: ReactPointerEvent<HTMLButtonElement>) => {
+        if (activeId !== null || ev.button !== 0) return
+        snapshotRef.current = currentIds()
+        tbodyRef.current = ev.currentTarget.closest("tbody")!
+        tbodyRef.current.setPointerCapture(ev.pointerId)
+        ptrRef.current = { id: ev.pointerId, x: ev.clientX, y: ev.clientY, originY: ev.clientY }
+        setActiveId(id)
       },
-      onKeyDown: (e: React.KeyboardEvent) => {
-        const delta = e.key === "ArrowUp" ? -1 : e.key === "ArrowDown" ? 1 : 0
-        if (!delta) return
-        e.preventDefault()
-        orderBeforeDrag.current = ids()
-        body.current = e.currentTarget.closest("tbody")
-        const next = move(id, ids().indexOf(id) + delta)
-        if (next) save(next)
+      onKeyDown: (ev: ReactKeyboardEvent) => {
+        const step = ev.key === "ArrowUp" ? -1 : ev.key === "ArrowDown" ? 1 : 0
+        if (!step) return
+        ev.preventDefault()
+        snapshotRef.current = currentIds()
+        tbodyRef.current = ev.currentTarget.closest("tbody")
+        const moved = shiftRow(id, currentIds().indexOf(id) + step)
+        if (moved) finishDrag(moved)
       },
     }),
   }
 }
 
-export function DragHandle({ name, disabled, title = "拖动排序", ...events }: React.ComponentProps<"button"> & { name: string }) {
+export function DragHandle({
+  name,
+  disabled,
+  title = "拖动排序",
+  ...rest
+}: ComponentProps<"button"> & { name: string }) {
   return (
     <button
       type="button"
-      // Not `disabled`: a press on a locked handle is answered by the caller.
       aria-disabled={disabled}
-      // A larger target for a finger, and no text selection from a press.
-      className="cursor-grab touch-none rounded p-1 text-muted-foreground select-none hover:bg-muted hover:text-foreground active:cursor-grabbing aria-disabled:cursor-default aria-disabled:opacity-40 aria-disabled:hover:bg-transparent pointer-coarse:p-2"
       title={title}
       aria-label={`拖动 ${name} 排序`}
-      {...events}
+      className="cursor-grab touch-none rounded p-1 text-muted-foreground select-none hover:bg-muted hover:text-foreground active:cursor-grabbing aria-disabled:cursor-default aria-disabled:opacity-40 aria-disabled:hover:bg-transparent pointer-coarse:p-2"
+      {...rest}
     >
       <GripVertical className="size-4" />
     </button>

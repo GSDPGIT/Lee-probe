@@ -1,610 +1,53 @@
 import { useCallback, useEffect, useMemo, useState } from "react"
-import {
-  Activity,
-  Box,
-  CheckCircle2,
-  Copy,
-  Cpu,
-  Disc,
-  Gauge,
-  HardDrive,
-  Lock,
-  MemoryStick,
-  Network,
-  RefreshCw,
-  Route,
-  Share2,
-  ShieldAlert,
-  Sparkles,
-  Terminal,
-  Thermometer,
-  XIcon,
-} from "lucide-react"
+import { Activity, Cpu, Lock, MemoryStick, Network, RefreshCw, ShieldAlert, Sparkles, Terminal, Thermometer, XIcon } from "lucide-react"
 import { Dialog as DialogPrimitive } from "radix-ui"
 import { toast } from "sonner"
 
-import { copy, Segments } from "@/components/common"
+import { Segments } from "@/components/common"
 import { CountryBadge } from "@/components/Flag"
 import { nameText } from "@/components/pickers"
 import { TrendChart } from "@/components/TrendChart"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import {
-  api,
-  type ContainerInfo,
-  type DiskMount,
-  type GpuInfo,
-  type LatencyMatrixResponse,
-  type MetricPoint,
-  type Node,
-  type NodeMetricsResponse,
-  normalizePingSeries,
-  type PingSeries,
-  type PveInfo,
-  reprobeNode,
-  type RouteInfo,
-  type ServiceStatus,
-  type SmartInfo,
-  type UnlockInfo,
-  type UpsInfo,
-  type ZfsPool,
-} from "@/lib/api"
+import { api, normalizePingSeries, reprobeNode } from "@/lib/api"
+import type { LatencyMatrixResponse, MetricPoint, Node, NodeMetricsResponse, PingSeries } from "@/lib/api"
 import { bytes, rate, uptime } from "@/lib/format"
+import { ContainersSection, DiskList, GpuSection, HomelabSection, NodeBadgeSection, RoutesAndUnlocksSection, SecurityPostureSection, ServicesSection, SmartSection, UptimeStrip } from "./DrawerSections"
+import { levelTextClass, StatusPill, UsageBar } from "./fleetUi"
 
-type RangeKey = "1h" | "6h" | "24h" | "7d"
+type HorizonKey = "1h" | "6h" | "24h" | "7d"
 
-const RANGES: { key: RangeKey; label: string; hours: number; points: number }[] = [
+const HORIZONS: readonly { key: HorizonKey; label: string; hours: number; points: number }[] = [
   { key: "1h", label: "1 小时", hours: 1, points: 120 },
   { key: "6h", label: "6 小时", hours: 6, points: 360 },
   { key: "24h", label: "24 小时", hours: 24, points: 360 },
   { key: "7d", label: "7 天", hours: 168, points: 336 },
 ]
+const HORIZON_OPTIONS = HORIZONS.map((h) => ({ key: h.key, label: h.label }))
+const SERIES_COLORS = ["#3b82f6", "#10b981", "#f59e0b", "#8b5cf6", "#f43f5e", "#06b6d4"]
 
-const PALETTE = ["#3b82f6", "#10b981", "#f59e0b", "#8b5cf6", "#f43f5e", "#06b6d4"]
-
-function pctTone(pct: number, warn = 80, crit = 92) {
-  if (pct >= crit) return "text-over"
-  if (pct >= warn) return "text-near"
-  return ""
-}
-
-function barTone(pct: number, warn = 80, crit = 92) {
-  if (pct >= crit) return "bg-over"
-  if (pct >= warn) return "bg-near"
-  return "bg-primary"
-}
-
-
-function DiskList({ disks, totalUsed, totalSize }: { disks?: DiskMount[]; totalUsed: number; totalSize: number }) {
-  const items: DiskMount[] =
-    disks && disks.length > 0
-      ? disks
-      : totalSize > 0
-        ? [{ mount: "/", fs: "总磁盘", total: totalSize, used: totalUsed }]
-        : []
-
-  if (!items.length) return null
-
-  return (
-    <section className="space-y-2.5">
-      <div className="flex items-center justify-between">
-        <h3 className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-          <HardDrive className="size-3.5" /> 磁盘与挂载分区 ({items.length})
-        </h3>
-        {totalSize > 0 && (
-          <span className="tnum text-xs text-muted-foreground">
-            总计 {bytes(totalUsed)} / {bytes(totalSize)}
-          </span>
-        )}
-      </div>
-      <div className="grid gap-2 sm:grid-cols-2">
-        {items.map((d) => {
-          const pct = d.total > 0 ? Math.min(100, (d.used / d.total) * 100) : 0
-          return (
-            <div key={`${d.mount}-${d.fs}`} className="rounded-lg border bg-muted/20 px-3 py-2">
-              <div className="flex items-center justify-between gap-2 text-xs">
-                <div className="flex min-w-0 items-center gap-1.5">
-                  <code className="truncate font-mono font-medium">{d.mount}</code>
-                  {d.fs && (
-                    <Badge variant="outline" className="px-1.5 py-0 text-[10px] font-normal text-muted-foreground">
-                      {d.fs}
-                    </Badge>
-                  )}
-                </div>
-                <span className={`tnum shrink-0 font-medium ${pctTone(pct, 80, 90)}`}>{pct.toFixed(1)}%</span>
-              </div>
-              <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-muted">
-                <div className={`h-full rounded-full transition-all ${barTone(pct, 80, 90)}`} style={{ width: `${pct}%` }} />
-              </div>
-              <div className="tnum mt-1 text-[11px] text-muted-foreground">
-                {bytes(d.used)} / {bytes(d.total)}
-              </div>
-            </div>
-          )
-        })}
-      </div>
-    </section>
-  )
-}
-
-function GpuSection({ gpus }: { gpus?: GpuInfo[] }) {
-  if (!gpus?.length) return null
-  return (
-    <section className="space-y-2.5">
-      <h3 className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-        <Gauge className="size-3.5" /> GPU 算力与显存状态 ({gpus.length})
-      </h3>
-      <div className="grid gap-2.5 sm:grid-cols-2">
-        {gpus.map((g, i) => {
-          const vramPct = g.mem_total > 0 ? Math.min(100, (g.mem_used / g.mem_total) * 100) : 0
-          return (
-            <div key={`${g.name}-${i}`} className="space-y-2 rounded-lg border bg-muted/20 p-3 text-xs">
-              <div className="flex items-center justify-between gap-2">
-                <span className="truncate font-medium" title={g.name}>
-                  {g.name}
-                </span>
-                <div className="tnum flex shrink-0 items-center gap-2 text-[11px] text-muted-foreground">
-                  {g.temp !== undefined && g.temp > 0 && (
-                    <span className={pctTone(g.temp, 78, 88)}>{g.temp.toFixed(0)}°C</span>
-                  )}
-                  {g.power_w !== undefined && g.power_w > 0 && <span>{g.power_w.toFixed(0)}W</span>}
-                </div>
-              </div>
-              <div className="space-y-1">
-                <div className="tnum flex justify-between text-[11px]">
-                  <span className="text-muted-foreground">核心利用率</span>
-                  <span className={`font-medium ${pctTone(g.util, 85, 95)}`}>{g.util.toFixed(1)}%</span>
-                </div>
-                <div className="h-1.5 overflow-hidden rounded-full bg-muted">
-                  <div className={`h-full rounded-full transition-all ${barTone(g.util, 85, 95)}`} style={{ width: `${Math.min(100, g.util)}%` }} />
-                </div>
-              </div>
-              {g.mem_total > 0 && (
-                <div className="space-y-1">
-                  <div className="tnum flex justify-between text-[11px]">
-                    <span className="text-muted-foreground">显存 {bytes(g.mem_used)} / {bytes(g.mem_total)}</span>
-                    <span className={`font-medium ${pctTone(vramPct, 85, 95)}`}>{vramPct.toFixed(1)}%</span>
-                  </div>
-                  <div className="h-1.5 overflow-hidden rounded-full bg-muted">
-                    <div className={`h-full rounded-full transition-all ${barTone(vramPct, 85, 95)}`} style={{ width: `${vramPct}%` }} />
-                  </div>
-                </div>
-              )}
-            </div>
-          )
-        })}
-      </div>
-    </section>
-  )
-}
-
-function SmartSection({ smart }: { smart?: SmartInfo[] }) {
-  if (!smart?.length) return null
-  return (
-    <section className="space-y-2.5">
-      <h3 className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-        <Disc className="size-3.5" /> 硬盘 S.M.A.R.T. 健康与磨损寿命 ({smart.length})
-      </h3>
-      <div className="grid gap-2 sm:grid-cols-2">
-        {smart.map((s) => {
-          const healthTone =
-            s.health === "crit"
-              ? "border-over/40 bg-over/10 text-over"
-              : s.health === "warn"
-                ? "border-near/40 bg-near/10 text-near"
-                : s.health === "ok"
-                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-                  : "text-muted-foreground"
-          const healthLabel = s.health === "crit" ? "危险" : s.health === "warn" ? "预警" : s.health === "ok" ? "健康" : "未知"
-          const lifeLeft = s.wear_pct !== undefined ? Math.max(0, 100 - s.wear_pct) : null
-          return (
-            <div key={s.device} className="space-y-1.5 rounded-lg border bg-muted/20 px-3 py-2.5 text-xs">
-              <div className="flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <code className="font-mono font-medium">{s.device}</code>
-                  {s.model && <span className="ml-1.5 truncate text-muted-foreground">{s.model}</span>}
-                </div>
-                <Badge variant="outline" className={`shrink-0 px-1.5 py-0 text-[10px] font-normal ${healthTone}`}>
-                  {healthLabel}
-                </Badge>
-              </div>
-              <div className="tnum flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground">
-                {s.temp !== undefined && s.temp > 0 && (
-                  <span className={pctTone(s.temp, 55, 65)}>温度 {s.temp.toFixed(0)}°C</span>
-                )}
-                {s.wear_pct !== undefined && (
-                  <span className={pctTone(s.wear_pct, 80, 92)}>已磨损 {s.wear_pct}%（寿命 {lifeLeft}%）</span>
-                )}
-                {s.power_hours !== undefined && <span>通电 {s.power_hours.toLocaleString()} h</span>}
-              </div>
-              {lifeLeft !== null && (
-                <div className="h-1.5 overflow-hidden rounded-full bg-muted">
-                  <div
-                    className={`h-full rounded-full ${s.wear_pct! >= 90 ? "bg-over" : s.wear_pct! >= 75 ? "bg-near" : "bg-emerald-500"}`}
-                    style={{ width: `${lifeLeft}%` }}
-                  />
-                </div>
-              )}
-            </div>
-          )
-        })}
-      </div>
-    </section>
-  )
-}
-
-function ContainersSection({
-  containers,
-  running,
-  total,
-}: {
-  containers?: ContainerInfo[]
-  running?: number
-  total?: number
-}) {
-  const list = containers ?? []
-  const totalCount = total ?? list.length
-  const runningCount = running ?? list.filter((c) => c.state === "running").length
-  if (!list.length && !totalCount) return null
-
-  return (
-    <section className="space-y-2.5">
-      <div className="flex items-center justify-between">
-        <h3 className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-          <Box className="size-3.5" /> Docker / Podman 容器
-        </h3>
-        <span className="tnum text-xs text-muted-foreground">
-          运行中 <span className="font-medium text-foreground">{runningCount}</span> / {totalCount}
-        </span>
-      </div>
-      {list.length > 0 && (
-        <div className="max-h-56 divide-y overflow-y-auto rounded-lg border bg-muted/20 px-3 [scrollbar-gutter:stable]">
-          {list.map((c) => {
-            const isRunning = c.state === "running"
-            const stateTone = isRunning
-              ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-              : c.state === "paused"
-                ? "border-near/40 bg-near/10 text-near"
-                : "border-over/40 bg-over/10 text-over"
-            return (
-              <div key={c.name} className="flex items-center justify-between gap-2 py-2 text-xs">
-                <div className="min-w-0 space-y-0.5">
-                  <div className="flex items-center gap-1.5">
-                    <Badge variant="outline" className={`px-1.5 py-0 text-[10px] font-normal ${stateTone}`}>
-                      {c.state}
-                    </Badge>
-                    <code className="truncate font-mono font-medium">{c.name}</code>
-                  </div>
-                  {(c.image || c.status) && (
-                    <div className="truncate text-[11px] text-muted-foreground">
-                      {[c.image, c.status].filter(Boolean).join(" · ")}
-                    </div>
-                  )}
-                </div>
-                <div className="tnum shrink-0 text-right text-[11px] text-muted-foreground">
-                  {c.cpu !== undefined && <div>CPU {c.cpu.toFixed(1)}%</div>}
-                  {c.mem !== undefined && c.mem > 0 && <div>{bytes(c.mem)}</div>}
-                </div>
-              </div>
-            )
-          })}
-        </div>
-      )}
-    </section>
-  )
-}
-
-function NodeBadgeSection({ node, site }: { node: Node; site: string }) {
-  const [badgeTheme, setBadgeTheme] = useState<"dark" | "light">("dark")
-  const origin = site.replace(/\/$/, "")
-  const svgUrl = `${origin}/api/badge/node/${node.id}.svg?theme=${badgeTheme}`
-  const mdCode = `![${node.name}](${svgUrl})`
-
-  return (
-    <section className="space-y-2.5 rounded-xl border bg-muted/20 p-3.5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="flex items-center gap-1.5 text-xs font-medium">
-          <Share2 className="size-3.5 text-muted-foreground" /> 单节点公开状态 SVG 徽章
-        </span>
-        {node.public && (
-          <Segments
-            label="徽章配色"
-            value={badgeTheme}
-            onPick={setBadgeTheme}
-            options={[
-              { key: "dark", label: "暗色" },
-              { key: "light", label: "亮色" },
-            ]}
-          />
-        )}
-      </div>
-
-      {node.public ? (
-        <div className="space-y-2.5">
-          <div className="overflow-x-auto rounded-lg border bg-background/60 p-2.5">
-            <img src={`/api/badge/node/${node.id}.svg?theme=${badgeTheme}`} alt={`${node.name} 状态徽章`} className="h-5" />
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <Button size="xs" variant="outline" onClick={() => copy(mdCode, "已复制 Markdown 徽章代码")}>
-              <Copy className="size-3" /> 复制 Markdown
-            </Button>
-            <Button size="xs" variant="ghost" onClick={() => copy(svgUrl, "已复制 SVG 徽章直链")}>
-              复制 SVG 链接
-            </Button>
-          </div>
-        </div>
-      ) : (
-        <p className="text-xs text-muted-foreground">
-          当前为私有节点（外部访问返回 404）。将节点设为「公开显示」并开放公开页后，可在此一键复制实时 SVG 状态徽章嵌入 README 或监控页。
-        </p>
-      )}
-    </section>
-  )
-}
-
-function UptimeStrip({ sla, bars }: { sla?: number | null; bars?: number[] | null }) {
-  if ((sla === undefined || sla === null) && !bars?.length) return null
-  return (
-    <div className="flex items-center justify-between gap-3 rounded-lg border bg-muted/20 px-3 py-2">
-      <div className="text-xs">
-        <span className="text-muted-foreground">近 30 天可用率</span>
-        {sla !== undefined && sla !== null && (
-          <span className={`tnum ml-2 font-semibold ${sla < 95 ? "text-over" : sla < 99 ? "text-near" : "text-foreground"}`}>
-            {sla.toFixed(2)}%
-          </span>
-        )}
-      </div>
-      {bars && bars.length > 0 && (
-        <div className="flex items-center gap-0.5" title="过去 30 天每日在线健康度（右端为今日）">
-          {bars.map((v, i) => {
-            const color =
-              v === 255
-                ? "bg-muted-foreground/20"
-                : v >= 99
-                  ? "bg-emerald-500"
-                  : v >= 90
-                    ? "bg-amber-500"
-                    : "bg-rose-500"
-            const tip = v === 255 ? "未建档" : `${v}%`
-            return <span key={i} title={tip} className={`h-4 w-1.5 rounded-[1px] ${color}`} />
-          })}
-        </div>
-      )}
-    </div>
-  )
-}
-
-function ServicesSection({ services }: { services?: ServiceStatus[] }) {
-  if (!services?.length) return null
-  const okCount = services.filter((s) => s.ok).length
-  return (
-    <section className="space-y-2.5">
-      <div className="flex items-center justify-between">
-        <h3 className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-          <CheckCircle2 className="size-3.5" /> 关键服务 / 进程 / 端口守护
-        </h3>
-        <span className="tnum text-xs text-muted-foreground">
-          正常 <span className="font-medium text-foreground">{okCount}</span> / {services.length}
-        </span>
-      </div>
-      <div className="grid gap-2 sm:grid-cols-2">
-        {services.map((s) => (
-          <div
-            key={s.target}
-            className="flex items-center justify-between gap-2 rounded-lg border bg-muted/20 px-3 py-2 text-xs"
-          >
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <Badge variant="outline" className="px-1 py-0 text-[10px] font-normal uppercase text-muted-foreground">
-                  {s.kind}
-                </Badge>
-                <code className="truncate font-mono font-medium">{s.name}</code>
-              </div>
-              {s.detail && <div className="truncate text-[11px] text-muted-foreground">{s.detail}</div>}
-            </div>
-            <Badge
-              variant="outline"
-              className={`shrink-0 px-1.5 py-0 text-[10px] font-normal ${
-                s.ok
-                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-                  : "border-over/40 bg-over/10 text-over"
-              }`}
-            >
-              {s.ok ? "正常" : "异常"}
-            </Badge>
-          </div>
-        ))}
-      </div>
-    </section>
-  )
-}
-
-function RoutesAndUnlocksSection({ routes, unlocks }: { routes?: RouteInfo[]; unlocks?: UnlockInfo[] }) {
-  if (!routes?.length && !unlocks?.length) return null
-  const carrierLabel: Record<string, string> = { CT: "电信", CU: "联通", CM: "移动", INTL: "国际" }
-  return (
-    <section className="space-y-3">
-      {routes && routes.length > 0 && (
-        <div className="space-y-2">
-          <h3 className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-            <Route className="size-3.5" /> 三网回程路由指纹
-          </h3>
-          <div className="flex flex-wrap gap-2">
-            {routes.map((r, i) => (
-              <div
-                key={`${r.carrier}-${i}`}
-                title={r.detail}
-                className="inline-flex items-center gap-1.5 rounded-lg border bg-muted/20 px-2.5 py-1.5 text-xs"
-              >
-                <Badge variant="secondary" className="px-1.5 py-0 text-[10px] font-medium">
-                  {carrierLabel[r.carrier] ?? r.carrier}
-                </Badge>
-                <span className="font-medium">{r.line}</span>
-                {r.rtt_ms !== undefined && r.rtt_ms !== null && (
-                  <span className="tnum text-[11px] text-muted-foreground">{r.rtt_ms}ms</span>
-                )}
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {unlocks && unlocks.length > 0 && (
-        <div className="space-y-2">
-          <h3 className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-            <Sparkles className="size-3.5" /> 流媒体与 AI 解锁检测
-          </h3>
-          <div className="flex flex-wrap gap-1.5">
-            {unlocks.map((u) => {
-              const tone =
-                u.status === "ok"
-                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-                  : u.status === "org"
-                    ? "border-near/40 bg-near/10 text-near"
-                    : "border-border text-muted-foreground opacity-70"
-              const tag = u.status === "ok" ? (u.region || "解锁") : u.status === "org" ? "自制" : "未解锁"
-              return (
-                <Badge key={u.service} variant="outline" className={`gap-1 px-2 py-0.5 text-xs font-normal ${tone}`}>
-                  <span>{u.service}</span>
-                  <span className="tnum font-medium">{tag}</span>
-                </Badge>
-              )
-            })}
-          </div>
-        </div>
-      )}
-    </section>
-  )
-}
-
-function SecurityPostureSection({
-  netDiag,
-  rblHits,
-  sshFailed,
-  sshStatus,
-}: {
-  netDiag?: string
-  rblHits?: string[]
-  sshFailed?: number | null
-  sshStatus?: "file" | "journal" | "unavailable"
-}) {
-  const hasDiag = Boolean(netDiag && netDiag !== "ok")
-  const hasRbl = Boolean(rblHits && rblHits.length > 0)
-  const hasSsh = Boolean(sshStatus) || (typeof sshFailed === "number" && sshFailed > 0)
-  if (!hasDiag && !hasRbl && !hasSsh) return null
-
-  const diagLabel =
-    netDiag === "ip_blocked"
-      ? "出口阻断 / 疑似被墙"
-      : netDiag === "port_blocked"
-        ? "服务端口阻断"
-        : netDiag === "true_down"
-          ? "全网不可达 (宕机)"
-          : netDiag
-
-  return (
-    <section className="space-y-2">
-      <h3 className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-        <ShieldAlert className="size-3.5" /> 网络安全态势与审计
-      </h3>
-      <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/20 p-3 text-xs">
-        {hasDiag && (
-          <Badge variant="outline" className="border-near/40 bg-near/10 font-normal text-near">
-            网络诊断：{diagLabel}
-          </Badge>
-        )}
-        {hasSsh && (
-          <Badge variant="outline" className="tnum font-normal">
-            {sshStatus === "unavailable" ? "SSH 日志读取不可用" :
-              "SSH 日志中观察到的失败登录：" + (sshFailed ?? 0).toLocaleString() + " 次"}
-          </Badge>
-        )}
-        {hasRbl &&
-          rblHits!.map((hit) => (
-            <Badge key={hit} variant="outline" className="border-over/40 bg-over/10 font-mono text-[11px] font-normal text-over">
-              RBL: {hit}
-            </Badge>
-          ))}
-      </div>
-    </section>
-  )
-}
-
-function HomelabSection({ pve, zfs, ups }: { pve?: PveInfo | null; zfs?: ZfsPool[]; ups?: UpsInfo | null }) {
-  const hasPve = Boolean(pve && (pve.lxc_total > 0 || pve.qemu_total > 0))
-  const hasZfs = Boolean(zfs && zfs.length > 0)
-  const hasUps = Boolean(ups)
-  if (!hasPve && !hasZfs && !hasUps) return null
-
-  return (
-    <section className="space-y-2.5">
-      <h3 className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-        <MemoryStick className="size-3.5" /> Homelab 宿主机遥测 (PVE / ZFS / UPS)
-      </h3>
-      <div className="grid gap-2.5 sm:grid-cols-2">
-        {hasPve && pve && (
-          <div className="space-y-1 rounded-lg border bg-muted/20 p-3 text-xs">
-            <div className="font-medium">Proxmox VE 虚拟化</div>
-            <div className="tnum text-muted-foreground">
-              QEMU 虚拟机：<span className="font-medium text-foreground">{pve.qemu_running}</span> / {pve.qemu_total}
-              {" · "}
-              LXC 容器：<span className="font-medium text-foreground">{pve.lxc_running}</span> / {pve.lxc_total}
-            </div>
-          </div>
-        )}
-        {hasUps && ups && (
-          <div className="space-y-1 rounded-lg border bg-muted/20 p-3 text-xs">
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-medium">UPS 不间断电源</span>
-              <Badge
-                variant="outline"
-                className={`px-1.5 py-0 text-[10px] font-normal ${
-                  ups.status.startsWith("OL")
-                    ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-                    : "border-over/40 bg-over/10 text-over"
-                }`}
-              >
-                {ups.status}
-              </Badge>
-            </div>
-            <div className="tnum text-muted-foreground">
-              电量 {ups.charge_pct}% · 负载 {ups.load_pct}%
-              {ups.power_w > 0 ? ` (${ups.power_w}W)` : ""}
-              {ups.runtime_secs > 0 ? ` · 续航 ${uptime(ups.runtime_secs)}` : ""}
-            </div>
-          </div>
-        )}
-        {hasZfs &&
-          zfs!.map((pool) => {
-            const pct = pool.size > 0 ? Math.min(100, (pool.alloc / pool.size) * 100) : 0
-            const healthy = pool.health === "ONLINE"
-            return (
-              <div key={pool.name} className="space-y-1.5 rounded-lg border bg-muted/20 p-3 text-xs">
-                <div className="flex items-center justify-between gap-2">
-                  <code className="font-mono font-medium">ZFS: {pool.name}</code>
-                  <Badge
-                    variant="outline"
-                    className={`px-1.5 py-0 text-[10px] font-normal ${
-                      healthy
-                        ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-                        : "border-over/40 bg-over/10 text-over"
-                    }`}
-                  >
-                    {pool.health}
-                  </Badge>
-                </div>
-                <div className="h-1.5 overflow-hidden rounded-full bg-muted">
-                  <div className={`h-full rounded-full ${barTone(pct, 80, 90)}`} style={{ width: `${pct}%` }} />
-                </div>
-                <div className="tnum text-[11px] text-muted-foreground">
-                  {bytes(pool.alloc)} / {bytes(pool.size)} ({pct.toFixed(1)}%)
-                </div>
-              </div>
-            )
-          })}
-      </div>
-    </section>
-  )
+function buildPingChart(seriesList: PingSeries[]) {
+  if (!seriesList.length) return null
+  const stampSet = new Set<number>()
+  const lookup = seriesList.map((item) => {
+    const byTs = new Map<number, number | null>()
+    for (const pt of item.points ?? item.records ?? []) {
+      const val = pt.latency ?? pt.avg ?? pt.ms ?? null
+      stampSet.add(pt.ts)
+      byTs.set(pt.ts, val !== null && val >= 0 ? val : null)
+    }
+    return { name: item.name, byTs }
+  })
+  const ts = [...stampSet].sort((a, b) => a - b)
+  if (!ts.length) return null
+  return {
+    ts,
+    series: lookup.map((row, idx) => ({
+      label: row.name,
+      color: SERIES_COLORS[idx % SERIES_COLORS.length],
+      values: ts.map((t) => row.byTs.get(t) ?? null),
+    })),
+  }
 }
 
 export function FleetDetailDrawer({
@@ -624,99 +67,90 @@ export function FleetDetailDrawer({
   onRefresh?: () => void
   onClose: () => void
 }) {
-  const node = nodes.find((n) => n.id === nodeId) ?? initialNode
-  const m = node.metrics
+  const node = nodes.find((item) => item.id === nodeId) ?? initialNode
+  const live = node.metrics
   const nowSec = Math.floor(Date.now() / 1000)
-  const mutedLeft = (node.mute_until ?? 0) > nowSec ? (node.mute_until ?? 0) - nowSec : 0
+  const muteRemain = (node.mute_until ?? 0) > nowSec ? (node.mute_until ?? 0) - nowSec : 0
 
-  const [range, setRange] = useState<RangeKey>("24h")
-  const [reprobing, setReprobing] = useState(false)
-  const [history, setHistory] = useState<MetricPoint[]>([])
-  const [pingSeries, setPingSeries] = useState<PingSeries[]>([])
+  const [horizon, setHorizon] = useState<HorizonKey>("24h")
+  const [reprobeBusy, setReprobeBusy] = useState(false)
+  const [points, setPoints] = useState<MetricPoint[]>([])
+  const [pingTracks, setPingTracks] = useState<PingSeries[]>([])
   const [matrix, setMatrix] = useState<LatencyMatrixResponse | null>(null)
   const [loading, setLoading] = useState(true)
-  const [err, setErr] = useState("")
-  const [reloadSeq, setReloadSeq] = useState(0)
+  const [loadError, setLoadError] = useState("")
+  const [fetchNonce, setFetchNonce] = useState(0)
 
-  const currentRange = RANGES.find((r) => r.key === range) ?? RANGES[2]
+  const activeHorizon = HORIZONS.find((h) => h.key === horizon) ?? HORIZONS[2]
 
-  const pickRange = useCallback((next: RangeKey) => {
-    setRange(next)
+  const switchHorizon = useCallback((next: HorizonKey) => {
+    setHorizon(next)
     setLoading(true)
-    setErr("")
+    setLoadError("")
   }, [])
 
-  const triggerRefresh = useCallback(() => {
+  const reloadCharts = useCallback(() => {
     setLoading(true)
-    setErr("")
-    setReloadSeq((n) => n + 1)
+    setLoadError("")
+    setFetchNonce((n) => n + 1)
   }, [])
 
   useEffect(() => {
-    let cancelled = false
-    const { hours, points } = currentRange
+    let stale = false
     Promise.all([
-      api<NodeMetricsResponse>(`/nodes/${nodeId}/metrics?hours=${hours}&points=${points}`),
-      api<LatencyMatrixResponse>(`/latency-matrix?hours=${hours}`).catch(() => null),
+      api<NodeMetricsResponse>(`/nodes/${nodeId}/metrics?hours=${activeHorizon.hours}&points=${activeHorizon.points}`),
+      api<LatencyMatrixResponse>(`/latency-matrix?hours=${activeHorizon.hours}`).catch(() => null),
     ])
-      .then(([res, mat]) => {
-        if (cancelled) return
-        setHistory(Array.isArray(res.metrics) ? res.metrics : [])
-        setPingSeries(normalizePingSeries(res))
-        setMatrix(mat)
-        setErr("")
+      .then(([histResp, matResp]) => {
+        if (stale) return
+        setPoints(Array.isArray(histResp.metrics) ? histResp.metrics : [])
+        setPingTracks(normalizePingSeries(histResp))
+        setMatrix(matResp)
+        setLoadError("")
       })
-      .catch((e: Error) => {
-        if (!cancelled) setErr(e.message)
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false)
-      })
-    return () => {
-      cancelled = true
+      .catch((err: Error) => { if (!stale) setLoadError(err.message) })
+      .finally(() => { if (!stale) setLoading(false) })
+    return () => { stale = true }
+  }, [nodeId, activeHorizon, fetchNonce])
+
+  const stamps = useMemo(() => points.map((p) => p.ts), [points])
+  const showSteal = useMemo(() => points.some((p) => (p.cpu_steal ?? 0) > 0.05), [points])
+  const maxTemp = useMemo(() => points.reduce((hi, p) => (p.temp && p.temp > hi ? p.temp : hi), 0), [points])
+  const pingPlot = useMemo(() => buildPingChart(pingTracks), [pingTracks])
+
+  const memCap = live?.mem_total || node.mem_total || 0
+  const swapCap = live?.swap_total || node.swap_total || 0
+  const memPct = live && memCap > 0 ? Math.min(100, (live.mem_used / memCap) * 100) : 0
+  const swapPct = live && swapCap > 0 ? Math.min(100, (live.swap_used / swapCap) * 100) : 0
+
+  const matrixRow = matrix?.nodes.find((r) => r.node_id === node.id)
+  const matrixTasks = (matrix?.tasks ?? []).filter((t) => matrixRow?.cells[String(t.id)] !== undefined)
+
+  async function triggerReprobe() {
+    setReprobeBusy(true)
+    try {
+      const resp = await reprobeNode(node.id)
+      const notes = [
+        resp.ip_rir_country ? `归属 ${resp.ip_rir_country}` : "已刷新归属",
+        resp.agent_notified ? "已通知 Agent 立即重测路由与解锁" : "节点离线或未推送",
+      ]
+      toast.success(`重测已触发：${notes.join(" · ")}`)
+      onRefresh?.()
+    } catch (err) {
+      toast.error((err as Error).message)
+    } finally {
+      setReprobeBusy(false)
     }
-  }, [nodeId, currentRange, reloadSeq])
+  }
 
-  const timestamps = useMemo(() => history.map((p) => p.ts), [history])
-  const hasSteal = useMemo(() => history.some((p) => (p.cpu_steal ?? 0) > 0.05), [history])
-  const peakTemp = useMemo(() => {
-    let max = 0
-    for (const p of history) if (p.temp && p.temp > max) max = p.temp
-    return max
-  }, [history])
-
-  const memTotal = m?.mem_total || node.mem_total || 0
-  const swapTotal = m?.swap_total || node.swap_total || 0
-  const memPct = m && memTotal > 0 ? Math.min(100, (m.mem_used / memTotal) * 100) : 0
-  const swapPct = m && swapTotal > 0 ? Math.min(100, (m.swap_used / swapTotal) * 100) : 0
-
-  const nodeMatrixRow = matrix?.nodes.find((r) => r.node_id === node.id)
-  const matrixTasks = (matrix?.tasks ?? []).filter((t) => nodeMatrixRow?.cells[String(t.id)] !== undefined)
-
-  const pingChart = useMemo(() => {
-    if (!pingSeries.length) return null
-    const allTs = new Set<number>()
-    const rawMaps = pingSeries.map((s) => {
-      const list = s.points ?? s.records ?? []
-      const map = new Map<number, number | null>()
-      for (const pt of list) {
-        const val = pt.latency ?? pt.avg ?? pt.ms ?? null
-        allTs.add(pt.ts)
-        map.set(pt.ts, val !== null && val >= 0 ? val : null)
-      }
-      return { name: s.name, map }
-    })
-    const ts = [...allTs].sort((a, b) => a - b)
-    if (!ts.length) return null
-    return {
-      ts,
-      series: rawMaps.map((r, i) => ({
-        label: r.name,
-        color: PALETTE[i % PALETTE.length],
-        values: ts.map((t) => r.map.get(t) ?? null),
-      })),
-    }
-  }, [pingSeries])
+  const specSummary = [
+    node.os,
+    node.kernel,
+    node.arch,
+    node.virt,
+    node.agent_version && `Agent v${node.agent_version}`,
+    live?.uptime ? `运行 ${uptime(live.uptime)}` : null,
+  ].filter(Boolean).join(" · ") || "尚未收到系统规格上报"
 
   return (
     <DialogPrimitive.Root open onOpenChange={(open) => !open && onClose()}>
@@ -729,87 +163,28 @@ export function FleetDetailDrawer({
           <div className="flex items-start justify-between gap-4 border-b px-6 py-4">
             <div className="min-w-0 space-y-1.5">
               <div className="flex flex-wrap items-center gap-2">
-                <DialogPrimitive.Title className="text-base font-semibold">
-                  {nameText(node.name)}
-                </DialogPrimitive.Title>
-                {node.country && <CountryBadge code={node.country} pinned={!!node.country_pin} />}
-                <Badge variant={node.online ? "default" : "secondary"} className="font-normal">
-                  {node.online ? "在线" : "离线"}
-                </Badge>
-                {mutedLeft > 0 && (
-                  <Badge
-                    variant="outline"
-                    className="tnum border-cyan-500/40 bg-cyan-500/10 font-normal text-cyan-700 dark:text-cyan-300"
-                  >
-                    维护中 · 剩 {uptime(mutedLeft)}
-                  </Badge>
-                )}
-                {!node.public && (
-                  <Badge variant="outline" className="font-normal">
-                    私有节点
-                  </Badge>
-                )}
-                {node.group && (
-                  <Badge variant="secondary" className="font-normal">
-                    {node.group}
-                  </Badge>
-                )}
+                <DialogPrimitive.Title className="text-base font-semibold">{nameText(node.name)}</DialogPrimitive.Title>
+                {node.country && <CountryBadge code={node.country} pinned={Boolean(node.country_pin)} />}
+                <Badge variant={node.online ? "default" : "secondary"} className="font-normal">{node.online ? "在线" : "离线"}</Badge>
+                {muteRemain > 0 && <StatusPill tone="info" className="tnum text-xs">维护中 · 剩 {uptime(muteRemain)}</StatusPill>}
+                {!node.public && <Badge variant="outline" className="font-normal">私有节点</Badge>}
+                {node.group && <Badge variant="secondary" className="font-normal">{node.group}</Badge>}
               </div>
-              <DialogPrimitive.Description className="tnum text-xs text-muted-foreground">
-                {[
-                  node.os,
-                  node.kernel,
-                  node.arch,
-                  node.virt,
-                  node.agent_version && `Agent v${node.agent_version}`,
-                  m?.uptime ? `运行 ${uptime(m.uptime)}` : null,
-                ]
-                  .filter(Boolean)
-                  .join(" · ") || "尚未收到系统规格上报"}
-              </DialogPrimitive.Description>
+              <DialogPrimitive.Description className="tnum text-xs text-muted-foreground">{specSummary}</DialogPrimitive.Description>
             </div>
             <div className="flex shrink-0 items-center gap-1">
               {onOpenOps && (
-                <Button
-                  size="xs"
-                  variant="outline"
-                  disabled={reprobing}
-                  onClick={async () => {
-                    setReprobing(true)
-                    try {
-                      const res = await reprobeNode(node.id)
-                      const parts = [
-                        res.ip_rir_country ? `归属 ${res.ip_rir_country}` : "已刷新归属",
-                        res.agent_notified ? "已通知 Agent 立即重测路由与解锁" : "节点离线或未推送",
-                      ]
-                      toast.success(`重测已触发：${parts.join(" · ")}`)
-                      onRefresh?.()
-                    } catch (err) {
-                      toast.error((err as Error).message)
-                    } finally {
-                      setReprobing(false)
-                    }
-                  }}
-                  title="立即重测该节点的原生 IP 归属与流媒体/AI 解锁状态"
-                >
-                  <Sparkles className={`size-3.5 ${reprobing ? "animate-pulse" : ""}`} />
-                  {reprobing ? "重测中…" : "重测 IP/解锁"}
+                <Button size="xs" variant="outline" disabled={reprobeBusy} onClick={triggerReprobe} title="立即重测该节点的原生 IP 归属与流媒体/AI 解锁状态">
+                  <Sparkles className={`size-3.5 ${reprobeBusy ? "animate-pulse" : ""}`} />
+                  {reprobeBusy ? "重测中…" : "重测 IP/解锁"}
                 </Button>
               )}
               {onOpenOps && node.online && (
-                <Button
-                  size="xs"
-                  variant="outline"
-                  onClick={() => onOpenOps(node)}
-                  title="打开零信任安全轻运维"
-                >
+                <Button size="xs" variant="outline" onClick={() => onOpenOps(node)} title="打开零信任安全轻运维">
                   <Terminal className="size-3.5" /> 轻运维
                 </Button>
               )}
-              <DialogPrimitive.Close
-                aria-label="关闭监控抽屉"
-                className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-              >
+              <DialogPrimitive.Close aria-label="关闭监控抽屉" className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground">
                 <XIcon className="size-4" />
               </DialogPrimitive.Close>
             </div>
@@ -818,78 +193,52 @@ export function FleetDetailDrawer({
           <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-6 py-5 [scrollbar-gutter:stable]">
             <UptimeStrip sla={node.sla_30d} bars={node.uptime_bars} />
 
-            {/* Hardware & live telemetry cards */}
             <section className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-2 rounded-xl border bg-muted/20 p-3.5">
                 <div className="flex items-center justify-between text-xs">
-                  <span className="flex items-center gap-1.5 font-medium text-muted-foreground">
-                    <Cpu className="size-3.5" /> CPU 处理器
-                  </span>
+                  <span className="flex items-center gap-1.5 font-medium text-muted-foreground"><Cpu className="size-3.5" /> CPU 处理器</span>
                   <div className="tnum flex items-center gap-2">
-                    {m?.temp !== undefined && m.temp > 0 && (
-                      <span className={`inline-flex items-center gap-0.5 font-medium ${pctTone(m.temp, 72, 85)}`}>
-                        <Thermometer className="size-3" />
-                        {m.temp.toFixed(1)}°C
+                    {live?.temp !== undefined && live.temp > 0 && (
+                      <span className={`inline-flex items-center gap-0.5 font-medium ${levelTextClass(live.temp, 72, 85)}`}>
+                        <Thermometer className="size-3" />{live.temp.toFixed(1)}°C
                       </span>
                     )}
-                    <span className={`text-sm font-semibold ${m ? pctTone(m.cpu, 75, 90) : ""}`}>
-                      {m ? `${m.cpu.toFixed(1)}%` : "—"}
+                    <span className={`text-sm font-semibold ${live ? levelTextClass(live.cpu, 75, 90) : ""}`}>
+                      {live ? `${live.cpu.toFixed(1)}%` : "—"}
                     </span>
                   </div>
                 </div>
-                {m && (
-                  <div className="h-1.5 overflow-hidden rounded-full bg-muted">
-                    <div
-                      className={`h-full rounded-full transition-all ${barTone(m.cpu, 75, 90)}`}
-                      style={{ width: `${Math.min(100, m.cpu)}%` }}
-                    />
-                  </div>
-                )}
+                {live && <UsageBar percent={live.cpu} warn={75} crit={90} />}
                 <div className="truncate text-xs text-muted-foreground" title={node.cpu_name}>
                   {node.cpu_name || "未知型号"}
                   {node.cpu_cores > 0 && <span className="tnum"> · {node.cpu_cores} 核</span>}
                 </div>
-                {m && (
+                {live && (
                   <div className="tnum flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
-                    <span>负载 {m.load.map((v) => v.toFixed(2)).join(" / ")}</span>
-                    {m.cpu_steal !== undefined && (
-                      <span className={pctTone(m.cpu_steal, 10, 25)}>
-                        超售 Steal {m.cpu_steal.toFixed(1)}%
-                      </span>
-                    )}
-                    {m.cpu_iowait !== undefined && <span>IOWait {m.cpu_iowait.toFixed(1)}%</span>}
+                    <span>负载 {live.load.map((v) => v.toFixed(2)).join(" / ")}</span>
+                    {live.cpu_steal !== undefined && <span className={levelTextClass(live.cpu_steal, 10, 25)}>超售 Steal {live.cpu_steal.toFixed(1)}%</span>}
+                    {live.cpu_iowait !== undefined && <span>IOWait {live.cpu_iowait.toFixed(1)}%</span>}
                   </div>
                 )}
               </div>
 
               <div className="space-y-2 rounded-xl border bg-muted/20 p-3.5">
                 <div className="flex items-center justify-between text-xs">
-                  <span className="flex items-center gap-1.5 font-medium text-muted-foreground">
-                    <MemoryStick className="size-3.5" /> 内存与交换分区
-                  </span>
-                  <span className={`tnum text-sm font-semibold ${m ? pctTone(memPct, 80, 92) : ""}`}>
-                    {m && memTotal > 0 ? `${memPct.toFixed(1)}%` : "—"}
+                  <span className="flex items-center gap-1.5 font-medium text-muted-foreground"><MemoryStick className="size-3.5" /> 内存与交换分区</span>
+                  <span className={`tnum text-sm font-semibold ${live ? levelTextClass(memPct, 80, 92) : ""}`}>
+                    {live && memCap > 0 ? `${memPct.toFixed(1)}%` : "—"}
                   </span>
                 </div>
-                {m && memTotal > 0 && (
-                  <div className="h-1.5 overflow-hidden rounded-full bg-muted">
-                    <div
-                      className={`h-full rounded-full transition-all ${barTone(memPct, 80, 92)}`}
-                      style={{ width: `${memPct}%` }}
-                    />
-                  </div>
-                )}
+                {live && memCap > 0 && <UsageBar percent={memPct} warn={80} crit={92} />}
                 <div className="tnum text-xs text-muted-foreground">
-                  {m ? `${bytes(m.mem_used)} / ${bytes(memTotal)}` : bytes(memTotal)}
-                  {m?.mem_cached !== undefined && m.mem_cached > 0 && `（缓存 ${bytes(m.mem_cached)}）`}
+                  {live ? `${bytes(live.mem_used)} / ${bytes(memCap)}` : bytes(memCap)}
+                  {live?.mem_cached !== undefined && live.mem_cached > 0 && `（缓存 ${bytes(live.mem_cached)}）`}
                 </div>
                 <div className="tnum flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                  <span>
-                    Swap：{swapTotal > 0 ? `${m ? bytes(m.swap_used) : "0 B"} / ${bytes(swapTotal)} (${swapPct.toFixed(0)}%)` : "未启用"}
-                  </span>
-                  {(m?.oom_kills ?? 0) > 0 && (
+                  <span>Swap：{swapCap > 0 ? `${live ? bytes(live.swap_used) : "0 B"} / ${bytes(swapCap)} (${swapPct.toFixed(0)}%)` : "未启用"}</span>
+                  {(live?.oom_kills ?? 0) > 0 && (
                     <span className="inline-flex items-center gap-0.5 font-medium text-over">
-                      <ShieldAlert className="size-3" /> OOM {m!.oom_kills} 次
+                      <ShieldAlert className="size-3" /> OOM {live!.oom_kills} 次
                     </span>
                   )}
                 </div>
@@ -897,14 +246,8 @@ export function FleetDetailDrawer({
 
               <div className="space-y-1.5 rounded-xl border bg-muted/20 p-3.5">
                 <div className="flex items-center justify-between text-xs">
-                  <span className="flex items-center gap-1.5 font-medium text-muted-foreground">
-                    <Network className="size-3.5" /> 实时网络与流量
-                  </span>
-                  {m && (
-                    <span className="tnum text-xs font-medium">
-                      ↑ {rate(m.net_tx)} · ↓ {rate(m.net_rx)}
-                    </span>
-                  )}
+                  <span className="flex items-center gap-1.5 font-medium text-muted-foreground"><Network className="size-3.5" /> 实时网络与流量</span>
+                  {live && <span className="tnum text-xs font-medium">↑ {rate(live.net_tx)} · ↓ {rate(live.net_rx)}</span>}
                 </div>
                 <div className="tnum text-xs text-muted-foreground">
                   本期：↑ {bytes(node.month_tx, undefined, node.traffic_base)} · ↓ {bytes(node.month_rx, undefined, node.traffic_base)}
@@ -916,191 +259,99 @@ export function FleetDetailDrawer({
 
               <div className="space-y-1.5 rounded-xl border bg-muted/20 p-3.5">
                 <div className="flex items-center justify-between text-xs">
-                  <span className="flex items-center gap-1.5 font-medium text-muted-foreground">
-                    <Activity className="size-3.5" /> 连接数与磁盘吞吐
-                  </span>
-                  {m && <span className="tnum text-xs font-medium">进程 {m.procs}</span>}
+                  <span className="flex items-center gap-1.5 font-medium text-muted-foreground"><Activity className="size-3.5" /> 连接数与磁盘吞吐</span>
+                  {live && <span className="tnum text-xs font-medium">进程 {live.procs}</span>}
                 </div>
-                <div className="tnum text-xs text-muted-foreground">
-                  {m ? `活跃连接：TCP ${m.tcp} · UDP ${m.udp}` : "节点当前离线"}
-                </div>
+                <div className="tnum text-xs text-muted-foreground">{live ? `活跃连接：TCP ${live.tcp} · UDP ${live.udp}` : "节点当前离线"}</div>
                 <div className="tnum text-[11px] text-muted-foreground">
-                  {m && (m.disk_read !== undefined || m.disk_write !== undefined)
-                    ? `块设备 IO：读 ${rate(m.disk_read ?? 0)} · 写 ${rate(m.disk_write ?? 0)}`
+                  {live && (live.disk_read !== undefined || live.disk_write !== undefined)
+                    ? `块设备 IO：读 ${rate(live.disk_read ?? 0)} · 写 ${rate(live.disk_write ?? 0)}`
                     : `上报周期：${node.interval ? `${node.interval} 秒` : "默认"}`}
                 </div>
               </div>
             </section>
 
-            <ServicesSection services={m?.services} />
-
-            <SecurityPostureSection
-              netDiag={node.net_diag}
-              rblHits={node.rbl_hits}
-              sshFailed={m?.ssh_failed}
-              sshStatus={m?.ssh_status}
-            />
-
-            <HomelabSection pve={m?.pve} zfs={m?.zfs} ups={m?.ups} />
-
-            <RoutesAndUnlocksSection routes={m?.routes} unlocks={m?.unlocks} />
-
-            <GpuSection gpus={m?.gpus} />
-
-            <DiskList
-              disks={m?.disks}
-              totalUsed={m?.disk_used ?? 0}
-              totalSize={m?.disk_total || node.disk_total || 0}
-            />
-
-            <SmartSection smart={m?.smart} />
-
-            <ContainersSection
-              containers={m?.containers}
-              running={m?.containers_running}
-              total={m?.containers_total}
-            />
-
+            <ServicesSection services={live?.services} />
+            <SecurityPostureSection netDiag={node.net_diag} rblHits={node.rbl_hits} sshFailed={live?.ssh_failed} sshStatus={live?.ssh_status} />
+            <HomelabSection pve={live?.pve} zfs={live?.zfs} ups={live?.ups} />
+            <RoutesAndUnlocksSection routes={live?.routes} unlocks={live?.unlocks} />
+            <GpuSection gpus={live?.gpus} />
+            <DiskList disks={live?.disks} totalUsed={live?.disk_used ?? 0} totalSize={live?.disk_total || node.disk_total || 0} />
+            <SmartSection smart={live?.smart} />
+            <ContainersSection containers={live?.containers} running={live?.containers_running} total={live?.containers_total} />
             <NodeBadgeSection node={node} site={site} />
 
-            {/* Historical charts */}
             <section className="space-y-3 border-t pt-5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-sm font-medium">历史趋势曲线</h3>
                 <div className="flex items-center gap-2">
-                  <Segments
-                    label="时间范围"
-                    value={range}
-                    onPick={pickRange}
-                    options={RANGES.map((r) => ({ key: r.key, label: r.label }))}
-                  />
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="size-8"
-                    disabled={loading}
-                    onClick={triggerRefresh}
-                    title="刷新历史数据"
-                    aria-label="刷新历史数据"
-                  >
+                  <Segments label="时间范围" value={horizon} onPick={switchHorizon} options={HORIZON_OPTIONS} />
+                  <Button variant="ghost" size="icon" className="size-8" disabled={loading} onClick={reloadCharts} title="刷新历史数据" aria-label="刷新历史数据">
                     <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
                   </Button>
                 </div>
               </div>
-
-              {err && <p className="text-xs text-destructive">读取历史数据失败：{err}</p>}
-
+              {loadError && <p className="text-xs text-destructive">读取历史数据失败：{loadError}</p>}
               <div className="space-y-3">
                 <TrendChart
                   title="CPU 使用率"
-                  subtitle={peakTemp > 0 ? `最高温度 ${peakTemp.toFixed(1)}°C` : undefined}
-                  timestamps={timestamps}
-                  hours={currentRange.hours}
+                  subtitle={maxTemp > 0 ? `最高温度 ${maxTemp.toFixed(1)}°C` : undefined}
+                  timestamps={stamps}
+                  hours={activeHorizon.hours}
                   fixedMax={100}
                   formatValue={(v) => `${v.toFixed(1)}%`}
                   series={[
-                    {
-                      label: "CPU",
-                      color: "#3b82f6",
-                      fill: true,
-                      values: history.map((p) => p.cpu),
-                    },
-                    ...(hasSteal
-                      ? [
-                          {
-                            label: "Steal",
-                            color: "#f59e0b",
-                            values: history.map((p) => p.cpu_steal ?? 0),
-                          },
-                        ]
-                      : []),
+                    { label: "CPU", color: "#3b82f6", fill: true, values: points.map((p) => p.cpu) },
+                    ...(showSteal ? [{ label: "Steal", color: "#f59e0b", values: points.map((p) => p.cpu_steal ?? 0) }] : []),
                   ]}
                 />
-
                 <TrendChart
                   title="内存占用"
-                  subtitle={memTotal > 0 ? `总量 ${bytes(memTotal)}` : undefined}
-                  timestamps={timestamps}
-                  hours={currentRange.hours}
-                  fixedMax={memTotal > 0 ? 100 : undefined}
-                  formatValue={(v) => (memTotal > 0 ? `${v.toFixed(1)}%` : bytes(v))}
+                  subtitle={memCap > 0 ? `总量 ${bytes(memCap)}` : undefined}
+                  timestamps={stamps}
+                  hours={activeHorizon.hours}
+                  fixedMax={memCap > 0 ? 100 : undefined}
+                  formatValue={(v) => (memCap > 0 ? `${v.toFixed(1)}%` : bytes(v))}
                   series={[
-                    {
-                      label: "内存",
-                      color: "#8b5cf6",
-                      fill: true,
-                      values: history.map((p) => (memTotal > 0 ? Math.min(100, (p.mem_used / memTotal) * 100) : p.mem_used)),
-                    },
-                    ...(swapTotal > 0
-                      ? [
-                          {
-                            label: "Swap",
-                            color: "#64748b",
-                            values: history.map((p) => Math.min(100, (p.swap_used / swapTotal) * 100)),
-                          },
-                        ]
-                      : []),
+                    { label: "内存", color: "#8b5cf6", fill: true, values: points.map((p) => (memCap > 0 ? Math.min(100, (p.mem_used / memCap) * 100) : p.mem_used)) },
+                    ...(swapCap > 0 ? [{ label: "Swap", color: "#64748b", values: points.map((p) => Math.min(100, (p.swap_used / swapCap) * 100)) }] : []),
                   ]}
                 />
-
                 <TrendChart
                   title="网络吞吐速率"
-                  timestamps={timestamps}
-                  hours={currentRange.hours}
+                  timestamps={stamps}
+                  hours={activeHorizon.hours}
                   formatValue={(v) => rate(v)}
                   series={[
-                    {
-                      label: "下行",
-                      color: "#06b6d4",
-                      fill: true,
-                      values: history.map((p) => p.net_rx),
-                    },
-                    {
-                      label: "上行",
-                      color: "#10b981",
-                      fill: true,
-                      values: history.map((p) => p.net_tx),
-                    },
+                    { label: "下行", color: "#06b6d4", fill: true, values: points.map((p) => p.net_rx) },
+                    { label: "上行", color: "#10b981", fill: true, values: points.map((p) => p.net_tx) },
                   ]}
                 />
-
-                {pingChart && (
-                  <TrendChart
-                    title="探测延迟曲线"
-                    timestamps={pingChart.ts}
-                    hours={currentRange.hours}
-                    formatValue={(v) => `${Math.round(v)} ms`}
-                    series={pingChart.series}
-                  />
+                {pingPlot && (
+                  <TrendChart title="探测延迟曲线" timestamps={pingPlot.ts} hours={activeHorizon.hours} formatValue={(v) => `${Math.round(v)} ms`} series={pingPlot.series} />
                 )}
-
                 {matrixTasks.length > 0 && (
                   <div className="rounded-xl border bg-muted/20 p-3.5">
-                    <h4 className="mb-2.5 text-xs font-medium">
-                      服务拨测与三网延迟（近 {currentRange.label}）
-                    </h4>
+                    <h4 className="mb-2.5 text-xs font-medium">服务拨测与三网延迟（近 {activeHorizon.label}）</h4>
                     <div className="grid gap-2 sm:grid-cols-2">
-                      {matrixTasks.map((t) => {
-                        const cell = nodeMatrixRow!.cells[String(t.id)]
-                        const lossHigh = cell.loss >= 10
-                        const lossWarn = cell.loss > 0 && cell.loss < 10
-                        const jitter = cell.jitter ?? t.last_jitter ?? null
+                      {matrixTasks.map((task) => {
+                        const cell = matrixRow!.cells[String(task.id)]
+                        const jitter = cell.jitter ?? task.last_jitter ?? null
+                        const lossTone = cell.loss >= 10 ? "text-over font-medium" : cell.loss > 0 ? "text-near" : ""
                         return (
-                          <div key={t.id} className="flex items-center justify-between gap-2 rounded-lg border bg-background/60 px-3 py-2 text-xs">
+                          <div key={task.id} className="flex items-center justify-between gap-2 rounded-lg border bg-background/60 px-3 py-2 text-xs">
                             <div className="min-w-0 space-y-0.5">
                               <div className="flex items-center gap-1.5">
-                                <Badge variant="outline" className="px-1 py-0 text-[10px] font-normal uppercase">
-                                  {t.kind}
-                                </Badge>
-                                <span className="truncate font-medium">{t.name}</span>
+                                <Badge variant="outline" className="px-1 py-0 text-[10px] font-normal uppercase">{task.kind}</Badge>
+                                <span className="truncate font-medium">{task.name}</span>
                               </div>
-                              {(t.last_status !== null || t.cert_days !== null) && (
+                              {(task.last_status !== null || task.cert_days !== null) && (
                                 <div className="tnum flex items-center gap-2 text-[11px] text-muted-foreground">
-                                  {t.last_status !== null && <span>HTTP {t.last_status}</span>}
-                                  {t.cert_days !== null && (
-                                    <span className={t.cert_days < 7 ? "text-over" : t.cert_days < 14 ? "text-near" : ""}>
+                                  {task.last_status !== null && <span>HTTP {task.last_status}</span>}
+                                  {task.cert_days !== null && (
+                                    <span className={task.cert_days < 7 ? "text-over" : task.cert_days < 14 ? "text-near" : ""}>
                                       <Lock className="mr-0.5 inline size-2.5" />
-                                      {t.cert_days < 0 ? `过期 ${Math.abs(t.cert_days)}天` : `${t.cert_days}天`}
+                                      {task.cert_days < 0 ? `过期 ${Math.abs(task.cert_days)}天` : `${task.cert_days}天`}
                                     </span>
                                   )}
                                 </div>
@@ -1109,17 +360,10 @@ export function FleetDetailDrawer({
                             <div className="tnum shrink-0 text-right">
                               <div className="font-medium">
                                 {cell.latest !== null && cell.latest >= 0 ? `${Math.round(cell.latest)} ms` : "超时"}
-                                {jitter !== null && jitter >= 0 && (
-                                  <span className="ml-1 text-[11px] font-normal text-muted-foreground">
-                                    ±{Math.round(jitter)}ms
-                                  </span>
-                                )}
+                                {jitter !== null && jitter >= 0 && <span className="ml-1 text-[11px] font-normal text-muted-foreground">±{Math.round(jitter)}ms</span>}
                               </div>
                               <div className="text-[11px] text-muted-foreground">
-                                均 {cell.avg !== null ? `${Math.round(cell.avg)}ms` : "—"} ·{" "}
-                                <span className={lossHigh ? "text-over font-medium" : lossWarn ? "text-near" : ""}>
-                                  丢包 {cell.loss.toFixed(1)}%
-                                </span>
+                                均 {cell.avg !== null ? `${Math.round(cell.avg)}ms` : "—"} · <span className={lossTone}>丢包 {cell.loss.toFixed(1)}%</span>
                               </div>
                             </div>
                           </div>

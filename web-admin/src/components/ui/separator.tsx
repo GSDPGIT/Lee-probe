@@ -1,28 +1,26 @@
-"use client"
-
-import * as React from "react"
-import { Separator as SeparatorPrimitive } from "radix-ui"
-
+import type { ComponentProps } from "react"
+import { Separator as RadixSeparator } from "radix-ui"
 import { cn } from "@/lib/utils"
 
-function Separator({
+const SEP_BASE = [
+  "shrink-0 bg-border",
+  "data-[orientation=horizontal]:h-px data-[orientation=horizontal]:w-full",
+  "data-[orientation=vertical]:h-full data-[orientation=vertical]:w-px",
+]
+
+export function Separator({
   className,
   orientation = "horizontal",
   decorative = true,
-  ...props
-}: React.ComponentProps<typeof SeparatorPrimitive.Root>) {
+  ...rest
+}: ComponentProps<typeof RadixSeparator.Root>) {
   return (
-    <SeparatorPrimitive.Root
+    <RadixSeparator.Root
       data-slot="separator"
       decorative={decorative}
       orientation={orientation}
-      className={cn(
-        "shrink-0 bg-border data-[orientation=horizontal]:h-px data-[orientation=horizontal]:w-full data-[orientation=vertical]:h-full data-[orientation=vertical]:w-px",
-        className
-      )}
-      {...props}
+      className={cn(SEP_BASE, className)}
+      {...rest}
     />
   )
 }
-
-export { Separator }

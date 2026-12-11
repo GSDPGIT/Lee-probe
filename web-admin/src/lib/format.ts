@@ -1,99 +1,65 @@
-const UNITS = ["B", "KB", "MB", "GB", "TB", "PB"]
-
-const unitOf = (n: number, base: number) => Math.min(Math.floor(Math.log(n) / Math.log(base)), UNITS.length - 1)
-
-/**
- * 1024-based, as VPS dashboards and `df` report bytes, but labelled MB/GB the way
- * `df -h` and hosting plans write them. Three significant digits by default.
- * `base` 1000 writes a node's traffic the way a provider counting in thousands
- * does (its `traffic_base`). Kept in step with the theme's copy of this file.
- */
-export function bytes(n: number, digits?: number, base = 1024): string {
-  // `< 1` rather than `< 0`: a fraction of a byte puts `unitOf` at -1 and prints
-  // "512 undefined".
-  if (!n || n < 1) return "0 B"
-  const i = unitOf(n, base)
-  const v = n / base ** i
-  return `${v.toFixed(i === 0 ? 0 : (digits ?? (v >= 100 ? 0 : v >= 10 ? 1 : 2)))} ${UNITS[i]}`
-}
-
-export function rate(bytesPerSec: number): string {
-  return !bytesPerSec || bytesPerSec < 1 ? "0 B/s" : `${bytes(bytesPerSec)}/s`
-}
-
-export function uptime(seconds: number): string {
-  if (!seconds) return "—"
-  const d = Math.floor(seconds / 86400)
-  const h = Math.floor((seconds % 86400) / 3600)
-  const m = Math.floor((seconds % 3600) / 60)
-  return d > 0 ? `${d} 天 ${h} 小时` : h > 0 ? `${h} 小时 ${m} 分` : `${m} 分`
-}
-
-/**
- * No expiry and no traffic cap are both rendered as the absence of a ceiling.
- * U+221E rather than the emoji, which arrives as a coloured tile from whatever
- * font the browser provides; this inherits the text colour and size.
- */
+const BYTE_UNITS = ["B", "KB", "MB", "GB", "TB", "PB"] as const
 export const FOREVER = "∞"
 
-const MONEY = new Map<string, Intl.NumberFormat>()
+export function bytes(amount: number, decimals?: number, radix = 1024): string {
+  if (!amount || amount < 1) return "0 B"
+  const exp = Math.min(Math.floor(Math.log(amount) / Math.log(radix)), BYTE_UNITS.length - 1)
+  const scaled = amount / radix ** exp
+  const precision = exp === 0 ? 0 : (decimals ?? (scaled >= 100 ? 0 : scaled >= 10 ? 1 : 2))
+  return `${scaled.toFixed(precision)} ${BYTE_UNITS[exp]}`
+}
 
-/**
- * A price as zh-CN writes it: ¥12.00, US$12.00, HK$12.00, JP¥1,200, and the code
- * ahead of the amount where the locale has no symbol, as in SGD 12.00. The
- * locale is fixed so the figure does not vary with the browser's language, and
- * so JPY reads JP¥, apart from CNY. Fractions stop at two places, the precision
- * the price is entered in, not at the currency's minor unit: rounding to whole
- * yen would show a price of 0.4 as JP¥0. A formatter costs about 100 µs to
- * build, hence one per currency.
- */
-export function money(amount: number, currency: string): string {
+export const rate = (bps: number): string => (!bps || bps < 1 ? "0 B/s" : `${bytes(bps)}/s`)
+
+export function uptime(secs: number): string {
+  if (!secs) return "—"
+  const d = Math.floor(secs / 86_400)
+  const h = Math.floor((secs % 86_400) / 3600)
+  const m = Math.floor((secs % 3600) / 60)
+  if (d > 0) return `${d} 天 ${h} 小时`
+  if (h > 0) return `${h} 小时 ${m} 分`
+  return `${m} 分`
+}
+
+const CURRENCY_FMT = new Map<string, Intl.NumberFormat>()
+
+export function money(val: number, currency: string): string {
   try {
-    let format = MONEY.get(currency)
-    if (!format) {
-      format = new Intl.NumberFormat("zh-CN", { style: "currency", currency, maximumFractionDigits: 2 })
-      MONEY.set(currency, format)
+    let fmt = CURRENCY_FMT.get(currency)
+    if (!fmt) {
+      fmt = new Intl.NumberFormat("zh-CN", { style: "currency", currency, maximumFractionDigits: 2 })
+      CURRENCY_FMT.set(currency, fmt)
     }
-    return format.format(amount)
+    return fmt.format(val)
   } catch {
-    // Intl throws on anything but three letters, which hubs before 1.3.1 stored
-    // unchecked when written through the API.
-    return `${currency} ${amount.toFixed(2)}`.trim()
+    return `${currency} ${val.toFixed(2)}`.trim()
   }
 }
 
-/** An offset in seconds as the hub writes it: UTC+08:00, UTC-03:30. */
-export function utcOffset(seconds: number): string {
-  const m = Math.round(Math.abs(seconds) / 60)
-  return `UTC${seconds < 0 ? "-" : "+"}${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`
+export function utcOffset(secEast: number): string {
+  const mins = Math.round(Math.abs(secEast) / 60)
+  const hh = String(Math.floor(mins / 60)).padStart(2, "0")
+  const mm = String(mins % 60).padStart(2, "0")
+  return `UTC${secEast < 0 ? "-" : "+"}${hh}:${mm}`
 }
 
-/** This browser's offset now, in seconds east of UTC, as the hub reports its own. */
 export const browserOffset = () => -new Date().getTimezoneOffset() * 60
-
-/** This browser's IANA zone, or "" where it does not say. */
 export const browserZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone ?? ""
 
-/**
- * The name in `zones`, the hub's list, for the zone the browser calls `zone`. Chrome reports ICU's
- * names (Asia/Calcutta for Asia/Kolkata), which the hub's tzdata may not hold; the browser's own
- * reading of each listed name finds the one it means. A zone the list lacks keeps its name, for the
- * hub to check.
- */
-export function hubZoneName(zone: string, zones: string[]): string {
-  if (!zone || zones.includes(zone)) return zone
-  const read = (z: string) => {
-    try {
-      return new Intl.DateTimeFormat("en-US", { timeZone: z }).resolvedOptions().timeZone
-    } catch {
-      return undefined
-    }
+function canonicalZone(tz: string): string | undefined {
+  try {
+    return new Intl.DateTimeFormat("en-US", { timeZone: tz }).resolvedOptions().timeZone
+  } catch {
+    return undefined
   }
-  const meant = read(zone)
-  return (meant && zones.find((z) => read(z) === meant)) || zone
 }
 
-/** The IANA zones the browser knows; an older browser without the list offers none. */
+export function hubZoneName(zone: string, available: string[]): string {
+  if (!zone || available.includes(zone)) return zone
+  const resolved = canonicalZone(zone)
+  return (resolved && available.find((cand) => canonicalZone(cand) === resolved)) || zone
+}
+
 export function zoneNames(): string[] {
   try {
     return Intl.supportedValuesOf("timeZone")
@@ -102,88 +68,64 @@ export function zoneNames(): string[] {
   }
 }
 
-// One formatter per zone, kept, and null for a name the browser does not know:
-// building one is most of the cost, about 0.1 ms each, so building them afresh
-// would take 26-44 ms per opening for 418 zones against 3 ms reusing them
-// (node, 2026-11-29). Each call still reads the offset at that moment.
-const OFFSET_FORMATS = new Map<string, Intl.DateTimeFormat | null>()
+const ZONE_FMT_CACHE = new Map<string, Intl.DateTimeFormat | null>()
 
-/** A zone's offset now, as `utcOffset` writes it; undefined for a name the browser does not know. */
 export function zoneOffset(zone: string): string | undefined {
-  let format = OFFSET_FORMATS.get(zone)
-  if (format === undefined) {
+  let fmt = ZONE_FMT_CACHE.get(zone)
+  if (fmt === undefined) {
     try {
-      format = new Intl.DateTimeFormat("en-US", { timeZone: zone, timeZoneName: "longOffset" })
+      fmt = new Intl.DateTimeFormat("en-US", { timeZone: zone, timeZoneName: "longOffset" })
     } catch {
-      format = null
+      fmt = null
     }
-    OFFSET_FORMATS.set(zone, format)
+    ZONE_FMT_CACHE.set(zone, fmt)
   }
-  if (!format) return undefined
-  const name = format
-    .formatToParts(new Date())
-    .find((p) => p.type === "timeZoneName")?.value
-  // "GMT+08:00", or a bare "GMT" at zero.
-  return name?.replace(/^GMT$/, "GMT+00:00").replace("GMT", "UTC")
+  if (!fmt) return undefined
+  const part = fmt.formatToParts(new Date()).find((p) => p.type === "timeZoneName")?.value
+  return part?.replace(/^GMT$/, "GMT+00:00").replace("GMT", "UTC")
 }
 
-/** Seconds from midnight as HH:MM:SS, and back; an empty or malformed box is midnight. */
-export const clockTime = (seconds: number) =>
-  [seconds / 3600, (seconds % 3600) / 60, seconds % 60].map((n) => String(Math.floor(n)).padStart(2, "0")).join(":")
-export function clockSeconds(text: string): number {
-  const [h = 0, m = 0, s = 0] = text.split(":").map(Number)
-  return [h, m, s].every(Number.isInteger) ? h * 3600 + m * 60 + s : 0
+export function clockTime(sec: number): string {
+  const pad = (v: number) => String(Math.floor(v)).padStart(2, "0")
+  return `${pad(sec / 3600)}:${pad((sec % 3600) / 60)}:${pad(sec % 60)}`
 }
 
-// The hub stores these lengths under a name and any other as `<n>m`.
-const NAMED_CYCLES: Record<string, number> = { monthly: 1, quarterly: 3, semiannual: 6, yearly: 12, biennial: 24, triennial: 36 }
+export function clockSeconds(raw: string): number {
+  const [h = 0, m = 0, s = 0] = raw.split(":").map(Number)
+  return Number.isInteger(h) && Number.isInteger(m) && Number.isInteger(s) ? h * 3600 + m * 60 + s : 0
+}
 
-/** A billing cycle in months: 0 for one-off, NaN when unrecognized. */
+const CYCLE_META: Record<string, { months: number; label: string }> = {
+  monthly: { months: 1, label: "月付" },
+  quarterly: { months: 3, label: "季付" },
+  semiannual: { months: 6, label: "半年" },
+  yearly: { months: 12, label: "年付" },
+  biennial: { months: 24, label: "两年" },
+  triennial: { months: 36, label: "三年" },
+  once: { months: 0, label: "买断" },
+}
+
 export function cycleMonths(cycle: string): number {
-  if (cycle === "once") return 0
-  const named = NAMED_CYCLES[cycle]
-  if (typeof named === "number") return named
-  const m = Number(/^(\d+)m$/.exec(cycle)?.[1])
-  return m > 0 ? m : NaN
-}
-
-const CYCLE_LABELS: Record<string, string> = {
-  monthly: "月付",
-  quarterly: "季付",
-  semiannual: "半年",
-  yearly: "年付",
-  biennial: "两年",
-  triennial: "三年",
-  once: "买断",
+  const hit = CYCLE_META[cycle]
+  if (hit) return hit.months
+  const custom = Number(/^(\d+)m$/.exec(cycle)?.[1])
+  return custom > 0 ? custom : NaN
 }
 
 export function cycleLabel(cycle: string): string {
-  if (CYCLE_LABELS[cycle]) return CYCLE_LABELS[cycle]
+  const hit = CYCLE_META[cycle]
+  if (hit) return hit.label
   const m = cycleMonths(cycle)
   if (!Number.isFinite(m) || m <= 0) return ""
   return m % 12 === 0 ? `${m / 12}年` : `${m}月`
 }
 
-// Reference rates to CNY used only when summarizing mixed-currency fleets into one
-// headline monthly estimate; single-currency fleets stay in their exact native currency.
-const TO_CNY: Record<string, number> = {
-  CNY: 1,
-  USD: 7.24,
-  EUR: 7.86,
-  GBP: 9.18,
-  HKD: 0.93,
-  JPY: 0.048,
-  TWD: 0.225,
-  SGD: 5.4,
-  CAD: 5.2,
-  AUD: 4.7,
-  KRW: 0.0052,
-  CHF: 8.1,
-  RUB: 0.075,
-  MYR: 1.62,
+const FALLBACK_CNY: Record<string, number> = {
+  CNY: 1, USD: 7.24, EUR: 7.86, GBP: 9.18, HKD: 0.93, JPY: 0.048,
+  TWD: 0.225, SGD: 5.4, CAD: 5.2, AUD: 4.7, KRW: 0.0052, CHF: 8.1, RUB: 0.075, MYR: 1.62,
 }
 
-export type MonthlySpendSummary = {
+export interface MonthlySpendSummary {
   totalText: string
   breakdownText: string
   recurringCount: number
@@ -191,9 +133,9 @@ export type MonthlySpendSummary = {
   rateHint?: string
 }
 
-const normalizeCurrencyCode = (raw: string | undefined, fallback: string) => {
-  const code = (raw || fallback).trim().toUpperCase()
-  return code === "RMB" ? "CNY" : code
+const normCode = (raw: string | undefined, fallback: string) => {
+  const c = (raw || fallback).trim().toUpperCase()
+  return c === "RMB" ? "CNY" : c
 }
 
 export function estimateMonthlySpend(
@@ -202,22 +144,24 @@ export function estimateMonthlySpend(
   usdRates?: Record<string, number> | null,
   rateSource?: "live" | "cache" | "fallback",
 ): MonthlySpendSummary {
-  const byCurrency = new Map<string, number>()
+  const totals = new Map<string, number>()
   let recurringCount = 0
   let onceCount = 0
+
   for (const n of nodes) {
     if (!(n.price > 0)) continue
     const months = cycleMonths(n.billing_cycle)
     if (months === 0) {
-      onceCount++
+      onceCount += 1
       continue
     }
     if (!Number.isFinite(months) || months < 0) continue
-    const code = normalizeCurrencyCode(n.currency, "USD")
-    byCurrency.set(code, (byCurrency.get(code) ?? 0) + n.price / months)
-    recurringCount++
+    const code = normCode(n.currency, "USD")
+    totals.set(code, (totals.get(code) ?? 0) + n.price / months)
+    recurringCount += 1
   }
-  if (byCurrency.size === 0) {
+
+  if (!totals.size) {
     return {
       totalText: "免费",
       breakdownText: onceCount > 0 ? `含 ${onceCount} 台一次性买断（不计月费）` : "未设置周期账单",
@@ -225,87 +169,86 @@ export function estimateMonthlySpend(
       onceCount,
     }
   }
-  if (byCurrency.size === 1) {
-    const [[code, amount]] = [...byCurrency.entries()]
+
+  if (totals.size === 1) {
+    const [[code, sum]] = [...totals.entries()]
     return {
-      totalText: `${money(amount, code)}/月`,
+      totalText: `${money(sum, code)}/月`,
       breakdownText: `${recurringCount} 台周期计费${onceCount > 0 ? ` · ${onceCount}台买断不计月费` : ""}`,
       recurringCount,
       onceCount,
     }
   }
-  const target = normalizeCurrencyCode(targetCurrency, "CNY")
-  const targetCnyRate = TO_CNY[target]
-  const liveRateOf = (code: string): number | undefined => {
+
+  const target = normCode(targetCurrency, "CNY")
+  const targetCny = FALLBACK_CNY[target]
+  const usdRateOf = (code: string): number | undefined => {
     if (!usdRates) return undefined
-    const normalized = code === "RMB" ? "CNY" : code
-    const rate = usdRates[normalized] ?? (normalized === "USD" ? 1 : undefined)
-    return typeof rate === "number" && Number.isFinite(rate) && rate > 0 ? rate : undefined
+    const k = code === "RMB" ? "CNY" : code
+    const v = usdRates[k] ?? (k === "USD" ? 1 : undefined)
+    return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : undefined
   }
-  const targetUsdRate = liveRateOf(target)
-  const isLiveSource =
-    rateSource === undefined ? Boolean(usdRates) : rateSource === "live" || rateSource === "cache"
-  let totalInTarget = 0
-  let convertedCount = 0
-  let usedUsdRates = false
-  let usedFallback = false
-  const unconverted: string[] = []
-  const parts: string[] = []
-  for (const [code, amount] of byCurrency) {
-    const formatted = money(amount, code)
-    parts.push(formatted)
+  const targetUsd = usdRateOf(target)
+  const liveMode = rateSource === undefined ? Boolean(usdRates) : rateSource === "live" || rateSource === "cache"
+
+  let sumTarget = 0
+  let converted = 0
+  let usedLive = false
+  let usedRef = false
+  const skipped: string[] = []
+  const labels: string[] = []
+
+  for (const [code, amt] of totals) {
+    const text = money(amt, code)
+    labels.push(text)
     if (code === target) {
-      totalInTarget += amount
-      convertedCount++
+      sumTarget += amt
+      converted += 1
+      continue
+    }
+    const srcUsd = targetUsd !== undefined ? usdRateOf(code) : undefined
+    if (targetUsd !== undefined && srcUsd !== undefined) {
+      sumTarget += amt * (targetUsd / srcUsd)
+      converted += 1
+      usedLive = true
+    } else if (targetCny !== undefined && FALLBACK_CNY[code] !== undefined) {
+      sumTarget += (amt * FALLBACK_CNY[code]) / targetCny
+      converted += 1
+      usedRef = true
     } else {
-      const codeUsdRate = targetUsdRate !== undefined ? liveRateOf(code) : undefined
-      if (targetUsdRate !== undefined && codeUsdRate !== undefined) {
-        totalInTarget += amount * (targetUsdRate / codeUsdRate)
-        convertedCount++
-        usedUsdRates = true
-      } else if (targetCnyRate !== undefined && TO_CNY[code] !== undefined) {
-        totalInTarget += (amount * TO_CNY[code]) / targetCnyRate
-        convertedCount++
-        usedFallback = true
-      } else {
-        unconverted.push(formatted)
-      }
+      skipped.push(text)
     }
   }
-  const breakdownSegments = [parts.join(" + ")]
-  if (unconverted.length > 0) breakdownSegments.push("另含未换算币种")
-  if (onceCount > 0) breakdownSegments.push(`${onceCount}台买断不计月费`)
-  const breakdownText = breakdownSegments.join(" · ")
+
+  const segments = [labels.join(" + ")]
+  if (skipped.length) segments.push("另含未换算币种")
+  if (onceCount > 0) segments.push(`${onceCount}台买断不计月费`)
+
   let rateHint: string
-  if (usedUsdRates && targetUsdRate !== undefined) {
-    if (isLiveSource) {
-      const baseHint = target === "USD" ? "实时汇率" : `实时汇率 1 USD ≈ ${money(targetUsdRate, target)}`
-      rateHint = usedFallback ? `${baseHint}（部分币种使用参考汇率）` : baseHint
-    } else {
-      rateHint = target === "USD" ? "参考汇率" : `参考汇率 1 USD ≈ ${money(targetUsdRate, target)}`
-    }
+  if (usedLive && targetUsd !== undefined) {
+    const prefix = liveMode ? "实时汇率" : "参考汇率"
+    const baseHint = target === "USD" ? prefix : `${prefix} 1 USD ≈ ${money(targetUsd, target)}`
+    rateHint = liveMode && usedRef ? `${baseHint}（部分币种使用参考汇率）` : baseHint
   } else {
     rateHint =
-      target === "USD" || targetCnyRate === undefined
+      target === "USD" || targetCny === undefined
         ? "参考汇率"
-        : `参考汇率 1 USD ≈ ${money(TO_CNY.USD / targetCnyRate, target)}`
+        : `参考汇率 1 USD ≈ ${money(FALLBACK_CNY.USD / targetCny, target)}`
   }
+
   return {
-    totalText: convertedCount > 0 ? `≈ ${money(totalInTarget, target)}/月` : `${parts.join(" + ")}/月`,
-    breakdownText,
+    totalText: converted > 0 ? `≈ ${money(sumTarget, target)}/月` : `${labels.join(" + ")}/月`,
+    breakdownText: segments.join(" · "),
     recurringCount,
     onceCount,
     rateHint,
   }
 }
 
-/** `date` (YYYY-MM-DD) plus whole months, a shorter month clamping to its last day as the hub's roll-over does. */
-export function addMonths(date: string, months: number): string {
-  const [y, m, d] = date.split("-").map(Number)
-  const at = new Date(0)
-  // Day 0 of the following month is the last day of the target one.
-  // setUTCFullYear, since Date.UTC would read a year below 100 as 19xx.
-  at.setUTCFullYear(y, m + months, 0)
-  at.setUTCDate(Math.min(d, at.getUTCDate()))
-  return at.toISOString().slice(0, 10)
+export function addMonths(isoDate: string, deltaMonths: number): string {
+  const [yr, mo, day] = isoDate.split("-").map(Number)
+  const dt = new Date(0)
+  dt.setUTCFullYear(yr, mo + deltaMonths, 0)
+  dt.setUTCDate(Math.min(day, dt.getUTCDate()))
+  return dt.toISOString().slice(0, 10)
 }
