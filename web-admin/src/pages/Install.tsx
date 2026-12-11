@@ -175,7 +175,7 @@ export function RegisterDialog({ site, reg, onClose }: {
                 如需给单台机器单独命名，可在上方填写「自定义节点名」生成专属命令。
                 <a
                   className="ml-1 underline underline-offset-2 hover:text-foreground"
-                  href="https://github.com/GSDPGIT/Lee-probe#readme"
+                  href="https://github.com/GSDPGIT/rustprobe#readme"
                   target="_blank"
                   rel="noreferrer"
                 >

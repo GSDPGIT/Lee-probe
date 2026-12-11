@@ -177,9 +177,30 @@ export async function setLang(input: LangCode | "zh" | "en" | "ja" | "jp"): Prom
   return loaded
 }
 
-// Restore persisted visitor language preference on startup
+// Restore visitor language preference on startup (?lang=en|zh|ja takes session priority)
 ;(() => {
   try {
+    const urlLang = typeof location !== "undefined" ? new URLSearchParams(location.search).get("lang") : null
+    if (urlLang) {
+      const code = normalizeLang(urlLang)
+      if (code !== "zh-CN") {
+        const seq = ++loadSeq
+        if (typeof document !== "undefined") document.documentElement.lang = code
+        const loader =
+          code === "en-US"
+            ? import("./locales/en").then((m) => m.EN_DICT)
+            : import("./locales/ja").then((m) => m.JA_DICT)
+        void loader.then((loaded) => {
+          dictCache[code] = loaded
+          if (seq === loadSeq) {
+            currentLang = code
+            activeDict = loaded
+            notify()
+          }
+        })
+      }
+      return
+    }
     const saved = localStorage.getItem("lp_lang")
     if (saved) {
       const code = normalizeLang(saved)

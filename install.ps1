@@ -30,7 +30,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
-$Repo = if ($env:LEE_PROBE_REPO) { $env:LEE_PROBE_REPO } else { "GSDPGIT/Lee-probe" }
+$Repo = if ($env:LEE_PROBE_REPO) { $env:LEE_PROBE_REPO } else { "GSDPGIT/rustprobe" }
 $Root = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)) "Monitor"
 $BinPath = Join-Path $Root "monitor-agent.exe"
 $OldBinPath = Join-Path $Root "monitor-agent.exe.old"

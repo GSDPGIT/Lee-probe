@@ -4,7 +4,7 @@ version = "5.9.0"
 edition = "2021"
 license = "MIT"
 description = "Cross-platform monitoring agent for Lee-probe"
-repository = "https://github.com/GSDPGIT/Lee-probe"
+repository = "https://github.com/GSDPGIT/rustprobe"
 
 [dependencies]
 anyhow = "1"

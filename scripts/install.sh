@@ -5,7 +5,7 @@ umask 077
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' 0
 trap 'exit 1' HUP INT TERM
-base=https://github.com/GSDPGIT/Lee-probe/releases/latest/download
+base=https://github.com/GSDPGIT/rustprobe/releases/latest/download
 
 cat >"$stage/release.pem" <<'PEM'
 -----BEGIN PUBLIC KEY-----

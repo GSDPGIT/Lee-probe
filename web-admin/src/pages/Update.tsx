@@ -30,7 +30,7 @@ export function useVersions(enabled = true) {
   return { versions, reload: load }
 }
 
-const REPO_URL = "https://github.com/GSDPGIT/Lee-probe"
+const REPO_URL = "https://github.com/GSDPGIT/rustprobe"
 const releaseUrl = (version: string) => `${REPO_URL}/releases/tag/v${version}`
 
 /** `v1.2.0 → v1.3.0` when something is published, the running version alone otherwise. */

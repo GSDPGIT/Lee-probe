@@ -283,8 +283,8 @@ fn allow_redirect(previous: &reqwest::Url, next: &reqwest::Url, hops: usize) -> 
 /// Where the agent binaries and hub releases are published by default, with
 /// optional environment variable overrides (`LEE_PROBE_AGENT_REPO`,
 /// `LEE_PROBE_HUB_REPO`, or `LEE_PROBE_REPO`).
-pub const AGENT_REPO: &str = "GSDPGIT/Lee-probe";
-pub const HUB_REPO: &str = "GSDPGIT/Lee-probe";
+pub const AGENT_REPO: &str = "GSDPGIT/rustprobe";
+pub const HUB_REPO: &str = "GSDPGIT/rustprobe";
 
 pub fn agent_repo() -> String {
     std::env::var("LEE_PROBE_AGENT_REPO")
@@ -2049,7 +2049,7 @@ mod tests {
         let app = app("");
         let asset = agent_asset("x86_64").unwrap();
         let direct = release_url(&app, asset);
-        assert!(direct.starts_with("https://github.com/GSDPGIT/Lee-probe/releases/"), "{direct}");
+        assert!(direct.starts_with("https://github.com/GSDPGIT/rustprobe/releases/"), "{direct}");
 
         for set in ["https://ghfast.top", "https://ghfast.top/", "  https://ghfast.top/  "] {
             app.db.set("github_proxy", set).unwrap();

@@ -27,7 +27,7 @@ export interface GuideSection {
   blocks: GuideBlock[]
 }
 
-export const GITHUB_GUIDE_BASE = "https://github.com/GSDPGIT/Lee-probe/blob/main/docs/guide"
+export const GITHUB_GUIDE_BASE = "https://github.com/GSDPGIT/rustprobe/blob/main/docs/guide"
 
 export const GUIDE_SECTIONS: GuideSection[] = [
   {

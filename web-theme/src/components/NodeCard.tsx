@@ -1,7 +1,7 @@
 import { memo } from "@/lib/memo"
 import { useEffect, useRef, useState } from "preact/hooks"
 import type { FocusProbeItem, Node, PublicPushMonitor } from "@/lib/api"
-import { getStudioSkin, type LayoutId, type ProbePlaceholderConfig, type SlaStyle, type TargetCurrency } from "@/lib/config"
+import { resolveStudioSkin, type LayoutId, type ProbePlaceholderConfig, type SlaStyle, type TargetCurrency } from "@/lib/config"
 import { StudioNodeCard } from "@/components/StudioNodeCard"
 import {
   BillingBadges,
@@ -244,6 +244,7 @@ function EditorialCell({
 export function NodeCard({
   node,
   layout = "bento",
+  isDark = false,
   showBilling,
   showCardRoutes = false,
   showCardUnlocks = false,
@@ -264,6 +265,7 @@ export function NodeCard({
 }: {
   node: Node
   layout?: LayoutId
+  isDark?: boolean
   showBilling: boolean
   showCardRoutes?: boolean
   showCardUnlocks?: boolean
@@ -300,7 +302,7 @@ export function NodeCard({
   if (near) lastNearRef.current = node
   const shown = near ? node : lastNearRef.current
 
-  const studioSkin = getStudioSkin(layout)
+  const studioSkin = resolveStudioSkin(layout, isDark)
   if (studioSkin) {
     return (
       <div ref={ref} className="flex min-w-0">

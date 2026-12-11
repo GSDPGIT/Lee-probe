@@ -4,11 +4,16 @@ import "@/index.css"
 
 render(<App />, document.getElementById("root")!)
 
-if (
-  "serviceWorker" in navigator &&
-  (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")
-) {
-  addEventListener("load", () => {
-    navigator.serviceWorker.register("/sw.js").catch(() => {})
-  })
-}
+try {
+  if (
+    "serviceWorker" in navigator &&
+    location.origin !== "null" &&
+    (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")
+  ) {
+    addEventListener("load", () => {
+      try {
+        navigator.serviceWorker.register("/sw.js").catch(() => {})
+      } catch {}
+    })
+  }
+} catch {}

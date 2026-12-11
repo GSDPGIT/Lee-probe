@@ -904,15 +904,21 @@ export const StudioNodeCard = memo(function StudioNodeCard({
                 : warnHigh
                   ? "linear-gradient(90deg, rgba(251,191,36,0.40) 0%, #fbbf24 68%, #fef3c7 100%)"
                   : isRemain
-                    ? `linear-gradient(90deg, rgba(${skin.okRgb},0.30) 0%, rgba(${skin.okRgb},0.86) 68%, #ecfdf5 100%)`
-                    : `linear-gradient(90deg, rgba(${skin.barBotRgb},0.30) 0%, rgba(${skin.barTopRgb},0.88) 68%, #ffffff 100%)`
-              const barGlow = critHigh
-                ? "0 0 10px rgba(251,113,133,0.52)"
-                : warnHigh
-                  ? "0 0 10px rgba(251,191,36,0.45)"
-                  : isRemain
-                    ? `0 0 10px rgba(${skin.okRgb},0.46)`
-                    : `0 0 10px rgba(${skin.barTopRgb},0.46)`
+                    ? skin.dark
+                      ? `linear-gradient(90deg, rgba(${skin.okRgb},0.30) 0%, rgba(${skin.okRgb},0.86) 68%, #ecfdf5 100%)`
+                      : `linear-gradient(90deg, rgba(${skin.okRgb},0.55) 0%, ${skin.okHex} 100%)`
+                    : skin.dark
+                      ? `linear-gradient(90deg, rgba(${skin.barBotRgb},0.30) 0%, rgba(${skin.barTopRgb},0.88) 68%, #ffffff 100%)`
+                      : `linear-gradient(90deg, rgba(${skin.barBotRgb},0.55) 0%, rgb(${skin.barTopRgb}) 100%)`
+              const barGlow = skin.dark
+                ? critHigh
+                  ? "0 0 10px rgba(251,113,133,0.52)"
+                  : warnHigh
+                    ? "0 0 10px rgba(251,191,36,0.45)"
+                    : isRemain
+                      ? `0 0 10px rgba(${skin.okRgb},0.46)`
+                      : `0 0 10px rgba(${skin.barTopRgb},0.46)`
+                : "none"
               return (
                 <div key={label} className="grid grid-cols-[26px_1fr_28px] items-center gap-1.5">
                   <span className="font-semibold tracking-wider" style={{ color: skin.muted }}>
@@ -922,7 +928,7 @@ export const StudioNodeCard = memo(function StudioNodeCard({
                     className="relative h-[6px] overflow-hidden rounded-[2px]"
                     style={{
                       backgroundColor: skin.trackBg,
-                      boxShadow: "inset 0 1px 2px rgba(0,0,0,0.55)",
+                      boxShadow: skin.dark ? "inset 0 1px 2px rgba(0,0,0,0.55)" : "inset 0 1px 2px rgba(15,23,42,0.12)",
                     }}
                   >
                     {clamped > 0 && (
@@ -934,11 +940,13 @@ export const StudioNodeCard = memo(function StudioNodeCard({
                           boxShadow: barGlow,
                         }}
                       >
-                        <span
-                          aria-hidden="true"
-                          className="absolute inset-y-0 right-0 w-[2px]"
-                          style={{ backgroundColor: "#ffffff", boxShadow: "0 0 6px #ffffff" }}
-                        />
+                        {skin.dark && (
+                          <span
+                            aria-hidden="true"
+                            className="absolute inset-y-0 right-0 w-[2px]"
+                            style={{ backgroundColor: "#ffffff", boxShadow: "0 0 6px #ffffff" }}
+                          />
+                        )}
                       </div>
                     )}
                   </div>
@@ -1200,7 +1208,7 @@ export const StudioNodeCard = memo(function StudioNodeCard({
   if (skin.arch === "tailscale-wide") {
     const leftRailStyle =
       skin.id === "s396"
-        ? { borderLeft: "3px solid rgba(248,250,252,0.52)" }
+        ? { borderLeft: skin.dark ? "3px solid rgba(248,250,252,0.52)" : "3px solid rgba(24,24,27,0.42)" }
         : skin.id === "s495"
           ? { borderLeft: `3px solid ${skin.accent}` }
           : {}
@@ -1288,15 +1296,17 @@ export const StudioNodeCard = memo(function StudioNodeCard({
     <span
       className="tnum shrink-0 rounded-[4px] px-1.5 py-0.5 text-[9.5px] font-bold tracking-wider"
       style={{
-        backgroundColor: "rgba(255,255,255,0.06)",
-        border: "1px solid rgba(255,255,255,0.14)",
+        backgroundColor: skin.subBg,
+        border: `1px solid ${skin.border}`,
         color: skin.fg,
       }}
     >
       {isoCode}
     </span>
   )
-  const gradPrimary = `linear-gradient(135deg, #ffffff 0%, rgb(${skin.barTopRgb}) 100%)`
+  const gradPrimary = skin.dark
+    ? `linear-gradient(135deg, #ffffff 0%, rgb(${skin.barTopRgb}) 100%)`
+    : `linear-gradient(135deg, ${skin.fg} 0%, rgb(${skin.barTopRgb}) 100%)`
   const gradBar = `linear-gradient(90deg, rgb(${skin.barTopRgb}) 0%, rgb(${skin.barBotRgb}) 100%)`
   const quietAtelierFoot = showBilling ? (
     <div
@@ -1327,7 +1337,9 @@ export const StudioNodeCard = memo(function StudioNodeCard({
         <div
           className="px-4 py-3"
           style={{
-            background: "linear-gradient(135deg,#1d212b 0%,#14171f 100%)",
+            background: skin.dark
+              ? "linear-gradient(135deg,#1d212b 0%,#14171f 100%)"
+              : "linear-gradient(135deg,#eef2f7 0%,#e5ebf3 100%)",
             borderBottom: `1px solid ${skin.rowBorder}`,
           }}
         >
@@ -1421,9 +1433,10 @@ export const StudioNodeCard = memo(function StudioNodeCard({
         {...interactiveProps}
         className="group relative flex flex-1 min-w-0 cursor-pointer rounded-[18px] p-px select-none transition-transform duration-150 hover:-translate-y-0.5"
         style={{
-          background:
-            "linear-gradient(135deg, rgba(255,255,255,0.28) 0%, rgba(255,255,255,0.06) 35%, rgba(255,255,255,0.04) 70%, rgba(148,163,184,0.22) 100%)",
-          boxShadow: "0 22px 44px -18px rgba(0,0,0,0.8)",
+          background: skin.dark
+            ? "linear-gradient(135deg, rgba(255,255,255,0.28) 0%, rgba(255,255,255,0.06) 35%, rgba(255,255,255,0.04) 70%, rgba(148,163,184,0.22) 100%)"
+            : "linear-gradient(135deg, rgba(15,23,42,0.16) 0%, rgba(15,23,42,0.06) 45%, rgba(14,165,233,0.18) 100%)",
+          boxShadow: skin.dark ? "0 22px 44px -18px rgba(0,0,0,0.8)" : "0 10px 26px -14px rgba(15,23,42,0.12)",
           color: skin.fg,
         }}
       >
@@ -1474,10 +1487,13 @@ export const StudioNodeCard = memo(function StudioNodeCard({
               ).map(([k, v]) => (
                 <div key={k} className="grid grid-cols-[30px_1fr_32px] items-center gap-2 text-[9.8px]">
                   <span style={{ color: skin.muted }}>{k}</span>
-                  <div className="h-[2.5px] overflow-hidden rounded-full" style={{ backgroundColor: "rgba(255,255,255,0.08)" }}>
+                  <div className="h-[2.5px] overflow-hidden rounded-full" style={{ backgroundColor: skin.trackBg }}>
                     <div
                       className="h-full"
-                      style={{ width: `${Math.max(4, v ?? 0)}%`, background: "linear-gradient(90deg,#94a3b8,#f8fafc)" }}
+                      style={{
+                        width: `${Math.max(4, v ?? 0)}%`,
+                        background: skin.dark ? "linear-gradient(90deg,#94a3b8,#f8fafc)" : gradBar,
+                      }}
                     />
                   </div>
                   <span className="text-right font-semibold" style={{ color: skin.fg }}>

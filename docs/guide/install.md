@@ -8,11 +8,11 @@
 
 ### 方式 A：Linux `systemd` 签名一键安装（推荐）
 
-准备 `systemd`、`curl`、`openssl`（OpenSSL 3）、`coreutils`、`util-linux`，保存官方发行公钥 `leep-release.pem` 后执行（将 `VERSION` 替换为 [GitHub Releases](https://github.com/GSDPGIT/Lee-probe/releases) 最新版本号）：
+准备 `systemd`、`curl`、`openssl`（OpenSSL 3）、`coreutils`、`util-linux`，保存官方发行公钥 `leep-release.pem` 后执行（将 `VERSION` 替换为 [GitHub Releases](https://github.com/GSDPGIT/rustprobe/releases) 最新版本号）：
 
 ```bash
 VERSION=v5.3.7
-BASE="https://github.com/GSDPGIT/Lee-probe/releases/download/$VERSION"
+BASE="https://github.com/GSDPGIT/rustprobe/releases/download/$VERSION"
 cat >leep-release.pem <<'PEM'
 -----BEGIN PUBLIC KEY-----
 MCowBQYDK2VwAyEAXAlwfRSPPOCakPe7Bf0ty/Usd4RwVf4veSz+FFfrG6U=

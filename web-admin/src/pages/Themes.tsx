@@ -516,7 +516,7 @@ export function Themes() {
           <div className="flex items-center gap-1.5">
             <h3 className="text-sm font-medium">安装主题</h3>
             <Help width="max-w-64 min-[480px]:max-w-112">
-              <p>填主题的 GitHub 仓库地址，例如 <span className="whitespace-nowrap">https://github.com/GSDPGIT/Lee-probe</span> 或第三方主题仓库。</p>
+              <p>填主题的 GitHub 仓库地址，例如 <span className="whitespace-nowrap">https://github.com/GSDPGIT/rustprobe</span> 或第三方主题仓库。</p>
               <p>仓库首页、Releases 页的地址都可以，总是安装最新的 release。</p>
               <p>也可以上传 release 里的 theme.tar.gz，不要选 Source code。</p>
               <p>两种方式都是同名主题整体替换。</p>

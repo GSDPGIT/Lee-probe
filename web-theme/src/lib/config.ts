@@ -3,13 +3,14 @@ import { api } from "@/lib/api"
 import {
   getStudioSkin,
   isStudioSkin,
+  resolveStudioSkin,
   STUDIO_SKIN_IDS,
   STUDIO_SKINS,
   type StudioSkinDef,
   type StudioSkinId,
 } from "@/lib/studioSkins"
 
-export { getStudioSkin, isStudioSkin, STUDIO_SKIN_IDS, STUDIO_SKINS, type StudioSkinDef, type StudioSkinId }
+export { getStudioSkin, isStudioSkin, resolveStudioSkin, STUDIO_SKIN_IDS, STUDIO_SKINS, type StudioSkinDef, type StudioSkinId }
 
 export type ViewMode = "grid" | "compact" | "table" | "matrix" | "map"
 export type TargetCurrency = "CNY" | "USD" | "EUR" | "HKD" | "JPY" | "GBP"

@@ -11,9 +11,9 @@
 #   (cd web-admin && npm ci && npm run build)
 #   cargo build --release --locked -p monitor-hub --target x86_64-unknown-linux-musl
 #   cp target/x86_64-unknown-linux-musl/release/monitor-hub ./monitor-hub-amd64
-#   docker build -t ghcr.io/gsdpgit/lee-probe:latest .
+#   docker build -t ghcr.io/gsdpgit/rustprobe:latest .
 # (Or place binaries in a subdirectory and pass `--build-arg BIN_DIR=dist`.)
-# Pre-built image: `docker pull ghcr.io/gsdpgit/lee-probe:latest`.
+# Pre-built image: `docker pull ghcr.io/gsdpgit/rustprobe:latest`.
 
 # Pinned to the build platform because zoneinfo is arch-independent data, which
 # keeps a multi-platform build from needing QEMU emulation.

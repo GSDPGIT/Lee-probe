@@ -8,6 +8,7 @@ import {
   type Node,
 } from "./wsMerge"
 import type { WorkerCmd, WorkerMsg } from "./wsWorker"
+import { buildDemoNodeHistory, buildDemoPreviewNodes, isDemoShowcaseHost } from "./demoPreviewNodes"
 
 export {
   applyWsFrame,
@@ -291,6 +292,10 @@ export async function fetchNodeHistory(
   }
   const seriesParam = series === "metrics" ? "&series=metrics" : series === "ping" ? "&series=ping" : ""
   const req = api<HistoryResponse>(`/nodes/${nodeId}/metrics?hours=${hours}&points=${points}${seriesParam}`)
+    .catch((err) => {
+      if (isDemoShowcaseHost()) return buildDemoNodeHistory(nodeId, hours) as HistoryResponse
+      throw err
+    })
     .then((data) => {
       historyCache.set(key, { at: Date.now(), data })
       if (historyCache.size > 80) {
@@ -425,11 +430,13 @@ export function useNodes(enabled = true) {
     const isPreviewMock = Boolean((globalThis as { __LP_PREVIEW_HUB__?: boolean }).__LP_PREVIEW_HUB__)
 
     const commitMerged = (merged: { nodes: Node[]; incidents?: Incident[] }) => {
-      currentNodes = merged.nodes
+      const effectiveNodes =
+        merged.nodes.length === 0 && isDemoShowcaseHost() ? buildDemoPreviewNodes() : merged.nodes
+      currentNodes = effectiveNodes
       if (gap) speedHistory.clear()
       gap = false
-      sample(merged.nodes)
-      setNodes(merged.nodes)
+      sample(effectiveNodes)
+      setNodes(effectiveNodes)
       if (merged.incidents !== undefined) setIncidents(merged.incidents)
       setLastSyncedAt(Date.now())
       setSyncDegraded(false)

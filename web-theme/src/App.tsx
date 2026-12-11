@@ -24,6 +24,7 @@ import {
   LEGACY_SKIN_MAP,
   loadConfig,
   PALETTE_IDS,
+  resolveStudioSkin,
   sanitizeCustomCss,
   SKIN_IDS,
   STUDIO_SKINS,
@@ -223,8 +224,34 @@ function useNodeRoute() {
 
 const DARK_MQ = typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: dark)") : null
 
+function readUrlPreviewLayout(): LayoutId | undefined {
+  try {
+    const p = new URLSearchParams(window.location.search)
+    const raw = (p.get("layout") ?? p.get("skin") ?? "").trim()
+    return raw && LAYOUT_IDS.has(raw) ? (raw as LayoutId) : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function readUrlPreviewMode(): ThemePref | undefined {
+  try {
+    const p = new URLSearchParams(window.location.search)
+    const raw = (p.get("mode") ?? "").trim().toLowerCase()
+    return raw === "light" || raw === "dark" || raw === "system" ? raw : undefined
+  } catch {
+    return undefined
+  }
+}
+
 function useTriTheme() {
   const [pref, setPref] = useState<ThemePref>(() => {
+    const urlMode = readUrlPreviewMode()
+    if (urlMode) return urlMode
+    // When opening a direct `?layout=<id>` preview without explicit `?mode=`, start in that skin's signature tone (4 light / 4 dark) without mutating localStorage
+    const urlLayout = readUrlPreviewLayout()
+    const urlStudio = urlLayout ? getStudioSkin(urlLayout) : null
+    if (urlStudio) return urlStudio.defaultDark ? "dark" : "light"
     try {
       const v = localStorage.getItem("theme")
       return v === "light" || v === "dark" ? v : "system"
@@ -291,16 +318,17 @@ const STUDIO_CSS_VARS = [
   "--studio-sub",
 ] as const
 
-function applyLayoutPaletteDom(layout: LayoutId, palette: PaletteId) {
+function applyLayoutPaletteDom(layout: LayoutId, palette: PaletteId, isDark: boolean) {
   const root = document.documentElement
   root.dataset.layout = layout
   root.dataset.palette = palette
   root.dataset.skin = layoutPaletteToLegacySkin(layout, palette)
 
-  const studio = getStudioSkin(layout)
+  const studio = resolveStudioSkin(layout, isDark)
   if (studio) {
     root.dataset.studio = "1"
     root.dataset.studioTone = studio.dark ? "dark" : "light"
+    root.classList.toggle("dark", studio.dark)
     root.style.setProperty("--background", studio.pageBg)
     root.style.setProperty("--foreground", studio.fg)
     root.style.setProperty("--card", studio.cardSolid)
@@ -335,8 +363,11 @@ function applyLayoutPaletteDom(layout: LayoutId, palette: PaletteId) {
   }
 }
 
-function useLayoutPalette(siteLayout: LayoutId, sitePalette: PaletteId) {
+function useLayoutPalette(siteLayout: LayoutId, sitePalette: PaletteId, isDark: boolean) {
   const [userPref, setUserPref] = useState<{ layout?: LayoutId; palette?: PaletteId }>(() => {
+    // Allow `?layout=<id>` preview without mutating visitor localStorage
+    const urlLayout = readUrlPreviewLayout()
+    if (urlLayout) return { layout: urlLayout }
     try {
       const savedLayout = localStorage.getItem("lp_layout")
       const savedPalette = localStorage.getItem("lp_palette")
@@ -359,56 +390,31 @@ function useLayoutPalette(siteLayout: LayoutId, sitePalette: PaletteId) {
     }
   })
 
-  const [toneSkins, setToneSkins] = useState<{ light?: LayoutId; dark?: LayoutId }>(() => {
-    try {
-      const readTone = (key: string, wantDark: boolean): LayoutId | undefined => {
-        const v = localStorage.getItem(key)
-        if (!v || !LAYOUT_IDS.has(v)) return undefined
-        const s = getStudioSkin(v as LayoutId)
-        return s && s.dark === wantDark ? (v as LayoutId) : undefined
-      }
-      const initial: { light?: LayoutId; dark?: LayoutId } = {
-        light: readTone("lp_layout_light", false),
-        dark: readTone("lp_layout_dark", true),
-      }
-      // Seed remembered tone slot from existing custom lp_layout for returning visitors
-      if (userPref.layout) {
-        const s = getStudioSkin(userPref.layout)
-        if (s?.dark && !initial.dark) initial.dark = userPref.layout
-        if (s && !s.dark && !initial.light) initial.light = userPref.layout
-      }
-      return initial
-    } catch {
-      return {}
-    }
-  })
-
   const activeLayout: LayoutId = userPref.layout ?? siteLayout
   const activePalette: PaletteId = userPref.palette ?? sitePalette
   const isCustom = userPref.layout !== undefined || userPref.palette !== undefined
 
   useEffect(() => {
-    applyLayoutPaletteDom(activeLayout, activePalette)
-  }, [activeLayout, activePalette])
+    applyLayoutPaletteDom(activeLayout, activePalette, isDark)
+  }, [activeLayout, activePalette, isDark])
 
   const selectLayout = useCallback(
     (nextLayout: LayoutId) => {
-      const studio = getStudioSkin(nextLayout)
       try {
         localStorage.setItem("lp_layout", nextLayout)
-        if (studio) {
-          localStorage.setItem(studio.dark ? "lp_layout_dark" : "lp_layout_light", nextLayout)
-        }
         if (userPref.palette) localStorage.setItem("lp_palette", userPref.palette)
         localStorage.removeItem("skin")
+        const url = new URL(window.location.href)
+        if (url.searchParams.has("layout") || url.searchParams.has("skin")) {
+          url.searchParams.delete("skin")
+          url.searchParams.set("layout", nextLayout)
+          history.replaceState({}, "", url.pathname + url.search + url.hash)
+        }
       } catch {}
-      applyLayoutPaletteDom(nextLayout, activePalette)
+      applyLayoutPaletteDom(nextLayout, activePalette, isDark)
       setUserPref((prev) => ({ ...prev, layout: nextLayout }))
-      if (studio) {
-        setToneSkins((prev) => (studio.dark ? { ...prev, dark: nextLayout } : { ...prev, light: nextLayout }))
-      }
     },
-    [activePalette, userPref.palette],
+    [activePalette, isDark, userPref.palette],
   )
 
   const selectPalette = useCallback(
@@ -418,10 +424,10 @@ function useLayoutPalette(siteLayout: LayoutId, sitePalette: PaletteId) {
         localStorage.setItem("lp_palette", nextPalette)
         localStorage.removeItem("skin")
       } catch {}
-      applyLayoutPaletteDom(activeLayout, nextPalette)
+      applyLayoutPaletteDom(activeLayout, nextPalette, isDark)
       setUserPref((prev) => ({ ...prev, palette: nextPalette }))
     },
-    [activeLayout, userPref.layout],
+    [activeLayout, isDark, userPref.layout],
   )
 
   const resetAppearance = useCallback(() => {
@@ -432,12 +438,11 @@ function useLayoutPalette(siteLayout: LayoutId, sitePalette: PaletteId) {
       localStorage.removeItem("lp_palette")
       localStorage.removeItem("skin")
     } catch {}
-    applyLayoutPaletteDom(siteLayout, sitePalette)
+    applyLayoutPaletteDom(siteLayout, sitePalette, isDark)
     setUserPref({})
-    setToneSkins({})
-  }, [siteLayout, sitePalette])
+  }, [siteLayout, sitePalette, isDark])
 
-  return { activeLayout, activePalette, isCustom, toneSkins, selectLayout, selectPalette, resetAppearance }
+  return { activeLayout, activePalette, isCustom, selectLayout, selectPalette, resetAppearance }
 }
 
 function SkinDrawerTrigger({
@@ -478,12 +483,16 @@ function SkinDrawerTrigger({
   )
 }
 
-/** Viewport-level right-side skin handle & full-height drawer (rendered OUTSIDE <header> so backdrop-blur never clips fixed positioning). */
+const CURATED_SKIN_IDS = new Set<string>(["s317", "s516", "s06", "s94", "s256", "s788", "s356", "s374"])
+const CURATED_SKINS = STUDIO_SKINS.filter((s) => CURATED_SKIN_IDS.has(s.id))
+
+/** Viewport-level right-side skin drawer (rendered OUTSIDE <header> so backdrop-blur never clips fixed positioning). */
 function SkinDrawerPanel({
   open,
   setOpen,
   activeLayout,
   defaultLayout,
+  isDark,
   isCustom,
   onSelectLayout,
   onReset,
@@ -492,12 +501,13 @@ function SkinDrawerPanel({
   setOpen: (v: boolean) => void
   activeLayout: LayoutId
   defaultLayout: LayoutId
+  isDark: boolean
   isCustom: boolean
   onSelectLayout: (next: LayoutId) => void
   onReset: () => void
 }) {
   const { t } = useI18n()
-  const [toneFilter, setToneFilter] = useState<"all" | "light" | "dark">("all")
+  const [layoutFilter, setLayoutFilter] = useState<"all" | "multi" | "wide">("all")
   const [skinQuery, setSkinQuery] = useState("")
 
   useEffect(() => {
@@ -511,20 +521,20 @@ function SkinDrawerPanel({
     }
   }, [open, setOpen])
 
-  const activeStudio = getStudioSkin(activeLayout) ?? STUDIO_SKINS[0]
+  const activeStudio = resolveStudioSkin(activeLayout, isDark) ?? CURATED_SKINS[0]
 
   const filteredStudios = useMemo(() => {
     const q = skinQuery.trim().toLowerCase()
-    return STUDIO_SKINS.filter((s) => {
-      if (toneFilter === "dark" && !s.dark) return false
-      if (toneFilter === "light" && s.dark) return false
+    return CURATED_SKINS.filter((s) => {
+      if (layoutFilter === "wide" && s.gridMode !== "grid-1") return false
+      if (layoutFilter === "multi" && s.gridMode === "grid-1") return false
       if (!q) return true
       return `${s.name} ${s.shortName} ${s.group} ${s.desc}`.toLowerCase().includes(q)
     })
-  }, [toneFilter, skinQuery])
+  }, [layoutFilter, skinQuery])
 
   const stepStudio = (dir: number) => {
-    const list = filteredStudios.length > 0 ? filteredStudios : STUDIO_SKINS
+    const list = filteredStudios.length > 0 ? filteredStudios : CURATED_SKINS
     const idx = list.findIndex((s) => s.id === activeLayout)
     const next = list[(idx + dir + list.length) % list.length]
     if (next) onSelectLayout(next.id)
@@ -532,24 +542,6 @@ function SkinDrawerPanel({
 
   return (
     <>
-      {/* Viewport-centered right-edge floating handle */}
-      {!open && (
-        <button
-          type="button"
-          onClick={() => setOpen(true)}
-          title={`展开右侧 ${STUDIO_SKINS.length} 套精选皮肤`}
-          aria-label={`展开右侧 ${STUDIO_SKINS.length} 套精选皮肤`}
-          className="fixed right-0 top-1/2 z-40 flex -translate-y-1/2 flex-col items-center gap-1 rounded-l-xl border border-r-0 border-border/80 px-1.5 py-2.5 text-[10.5px] font-semibold text-foreground opacity-85 shadow-lg backdrop-blur-md transition-all hover:bg-accent hover:pr-2 hover:opacity-100"
-          style={{ backgroundColor: "var(--popover)" }}
-        >
-          <IconPalette className="size-3.5 text-brand" />
-          <span className="[writing-mode:vertical-rl] tracking-wider">皮肤</span>
-          <span className="tnum rounded-full bg-brand/15 px-1 py-px text-[9px] font-bold text-brand">
-            {STUDIO_SKINS.length}
-          </span>
-        </button>
-      )}
-
       {open && (
         <>
           <div
@@ -568,7 +560,7 @@ function SkinDrawerPanel({
                 <IconPalette className="size-4 shrink-0 text-brand" />
                 <div className="min-w-0">
                   <div className="truncate text-xs font-bold text-foreground">
-                    精选皮肤 · {STUDIO_SKINS.length} 套
+                    精选皮肤 · {CURATED_SKINS.length} 套
                   </div>
                   <div className="truncate text-[10px] text-muted-foreground">
                     {activeStudio.shortName}
@@ -615,18 +607,18 @@ function SkinDrawerPanel({
                 <div className="flex items-center gap-1 text-[10px]">
                   {(
                     [
-                      ["all", `全部 (${STUDIO_SKINS.length})`],
-                      ["light", `浅色 (${STUDIO_SKINS.filter((s) => !s.dark).length})`],
-                      ["dark", `深色 (${STUDIO_SKINS.filter((s) => s.dark).length})`],
+                      ["all", `全部 (${CURATED_SKINS.length})`],
+                      ["multi", `多列卡片 (${CURATED_SKINS.filter((s) => s.gridMode !== "grid-1").length})`],
+                      ["wide", `单列宽行 (${CURATED_SKINS.filter((s) => s.gridMode === "grid-1").length})`],
                     ] as const
                   ).map(([k, lbl]) => (
                     <button
                       key={k}
                       type="button"
-                      onClick={() => setToneFilter(k)}
+                      onClick={() => setLayoutFilter(k)}
                       className={cn(
                         "rounded-full border px-2 py-0.5 font-medium transition-colors",
-                        toneFilter === k
+                        layoutFilter === k
                           ? "border-brand bg-brand/15 text-brand"
                           : "border-border/70 bg-card/50 text-muted-foreground hover:text-foreground",
                       )}
@@ -649,7 +641,8 @@ function SkinDrawerPanel({
 
             <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2.5">
               <div className="grid grid-cols-1 gap-1.5">
-                {filteredStudios.map((s) => {
+                {filteredStudios.map((raw) => {
+                  const s = resolveStudioSkin(raw.id, isDark) ?? raw
                   const selected = activeLayout === s.id
                   return (
                     <button
@@ -683,7 +676,7 @@ function SkinDrawerPanel({
                           )}
                         </span>
                         <span className="block truncate text-[9.5px] text-muted-foreground">
-                          {s.dark ? "深色" : "浅色"} · {s.desc}
+                          {s.group} · {s.desc}
                         </span>
                       </span>
                     </button>
@@ -723,10 +716,9 @@ export function App() {
   const {
     activeLayout,
     isCustom: isCustomAppearance,
-    toneSkins,
     selectLayout,
     resetAppearance,
-  } = useLayoutPalette(siteLayout, config?.palette ?? "p1")
+  } = useLayoutPalette(siteLayout, config?.palette ?? "p1", isDarkTheme)
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const mobileMenuRef = useRef<HTMLDivElement | null>(null)
@@ -748,38 +740,13 @@ export function App() {
     }
   }, [mobileMenuOpen])
 
+  // Switching light/dark/system keeps the exact same skin and switches its dual palette
   const handleThemeToggle = useCallback(
     (mode: ThemePref) => {
       setThemePref(mode)
-      const curStudio = getStudioSkin(activeLayout)
-      if (!curStudio) return
-      const wantDark = mode === "dark" || (mode === "system" && (DARK_MQ?.matches ?? false))
-      if (curStudio.dark === wantDark) return
-      // Remember current skin in its own tone slot before toggling away
-      try {
-        localStorage.setItem(curStudio.dark ? "lp_layout_dark" : "lp_layout_light", activeLayout)
-      } catch {}
-      const siteStudio = getStudioSkin(siteLayout)
-      const fallbackLight: LayoutId = toneSkins.light ?? (siteStudio && !siteStudio.dark ? siteLayout : "s317")
-      const fallbackDark: LayoutId = toneSkins.dark ?? (siteStudio && siteStudio.dark ? siteLayout : "s516")
-      selectLayout(wantDark ? fallbackDark : fallbackLight)
     },
-    [activeLayout, selectLayout, setThemePref, siteLayout, toneSkins.dark, toneSkins.light],
+    [setThemePref],
   )
-
-  // Sync Studio Skin dynamically when OS theme flips while in "system" mode (never on initial mount)
-  const prevDarkThemeRef = useRef(isDarkTheme)
-  useEffect(() => {
-    if (prevDarkThemeRef.current === isDarkTheme) return
-    prevDarkThemeRef.current = isDarkTheme
-    if (themePref !== "system") return
-    const curStudio = getStudioSkin(activeLayout)
-    if (!curStudio || curStudio.dark === isDarkTheme) return
-    const siteStudio = getStudioSkin(siteLayout)
-    const fallbackLight: LayoutId = toneSkins.light ?? (siteStudio && !siteStudio.dark ? siteLayout : "s317")
-    const fallbackDark: LayoutId = toneSkins.dark ?? (siteStudio && siteStudio.dark ? siteLayout : "s516")
-    selectLayout(isDarkTheme ? fallbackDark : fallbackLight)
-  }, [isDarkTheme, themePref, activeLayout, siteLayout, toneSkins.dark, toneSkins.light, selectLayout])
   const { nodes, incidents, error, closed, lastSyncedAt, syncDegraded, retryNow } = useNodes(!statusSlug)
 
   // Inject sanitized admin custom CSS cleanly via `<style id="leeprobe-custom-css">`
@@ -1310,10 +1277,16 @@ export function App() {
     [baseSorted, openId],
   )
 
+  const rawSiteName = me?.site_name?.trim() || ""
+  const brandSiteName =
+    !rawSiteName || /^(monitor|aurora monitor)$/i.test(rawSiteName)
+      ? "RustProbe"
+      : rawSiteName
+
   useEffect(() => {
     if (statusSlug) return
-    document.title = [selectedNode?.name, me?.site_name || "Aurora Monitor"].filter(Boolean).join(" · ")
-  }, [selectedNode?.name, me?.site_name, statusSlug])
+    document.title = [selectedNode?.name, brandSiteName].filter(Boolean).join(" · ")
+  }, [selectedNode?.name, brandSiteName, statusSlug])
 
   const groups = useMemo(() => groupsOf(baseSorted), [baseSorted])
   const ungroupedCount = useMemo(() => baseSorted.filter((n) => !n.group).length, [baseSorted])
@@ -1483,8 +1456,8 @@ export function App() {
               className="group inline-flex min-w-0 items-center gap-2 text-left sm:gap-2.5"
             >
               {(() => {
-                const st = getStudioSkin(activeLayout)
-                const isDark = st ? st.dark : false
+                const st = resolveStudioSkin(activeLayout, isDarkTheme)
+                const isDark = isDarkTheme
                 const arch = st?.arch ?? "capsule-rings"
                 const fg = st?.fg ?? "currentColor"
                 const accent = st?.accent ?? "var(--brand)"
@@ -1543,7 +1516,7 @@ export function App() {
                 )
               })()}
               <span className="truncate text-[14px] font-semibold tracking-tight text-foreground transition-opacity group-hover:opacity-80 sm:text-[15px]">
-                {me.site_name || "Monitor"}
+                {brandSiteName}
               </span>
             </button>
             {selectedNode && (
@@ -1646,7 +1619,7 @@ export function App() {
 
             {/* Compact 1-tap Light/Dark Cycle Button (Mobile <sm) */}
             {(() => {
-              const curDark = getStudioSkin(activeLayout)?.dark ?? isDarkTheme
+              const curDark = isDarkTheme
               return (
                 <button
                   type="button"
@@ -2169,6 +2142,7 @@ export function App() {
                         key={n.id}
                         node={n}
                         layout={activeLayout}
+                        isDark={isDarkTheme}
                         showBilling={config.show_billing}
                         showCardRoutes={config.card_show_routes}
                         showCardUnlocks={config.card_show_unlocks}
@@ -2277,7 +2251,7 @@ export function App() {
           <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 sm:justify-start">
             <span className="inline-flex items-center gap-1.5 font-semibold tracking-tight text-foreground">
               <span className="size-1.5 rounded-full bg-online/90" />
-              Lee-probe
+              RustProbe
             </span>
             <span aria-hidden="true" className="opacity-35">/</span>
             <span className="tnum">
@@ -2289,10 +2263,10 @@ export function App() {
           </div>
 
           <a
-            href="https://github.com/GSDPGIT/Lee-probe"
+            href="https://github.com/GSDPGIT/rustprobe"
             target="_blank"
             rel="noopener noreferrer"
-            title="GitHub Repository · GSDPGIT/Lee-probe"
+            title="GitHub Repository · GSDPGIT/rustprobe"
             className="group inline-flex items-center gap-2 rounded-full border border-border/80 bg-card/75 px-3.5 py-1.5 text-[11.5px] font-medium text-foreground/90 shadow-2xs backdrop-blur-xs transition-all duration-200 hover:border-brand/50 hover:bg-card hover:text-foreground hover:shadow-sm"
           >
             <svg
@@ -2303,7 +2277,7 @@ export function App() {
             >
               <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z" />
             </svg>
-            <span className="font-mono text-[11px] tracking-tight">GSDPGIT/Lee-probe</span>
+            <span className="font-mono text-[11px] tracking-tight">GSDPGIT/rustprobe</span>
             <span
               aria-hidden="true"
               className="text-[11px] leading-none text-muted-foreground transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-brand"
@@ -2320,6 +2294,7 @@ export function App() {
         setOpen={setSkinDrawerOpen}
         activeLayout={activeLayout}
         defaultLayout={siteLayout}
+        isDark={isDarkTheme}
         isCustom={isCustomAppearance}
         onSelectLayout={selectLayout}
         onReset={resetAppearance}
@@ -2349,7 +2324,7 @@ export function App() {
       {shareTarget !== undefined && ShareComp && config && (
         <ShareComp
           node={shareTarget === null ? null : (baseSorted.find((n) => n.id === shareTarget.id) ?? shareTarget)}
-          siteName={me.site_name || "Aurora Monitor"}
+          siteName={brandSiteName}
           defaultCurrency={config.target_currency}
           onClose={() => setShareTarget(undefined)}
         />
