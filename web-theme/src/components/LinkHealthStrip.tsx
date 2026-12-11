@@ -148,7 +148,7 @@ export function LinkHealthStrip({
                     aria-label={`${m.name} ${st.statusText}`}
                     onClick={() => onOpenNode(m.node_id!, "e2e")}
                     className={cn(
-                      "flex w-full min-w-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-2 py-1 text-[11.5px] leading-none transition-all hover:ring-1 hover:ring-brand/40",
+                      "flex w-full min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-full border px-1.5 py-1 text-[11px] leading-none transition-all hover:ring-1 hover:ring-brand/40",
                       st.badgeClass,
                     )}
                   >
@@ -157,7 +157,7 @@ export function LinkHealthStrip({
                 ) : (
                   <div
                     className={cn(
-                      "flex w-full min-w-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-full border px-2 py-1 text-[11.5px] leading-none",
+                      "flex w-full min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-full border px-1.5 py-1 text-[11px] leading-none",
                       st.badgeClass,
                     )}
                   >
