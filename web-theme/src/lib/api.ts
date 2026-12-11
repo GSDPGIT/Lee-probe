@@ -8,7 +8,14 @@ import {
   type Node,
 } from "./wsMerge"
 import type { WorkerCmd, WorkerMsg } from "./wsWorker"
-import { buildDemoNodeHistory, buildDemoPreviewNodes, isDemoShowcaseHost } from "./demoPreviewNodes"
+import {
+  buildDemoFocusProbes,
+  buildDemoNodeHistory,
+  buildDemoPreviewNodes,
+  buildDemoPublicPushMonitors,
+  buildDemoPushMonitorHistory,
+  isDemoShowcaseHost,
+} from "./demoPreviewNodes"
 
 export {
   applyWsFrame,
@@ -350,8 +357,13 @@ export function normalizeFocusProbes(raw: unknown): FocusProbesMap {
 export async function fetchFocusProbes(limit = 24): Promise<FocusProbesMap | null> {
   try {
     const raw = await api<Record<string, unknown>>(`/nodes/focus-probes?limit=${limit}`)
-    return normalizeFocusProbes(raw)
+    const parsed = normalizeFocusProbes(raw)
+    if (Object.keys(parsed).length === 0 && isDemoShowcaseHost()) {
+      return buildDemoFocusProbes(limit)
+    }
+    return parsed
   } catch {
+    if (isDemoShowcaseHost()) return buildDemoFocusProbes(limit)
     return null
   }
 }
@@ -361,28 +373,38 @@ export async function fetchFocusProbes(limit = 24): Promise<FocusProbesMap | nul
 export async function fetchPublicPushMonitors(): Promise<PublicPushMonitor[] | null> {
   try {
     const raw = await api<unknown>("/push-monitors/public")
-    if (Array.isArray(raw)) return raw as PublicPushMonitor[]
-    if (raw && typeof raw === "object") {
+    let list: PublicPushMonitor[] = []
+    if (Array.isArray(raw)) list = raw as PublicPushMonitor[]
+    else if (raw && typeof raw === "object") {
       const obj = raw as Record<string, unknown>
-      if (Array.isArray(obj.monitors)) return obj.monitors as PublicPushMonitor[]
-      if (Array.isArray(obj.items)) return obj.items as PublicPushMonitor[]
+      if (Array.isArray(obj.monitors)) list = obj.monitors as PublicPushMonitor[]
+      else if (Array.isArray(obj.items)) list = obj.items as PublicPushMonitor[]
     }
-    return []
+    if (list.length === 0 && isDemoShowcaseHost()) return buildDemoPublicPushMonitors()
+    return list
   } catch {
+    if (isDemoShowcaseHost()) return buildDemoPublicPushMonitors()
     return null
   }
 }
 
 /** Fetches historical samples for a specific public push monitor. */
 export async function fetchPushMonitorHistory(id: number, hours: number): Promise<PushMonitorSample[]> {
-  const raw = await api<unknown>(`/push-monitors/${id}/history?hours=${hours}`)
-  if (Array.isArray(raw)) return raw as PushMonitorSample[]
-  if (raw && typeof raw === "object") {
-    const obj = raw as Record<string, unknown>
-    if (Array.isArray(obj.samples)) return obj.samples as PushMonitorSample[]
-    if (Array.isArray(obj.history)) return obj.history as PushMonitorSample[]
+  try {
+    const raw = await api<unknown>(`/push-monitors/${id}/history?hours=${hours}`)
+    let list: PushMonitorSample[] = []
+    if (Array.isArray(raw)) list = raw as PushMonitorSample[]
+    else if (raw && typeof raw === "object") {
+      const obj = raw as Record<string, unknown>
+      if (Array.isArray(obj.samples)) list = obj.samples as PushMonitorSample[]
+      else if (Array.isArray(obj.history)) list = obj.history as PushMonitorSample[]
+    }
+    if (list.length === 0 && isDemoShowcaseHost()) return buildDemoPushMonitorHistory(id, hours)
+    return list
+  } catch (err) {
+    if (isDemoShowcaseHost()) return buildDemoPushMonitorHistory(id, hours)
+    throw err
   }
-  return []
 }
 
 const KEEP = 60

@@ -81,6 +81,7 @@ import {
   type CardRectSnapshot,
   type HoverPopoverLayout,
 } from "@/lib/hoverIntent"
+import { isDemoShowcaseHost } from "@/lib/demoPreviewNodes"
 import { useI18n } from "@/lib/i18n"
 
 type ThemePref = "light" | "dark" | "system"
@@ -693,6 +694,8 @@ function SkinDrawerPanel({
 
 export function App() {
   const { lang, t } = useI18n()
+  const [demoNoticeClosed, setDemoNoticeClosed] = useState(false)
+  const isDemoHost = useMemo(() => isDemoShowcaseHost(), [])
   const [themePref, setThemePref, isDarkTheme] = useTriTheme()
   const [statusSlug, setStatusSlug] = useState<string | null>(() => readStatusSlug())
   const [StatusComp, setStatusComp] = useState<ComponentType<StatusPageProps> | null>(null)
@@ -2287,6 +2290,43 @@ export function App() {
           </a>
         </div>
       </footer>
+
+      {/* Floating Simulated Demo Notice Badge (only shown on demo.rustprobe.com / ?demo=1) */}
+      {isDemoHost && !demoNoticeClosed && (() => {
+        const isEn = lang.startsWith("en")
+        const isJa = lang.startsWith("ja")
+        return (
+          <aside
+            aria-label={isEn ? "Demo Environment Notice" : "模拟演示站提示"}
+            className="fixed right-3.5 bottom-3.5 z-40 flex items-center gap-2 rounded-full border border-border/80 bg-card/90 px-3 py-1.5 text-[11.5px] text-foreground shadow-lg backdrop-blur-md"
+          >
+            <span className="size-1.5 shrink-0 rounded-full bg-brand dot-pulse" aria-hidden="true" />
+            <span className="font-medium">
+              {isEn
+                ? "Simulated Demo · Sample Fleet Data"
+                : isJa
+                  ? "デモ環境 · サンプルデータ表示中"
+                  : "仅为模拟演示站 · 非真实服务器数据"}
+            </span>
+            <a
+              href={isEn ? "https://rustprobe.com/en/" : "https://rustprobe.com/"}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-[11px] font-semibold text-brand hover:underline"
+            >
+              {isEn ? "Website ↗" : isJa ? "公式サイト ↗" : "返回官网 ↗"}
+            </a>
+            <button
+              type="button"
+              onClick={() => setDemoNoticeClosed(true)}
+              aria-label={isEn ? "Dismiss notice" : "关闭提示"}
+              className="ml-0.5 inline-flex size-4 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            >
+              ×
+            </button>
+          </aside>
+        )
+      })()}
 
       {/* Viewport-level Right-Side Curated Skin Handle & Full-Height Drawer */}
       <SkinDrawerPanel

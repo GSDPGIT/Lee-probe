@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks"
 import { api, type LatencyMatrixResponse, type MatrixCell, type Node } from "@/lib/api"
+import { buildDemoLatencyMatrix, isDemoShowcaseHost } from "@/lib/demoPreviewNodes"
 import { CountryFlag } from "@/components/Badges"
 import { IconDownload, IconLock, IconRefresh } from "@/components/Icons"
 import { cn } from "@/lib/cn"
@@ -602,11 +603,20 @@ export function LatencyMatrix({
     api<LatencyMatrixResponse>(`/latency-matrix?hours=${h}`)
       .then((res) => {
         if (seq !== reqSeqRef.current) return
-        setData(res)
+        if ((!res.tasks || res.tasks.length === 0) && isDemoShowcaseHost()) {
+          setData(buildDemoLatencyMatrix(h))
+        } else {
+          setData(res)
+        }
         setLoading(false)
       })
       .catch((e: Error) => {
         if (seq !== reqSeqRef.current) return
+        if (isDemoShowcaseHost()) {
+          setData(buildDemoLatencyMatrix(h))
+          setLoading(false)
+          return
+        }
         setErr(e.message)
         setLoading(false)
       })
