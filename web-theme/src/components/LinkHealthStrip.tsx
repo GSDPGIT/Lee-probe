@@ -2,6 +2,7 @@ import { useState } from "preact/hooks"
 import type { PublicPushMonitor } from "@/lib/api"
 import { IconActivity, IconChevronRight } from "@/components/Icons"
 import { cn } from "@/lib/cn"
+import { useI18n } from "@/lib/i18n"
 
 const HHMM = new Intl.DateTimeFormat("zh-CN", {
   hour: "2-digit",
@@ -15,18 +16,19 @@ function formatPushClock(ts: number): string {
   return HHMM.format(ms)
 }
 
-function formatPushTime(ts: number): string {
+function formatPushTime(ts: number, isEn: boolean): string {
   const clock = formatPushClock(ts)
-  return clock ? `${clock} 更新` : ""
+  if (!clock) return ""
+  return isEn ? `${clock} upd` : `${clock} 更新`
 }
 
-function monitorStatus(m: PublicPushMonitor) {
+function monitorStatus(m: PublicPushMonitor, isEn: boolean) {
   if (m.last_status === "fail" || m.last_status === "down") {
     return {
       tone: "fail" as const,
       dotClass: "bg-danger",
       badgeClass: "border-danger/35 bg-danger/[0.06] text-danger",
-      statusText: m.last_status === "down" ? "超时下线" : "异常",
+      statusText: m.last_status === "down" ? (isEn ? "Timeout" : "超时下线") : (isEn ? "Error" : "异常"),
     }
   }
   if (m.stale || m.last_status === "pending" || !m.last_push_at) {
@@ -34,14 +36,14 @@ function monitorStatus(m: PublicPushMonitor) {
       tone: "warn" as const,
       dotClass: "bg-warn",
       badgeClass: "border-warn/35 bg-warn/[0.06] text-warn",
-      statusText: m.stale ? "已过期" : "等待上报",
+      statusText: m.stale ? (isEn ? "Stale" : "已过期") : (isEn ? "Pending" : "等待上报"),
     }
   }
   return {
     tone: "ok" as const,
     dotClass: "bg-online dot-pulse",
     badgeClass: "border-online/30 bg-online/[0.05] text-online",
-    statusText: m.last_ping_ms != null ? `${Math.round(m.last_ping_ms)} ms` : "正常",
+    statusText: m.last_ping_ms != null ? `${Math.round(m.last_ping_ms)} ms` : (isEn ? "OK" : "正常"),
   }
 }
 
@@ -83,28 +85,30 @@ export function LinkHealthStrip({
   onOpenNode: (nodeId: number, tab?: "e2e") => void
 }) {
   const [hoveredId, setHoveredId] = useState<number | null>(null)
+  const { lang } = useI18n()
+  const isEn = lang.startsWith("en")
 
   const visible = selectTopStripMonitors(monitors)
   if (visible.length === 0) return null
 
   return (
     <section
-      aria-label="关键链路监控"
+      aria-label={isEn ? "Key Links" : "关键链路监控"}
       className="surface px-3 py-2"
     >
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 md:flex-nowrap">
         <div className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs font-semibold text-foreground">
           <IconActivity className="size-3.5 text-brand" />
-          <span>关键链路监控</span>
+          <span>{isEn ? "Key Links" : "关键链路监控"}</span>
         </div>
 
         <span aria-hidden="true" className="hidden h-3.5 w-px shrink-0 bg-border/70 md:block" />
 
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 md:flex-nowrap">
           {visible.map((m, idx) => {
-            const st = monitorStatus(m)
+            const st = monitorStatus(m, isEn)
             const clockText = formatPushClock(m.last_push_at)
-            const updatedText = formatPushTime(m.last_push_at)
+            const updatedText = formatPushTime(m.last_push_at, isEn)
             const clickable = m.node_id !== null && m.node_id > 0
 
             const pillContent = (
@@ -115,7 +119,7 @@ export function LinkHealthStrip({
                 {clockText && (
                   <span className="tnum hidden shrink-0 text-[10px] text-muted-foreground sm:inline">
                     {clockText}
-                    <span className="hidden xl:inline"> 更新</span>
+                    <span className="hidden xl:inline">{isEn ? "" : " 更新"}</span>
                   </span>
                 )}
                 {clickable && (
@@ -176,7 +180,7 @@ export function LinkHealthStrip({
                     </div>
                     {updatedText && (
                       <div className="tnum mt-0.5 text-[10px] text-muted-foreground">
-                        最近上报：{updatedText}
+                        {isEn ? `Updated: ${updatedText}` : `最近上报：${updatedText}`}
                       </div>
                     )}
                     {m.chain && (
@@ -186,12 +190,12 @@ export function LinkHealthStrip({
                     )}
                     {m.last_msg && (
                       <div className="mt-1 truncate text-[10.5px] text-muted-foreground">
-                        返回：{m.last_msg}
+                        {isEn ? `Reply: ${m.last_msg}` : `返回：${m.last_msg}`}
                       </div>
                     )}
                     <div className="tnum mt-1.5 flex flex-wrap items-center justify-between gap-1 border-t border-border/60 pt-1.5 text-[10px] text-muted-foreground">
-                      <span>周期 {m.interval_secs}s · 宽限 {m.grace_secs}s</span>
-                      <span>连续失败 {m.alert_after} 次告警</span>
+                      <span>{isEn ? `Every ${m.interval_secs}s · Grace ${m.grace_secs}s` : `周期 ${m.interval_secs}s · 宽限 ${m.grace_secs}s`}</span>
+                      <span>{isEn ? `Alert after ${m.alert_after}x` : `连续失败 ${m.alert_after} 次告警`}</span>
                     </div>
                   </div>
                 )}

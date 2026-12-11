@@ -309,11 +309,11 @@ export function Summary({
               )}
             </div>
             <div className="tnum mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px] text-muted-foreground">
-              <span>年费 {shortMoney(billing.annual, targetCurrency)}</span>
+              <span>{lang.startsWith("en") ? "Yr" : "年费"} {shortMoney(billing.annual, targetCurrency)}</span>
               <span className="opacity-45">·</span>
               <span>{t("monthlyPrefix")} {shortMoney(billing.monthly, targetCurrency)}</span>
               <span className="opacity-45">·</span>
-              <span>日均 {shortMoney(billing.daily, targetCurrency)}</span>
+              <span>{lang.startsWith("en") ? "Day" : "日均"} {shortMoney(billing.daily, targetCurrency)}</span>
             </div>
           </div>
         )

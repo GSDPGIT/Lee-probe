@@ -30,6 +30,7 @@ import {
   uptime,
 } from "@/lib/format"
 import { IconShare } from "@/components/Icons"
+import { useI18n } from "@/lib/i18n"
 import {
   buildSlaSamples,
   latencyGradientFor,
@@ -402,12 +403,32 @@ export const StudioNodeCard = memo(function StudioNodeCard({
   onHoverEnter?: (node: Node, el: HTMLElement, clientY: number) => void
   onHoverLeave?: (nodeId: number, clientX: number, clientY: number, relatedTarget: EventTarget | null) => void
 }) {
+  const { lang } = useI18n()
+  const isEn = lang.startsWith("en")
   const m = node.metrics
   const isDep = deployed(node)
   const inMaint = isInMaintenance(node)
   const isDown = isDep && !node.online
   const base = baseOf(node)
   const mUsed = monthUsage(node)
+
+  const formatUptimeLoc = (secs: number) => {
+    if (!isEn) return uptime(secs)
+    if (!secs || secs < 1) return "—"
+    const d = Math.floor(secs / 86400)
+    const h = Math.floor((secs % 86400) / 3600)
+    const mins = Math.floor((secs % 3600) / 60)
+    return d > 0 ? `${d}d ${h}h` : h > 0 ? `${h}h ${mins}m` : `${Math.max(1, mins)}m`
+  }
+  const formatCycleLoc = (billing: string) => {
+    if (!isEn) return cycleShort(billing)
+    const c = (billing || "").toLowerCase()
+    if (c === "once") return "once"
+    if (c === "yearly" || c === "annual") return "yr"
+    if (c === "quarterly") return "qtr"
+    if (c === "semiannually" || c === "halfyear") return "6m"
+    return "mo"
+  }
 
   const cpuPct = m ? m.cpu : null
   const memUsedPct = m ? percent(m.mem_used, m.mem_total) : null
@@ -420,14 +441,22 @@ export const StudioNodeCard = memo(function StudioNodeCard({
         ? Math.max(0, Math.min(100, Math.round(100 - cpuPct)))
         : null
   const resetDays = trafficResetCountdown(node.traffic_reset_day)
-  const resetBadge = resetDays !== null ? `${resetDays}天重置` : "月度重置"
+  const resetBadge = isEn
+    ? (resetDays !== null ? `Reset ${resetDays}d` : "Monthly")
+    : (resetDays !== null ? `${resetDays}天重置` : "月度重置")
 
   const daysLeft = expiresIn(node)
   const remVal = showBilling ? remainingValue(node, targetCurrency) : null
-  const priceTag = showBilling && node.price > 0 ? `${money(node.price, node.currency)}/${cycleShort(node.billing_cycle)}` : null
-  const remTag = remVal !== null && remVal > 0 ? `剩 ${shortMoney(remVal, targetCurrency)}` : null
-  const expiryTag = daysLeft === null ? "∞" : daysLeft < 0 ? "已到期" : `${daysLeft}天`
-  const uptimeText = node.online && m ? uptime(m.uptime) : inMaint ? "维护中" : isDown ? "离线" : "待接入"
+  const priceTag = showBilling && node.price > 0 ? `${money(node.price, node.currency)}/${formatCycleLoc(node.billing_cycle)}` : null
+  const remTag = remVal !== null && remVal > 0 ? `${isEn ? "Rem" : "剩"} ${shortMoney(remVal, targetCurrency)}` : null
+  const expiryTag = daysLeft === null ? "∞" : daysLeft < 0 ? (isEn ? "Expired" : "已到期") : (isEn ? `${daysLeft}d` : `${daysLeft}天`)
+  const uptimeText = node.online && m
+    ? formatUptimeLoc(m.uptime)
+    : inMaint
+      ? (isEn ? "Maint" : "维护中")
+      : isDown
+        ? (isEn ? "Offline" : "离线")
+        : (isEn ? "Pending" : "待接入")
   const statusColor = node.online ? skin.okHex : inMaint ? "#38bdf8" : skin.offHex
   const statusRgb = node.online ? skin.okRgb : inMaint ? "56,189,248" : skin.offRgb
 
@@ -441,23 +470,24 @@ export const StudioNodeCard = memo(function StudioNodeCard({
 
   const linkSlots = Math.max(12, Math.min(36, primaryPush ? pushStripBars : probeStripBars))
   const row1HasData = Boolean(primaryPush || primaryProbe)
-  const row1Name = primaryPush?.name || primaryProbe?.name || "链路监控"
+  const row1Name = primaryPush?.name || primaryProbe?.name || (isEn ? "Link Monitor" : "链路监控")
   const row1MsText = primaryPush
     ? primaryPush.last_ping_ms != null
       ? `${primaryPush.last_ping_ms} ms`
       : primaryPush.last_status === "ok"
-        ? "正常"
-        : "超时"
+        ? (isEn ? "OK" : "正常")
+        : (isEn ? "Timeout" : "超时")
     : primaryProbe
       ? primaryProbe.latest_ms != null && primaryProbe.latest_ms >= 0
         ? `${primaryProbe.latest_ms} ms`
-        : "离线"
+        : (isEn ? "Offline" : "离线")
       : "—"
+  const failWord = isEn ? "Fail" : "请求失败率"
   const row1LossText = primaryPush
-    ? `请求失败率 ${(primaryPush.fail_rate_1h ?? 0).toFixed(1)}%`
+    ? `${failWord} ${(primaryPush.fail_rate_1h ?? 0).toFixed(1)}%`
     : primaryProbe
-      ? `请求失败率 ${(primaryProbe.fail_rate ?? 0).toFixed(1)}%`
-      : "无数据"
+      ? `${failWord} ${(primaryProbe.fail_rate ?? 0).toFixed(1)}%`
+      : (isEn ? "No data" : "无数据")
   const row1Samples: BarSample[] = primaryPush
     ? normalizeSamples(
         (primaryPush.samples ?? []).map((s) => ({ ms: s.ping_ms ?? null, ok: s.ok })),
@@ -468,11 +498,11 @@ export const StudioNodeCard = memo(function StudioNodeCard({
           (primaryProbe.bars ?? []).map((b) => ({ ms: b.ms, ok: b.ok })),
           linkSlots,
         )
-      : Array.from({ length: linkSlots }, () => ({ pct: 18, ok: true, tip: "无数据" }))
+      : Array.from({ length: linkSlots }, () => ({ pct: 18, ok: true, tip: isEn ? "No data" : "无数据" }))
 
   const phEnabled = probePlaceholder?.probe_placeholder_enabled ?? true
-  const phTitle = probePlaceholder?.probe_placeholder_title?.trim() || "OpenAI 响应"
-  const phLabel = probePlaceholder?.probe_placeholder_label?.trim() || "关闭"
+  const phTitle = isEn ? "OpenAI API" : (probePlaceholder?.probe_placeholder_title?.trim() || "OpenAI 响应")
+  const phLabel = isEn ? "Off" : (probePlaceholder?.probe_placeholder_label?.trim() || "关闭")
   const phTone = PLACEHOLDER_RGB[probePlaceholder?.probe_placeholder_color || "red"] ?? {
     hex: skin.offHex,
     rgb: skin.offRgb,
@@ -481,9 +511,9 @@ export const StudioNodeCard = memo(function StudioNodeCard({
   const row2Bound = Boolean(secondaryProbe)
   const row2HasLatest = Boolean(secondaryProbe && secondaryProbe.latest_ms != null && secondaryProbe.latest_ms >= 0)
   const row2Name = secondaryProbe?.name || phTitle
-  const row2MsText = row2Bound ? (row2HasLatest ? `${secondaryProbe!.latest_ms} ms` : "超时") : ""
+  const row2MsText = row2Bound ? (row2HasLatest ? `${secondaryProbe!.latest_ms} ms` : (isEn ? "Timeout" : "超时")) : ""
   const row2FailRate = secondaryProbe?.fail_rate ?? 0
-  const row2RightText = row2Bound ? `请求失败率 ${row2FailRate.toFixed(1)}%` : phLabel
+  const row2RightText = row2Bound ? `${failWord} ${row2FailRate.toFixed(1)}%` : phLabel
   const row2RightColor =
     row2Bound && row2FailRate >= 20 ? (skin.dark ? "#fbbf24" : "#d97706") : skin.okHex
   const row2Slots = Math.max(12, Math.min(36, probeStripBars))
@@ -609,7 +639,7 @@ export const StudioNodeCard = memo(function StudioNodeCard({
               <span className="flex items-center gap-1.5">
                 <span className="size-[6px] shrink-0 rounded-full" style={{ backgroundColor: skin.slaHex }} />
                 <span className="font-semibold" style={{ color: skin.fg }}>
-                  30 天在线率
+                  {isEn ? "30d Uptime" : "30 天在线率"}
                 </span>
               </span>
               <span className="tnum font-bold" style={{ color: skin.slaHex }}>
@@ -626,8 +656,8 @@ export const StudioNodeCard = memo(function StudioNodeCard({
   const shareBtn = (
     <button
       type="button"
-      title="生成节点卡片分享"
-      aria-label="分享节点"
+      title={isEn ? "Share node card" : "生成节点卡片分享"}
+      aria-label={isEn ? "Share node" : "分享节点"}
       onClick={(e) => {
         e.stopPropagation()
         onShare(node)
@@ -802,8 +832,8 @@ export const StudioNodeCard = memo(function StudioNodeCard({
           >
             <div>
               <div className="flex justify-between text-[10px]" style={{ color: skin.muted }}>
-                <span>{node.traffic_limit > 0 ? "月流量余量" : "算力余量"}</span>
-                <span className="tnum">{node.traffic_limit > 0 ? resetBadge : `${node.cpu_cores} 核`}</span>
+                <span>{node.traffic_limit > 0 ? (isEn ? "Monthly Quota" : "月流量余量") : (isEn ? "CPU Headroom" : "算力余量")}</span>
+                <span className="tnum">{node.traffic_limit > 0 ? resetBadge : `${node.cpu_cores}${isEn ? "C" : " 核"}`}</span>
               </div>
               <div className="tnum mt-1 text-[26px] font-extrabold leading-none" style={{ color: skin.fg }}>
                 {remainPct !== null ? `${remainPct}%` : "—"}
@@ -825,11 +855,11 @@ export const StudioNodeCard = memo(function StudioNodeCard({
                 <div className="text-[13px] font-bold">{cpuPct !== null ? `${Math.round(cpuPct)}%` : "—"}</div>
               </div>
               <div>
-                <div className="text-[9.5px]" style={{ color: skin.muted }}>内存</div>
+                <div className="text-[9.5px]" style={{ color: skin.muted }}>{isEn ? "MEM" : "内存"}</div>
                 <div className="text-[13px] font-bold">{memUsedPct !== null ? `${Math.round(memUsedPct)}%` : "—"}</div>
               </div>
               <div>
-                <div className="text-[9.5px]" style={{ color: skin.muted }}>磁盘</div>
+                <div className="text-[9.5px]" style={{ color: skin.muted }}>{isEn ? "DISK" : "磁盘"}</div>
                 <div className="text-[13px] font-bold">{diskPct !== null ? `${Math.round(diskPct)}%` : "—"}</div>
               </div>
             </div>
@@ -1009,7 +1039,7 @@ export const StudioNodeCard = memo(function StudioNodeCard({
               {remainPct !== null ? `${remainPct}%` : "—"}
             </span>
             <span className="text-[9.5px]" style={{ color: skin.muted }}>
-              余量
+              {isEn ? "REM" : "余量"}
             </span>
           </div>
           <div className="text-[10px]" style={{ color: skin.muted }}>
@@ -1076,7 +1106,7 @@ export const StudioNodeCard = memo(function StudioNodeCard({
                 {m?.temp && <TempBadge temp={m.temp} />}
               </div>
               <div className="tnum text-[10px]" style={{ color: skin.muted }}>
-                {node.os ? distroShort(node.os) : "等待上报"} · {node.cpu_cores}C · 月 {compactBytes(mUsed, base)}
+                {node.os ? distroShort(node.os) : (isEn ? "Pending" : "等待上报")} · {node.cpu_cores}C · {isEn ? "Mo" : "月"} {compactBytes(mUsed, base)}
               </div>
             </div>
           </div>
@@ -1163,7 +1193,7 @@ export const StudioNodeCard = memo(function StudioNodeCard({
           >
             <div className="flex items-baseline justify-between">
               <span className="text-[10px]" style={{ color: skin.muted }}>
-                {node.traffic_limit > 0 ? "月流量余量" : "可用余量"}
+                {node.traffic_limit > 0 ? (isEn ? "Monthly Quota" : "月流量余量") : (isEn ? "Headroom" : "可用余量")}
               </span>
               <span className="text-[20px] font-bold leading-none" style={{ color: skin.fg }}>
                 {remainPct !== null ? `${remainPct}%` : "—"}
@@ -1186,7 +1216,7 @@ export const StudioNodeCard = memo(function StudioNodeCard({
             <div className="mt-1.5 flex items-center justify-between pt-1.5 text-[10px]" style={{ borderTop: `1px solid ${skin.rowBorder}`, color: skin.muted }}>
               <span style={{ color: skin.okHex }}>↓ {m ? rate(m.net_rx) : "—"}</span>
               <span>↑ {m ? rate(m.net_tx) : "—"}</span>
-              <span>月 {compactBytes(mUsed, base)}</span>
+              <span>{isEn ? "Mo" : "月"} {compactBytes(mUsed, base)}</span>
             </div>
           </div>
 
@@ -1275,7 +1305,7 @@ export const StudioNodeCard = memo(function StudioNodeCard({
           </div>
           <div className="flex items-center justify-between text-[10.5px]" style={{ color: skin.muted }}>
             <span>↓ {m ? rate(m.net_rx) : "—"} · ↑ {m ? rate(m.net_tx) : "—"}</span>
-            <span>月用 {compactBytes(mUsed, base)}</span>
+            <span>{isEn ? "Mo" : "月用"} {compactBytes(mUsed, base)}</span>
           </div>
         </div>
 
@@ -1474,7 +1504,7 @@ export const StudioNodeCard = memo(function StudioNodeCard({
                 </span>
               </div>
               <span className="tnum text-[10px]" style={{ color: skin.muted }}>
-                月 {compactBytes(mUsed, base)}
+                {isEn ? "Mo" : "月"} {compactBytes(mUsed, base)}
               </span>
             </div>
             <div className={cn("tnum flex flex-col gap-1.5", isDown && "opacity-35 blur-[2px]")}>
@@ -1533,7 +1563,7 @@ export const StudioNodeCard = memo(function StudioNodeCard({
                   {node.name}
                 </h3>
                 <div className="tnum text-[9.5px]" style={{ color: skin.muted }}>
-                  {isoCode} · {node.cpu_cores}C · 月 {compactBytes(mUsed, base)}
+                  {isoCode} · {node.cpu_cores}C · {isEn ? "Mo" : "月"} {compactBytes(mUsed, base)}
                 </div>
               </div>
             </div>
@@ -1690,10 +1720,10 @@ export const StudioNodeCard = memo(function StudioNodeCard({
               <StudioRing pctVal={cpuPct} track={skin.trackBg} fill={skin.okHex} fg={skin.fg} label="CPU" />
             </div>
             <div className="rounded-[11px] py-1.5" style={{ backgroundColor: skin.subBg }}>
-              <StudioRing pctVal={memUsedPct} track={skin.trackBg} fill={skin.accent} fg={skin.fg} label="内存" />
+              <StudioRing pctVal={memUsedPct} track={skin.trackBg} fill={skin.accent} fg={skin.fg} label={isEn ? "MEM" : "内存"} />
             </div>
             <div className="rounded-[11px] py-1.5" style={{ backgroundColor: skin.subBg }}>
-              <StudioRing pctVal={diskPct} track={skin.trackBg} fill="#8b5cf6" fg={skin.fg} label="磁盘" />
+              <StudioRing pctVal={diskPct} track={skin.trackBg} fill="#8b5cf6" fg={skin.fg} label={isEn ? "DISK" : "磁盘"} />
             </div>
             <div className="rounded-[11px] py-1.5" style={{ backgroundColor: skin.subBg }}>
               <StudioRing
@@ -1701,7 +1731,7 @@ export const StudioNodeCard = memo(function StudioNodeCard({
                 track={skin.trackBg}
                 fill="#f59e0b"
                 fg={skin.fg}
-                label="流量"
+                label={isEn ? "NET" : "流量"}
               />
             </div>
           </div>

@@ -5,12 +5,15 @@ import type {
   PublicPushMonitor,
   PushMonitorSample,
 } from "./api"
+import { getLang } from "./i18n"
 import type { Node } from "./wsMerge"
 
 const NOW = () => Math.floor(Date.now() / 1000)
 
 function isEnglishDemo(): boolean {
   try {
+    const cur = getLang()
+    if (cur) return cur.toLowerCase().startsWith("en")
     const q = new URLSearchParams(location.search).get("lang")
     if (q) return q.toLowerCase().startsWith("en")
     const saved = localStorage.getItem("lp_lang")
@@ -23,6 +26,12 @@ const EN_GROUPS: Record<string, string> = {
   "北美优化": "North America",
   "亚太精品": "Asia-Pacific",
   "欧洲骨干": "Europe Core",
+}
+
+const ZH_GROUPS: Record<string, string> = {
+  "North America": "北美优化",
+  "Asia-Pacific": "亚太精品",
+  "Europe Core": "欧洲骨干",
 }
 
 function makeBars(base = 100, dipIdx = -1): number[] {
@@ -53,6 +62,7 @@ type DemoSpec = {
   sla: number
   dip: number
   homeMs: number
+  relayMs: number
   openaiMs: number
   cfMs: number
   routes: { carrier: string; line: string; detail: string; rtt_ms: number }[]
@@ -64,7 +74,7 @@ const DEMO_SPECS: DemoSpec[] = [
     cpu: 18.4, cores: 4, memG: 6, memPct: 0.34, diskG: 80, diskPct: 0.28,
     rxM: 42.6, txM: 38.2, monthG: 612, limitG: 2000, price: 49.9, cur: "USD", cycle: "yearly", days: 248,
     os: "Debian 12.8", cpuName: "AMD EPYC 9654", sla: 99.98, dip: -1,
-    homeMs: 134, openaiMs: 24, cfMs: 8,
+    homeMs: 134, relayMs: 116, openaiMs: 24, cfMs: 8,
     routes: [
       { carrier: "CT", line: "CN2 GIA", detail: "AS4809 直连", rtt_ms: 132 },
       { carrier: "CU", line: "AS9929", detail: "联通精品", rtt_ms: 141 },
@@ -76,7 +86,7 @@ const DEMO_SPECS: DemoSpec[] = [
     cpu: 24.1, cores: 2, memG: 4, memPct: 0.46, diskG: 60, diskPct: 0.35,
     rxM: 28.4, txM: 25.9, monthG: 428, limitG: 1500, price: 88, cur: "CNY", cycle: "monthly", days: 21,
     os: "Ubuntu 24.04", cpuName: "Intel Xeon Gold 6338", sla: 99.96, dip: 12,
-    homeMs: 58, openaiMs: 96, cfMs: 6,
+    homeMs: 58, relayMs: 39, openaiMs: 96, cfMs: 6,
     routes: [
       { carrier: "CT", line: "163 直连", detail: "上海出口", rtt_ms: 68 },
       { carrier: "CU", line: "IIJ 直连", detail: "东京节点", rtt_ms: 54 },
@@ -88,7 +98,7 @@ const DEMO_SPECS: DemoSpec[] = [
     cpu: 31.8, cores: 2, memG: 2, memPct: 0.58, diskG: 40, diskPct: 0.41,
     rxM: 64.2, txM: 59.1, monthG: 790, limitG: 1000, price: 6.9, cur: "USD", cycle: "monthly", days: 18,
     os: "Alpine 3.21", cpuName: "AMD EPYC 7763", sla: 99.99, dip: -1,
-    homeMs: 32, openaiMs: 148, cfMs: 5,
+    homeMs: 32, relayMs: 11, openaiMs: 148, cfMs: 5,
     routes: [
       { carrier: "CT", line: "CN2 GT", detail: "香港直连", rtt_ms: 34 },
       { carrier: "CU", line: "AS4837", detail: "香港直连", rtt_ms: 36 },
@@ -100,7 +110,7 @@ const DEMO_SPECS: DemoSpec[] = [
     cpu: 14.2, cores: 2, memG: 4, memPct: 0.29, diskG: 50, diskPct: 0.22,
     rxM: 19.8, txM: 17.5, monthG: 310, limitG: 2000, price: 36, cur: "USD", cycle: "yearly", days: 312,
     os: "Debian 12.8", cpuName: "AMD EPYC 7443P", sla: 99.95, dip: 7,
-    homeMs: 76, openaiMs: 112, cfMs: 7,
+    homeMs: 76, relayMs: 34, openaiMs: 112, cfMs: 7,
     routes: [
       { carrier: "CT", line: "CN2 GIA", detail: "新加坡直连", rtt_ms: 78 },
       { carrier: "CU", line: "AS9929", detail: "新加坡直连", rtt_ms: 82 },
@@ -112,7 +122,7 @@ const DEMO_SPECS: DemoSpec[] = [
     cpu: 11.6, cores: 4, memG: 8, memPct: 0.31, diskG: 120, diskPct: 0.39,
     rxM: 22.1, txM: 18.4, monthG: 540, limitG: 4000, price: 5.5, cur: "EUR", cycle: "monthly", days: 26,
     os: "Ubuntu 24.04", cpuName: "AMD EPYC 7543", sla: 99.97, dip: -1,
-    homeMs: 162, openaiMs: 78, cfMs: 9,
+    homeMs: 162, relayMs: 149, openaiMs: 78, cfMs: 9,
     routes: [
       { carrier: "CT", line: "CN2 GIA", detail: "法兰克福", rtt_ms: 164 },
       { carrier: "CU", line: "AS9929", detail: "法兰克福", rtt_ms: 158 },
@@ -124,7 +134,7 @@ const DEMO_SPECS: DemoSpec[] = [
     cpu: 9.3, cores: 2, memG: 2, memPct: 0.42, diskG: 200, diskPct: 0.54,
     rxM: 15.2, txM: 12.8, monthG: 268, limitG: 3000, price: 24.9, cur: "USD", cycle: "yearly", days: 194,
     os: "Debian 12.8", cpuName: "Intel Xeon E5-2699", sla: 99.92, dip: 19,
-    homeMs: 146, openaiMs: 19, cfMs: 6,
+    homeMs: 146, relayMs: 124, openaiMs: 19, cfMs: 6,
     routes: [
       { carrier: "CT", line: "AS4837", detail: "圣何塞", rtt_ms: 151 },
       { carrier: "CU", line: "AS4837", detail: "圣何塞", rtt_ms: 138 },
@@ -136,7 +146,7 @@ const DEMO_SPECS: DemoSpec[] = [
     cpu: 16.9, cores: 2, memG: 4, memPct: 0.38, diskG: 60, diskPct: 0.27,
     rxM: 12.4, txM: 10.9, monthG: 195, limitG: 2000, price: 4.9, cur: "GBP", cycle: "monthly", days: 14,
     os: "Rocky 9.5", cpuName: "AMD EPYC 7713", sla: 99.99, dip: -1,
-    homeMs: 178, openaiMs: 72, cfMs: 8,
+    homeMs: 178, relayMs: 16, openaiMs: 72, cfMs: 8,
     routes: [
       { carrier: "CT", line: "163 BGP", detail: "伦敦节点", rtt_ms: 186 },
       { carrier: "CU", line: "AS9929", detail: "伦敦直连", rtt_ms: 169 },
@@ -148,7 +158,7 @@ const DEMO_SPECS: DemoSpec[] = [
     cpu: 22.5, cores: 2, memG: 4, memPct: 0.49, diskG: 50, diskPct: 0.33,
     rxM: 31.5, txM: 29.0, monthG: 472, limitG: 1500, price: 7.5, cur: "USD", cycle: "monthly", days: 23,
     os: "Ubuntu 24.04", cpuName: "AMD EPYC 7313", sla: 99.94, dip: 4,
-    homeMs: 49, openaiMs: 104, cfMs: 11,
+    homeMs: 49, relayMs: 29, openaiMs: 104, cfMs: 11,
     routes: [
       { carrier: "CT", line: "CN2 GIA", detail: "首尔直连", rtt_ms: 48 },
       { carrier: "CU", line: "AS4837", detail: "首尔直连", rtt_ms: 45 },
@@ -160,7 +170,7 @@ const DEMO_SPECS: DemoSpec[] = [
     cpu: 13.7, cores: 4, memG: 8, memPct: 0.36, diskG: 160, diskPct: 0.44,
     rxM: 27.3, txM: 24.1, monthG: 685, limitG: 5000, price: 39.9, cur: "EUR", cycle: "yearly", days: 281,
     os: "Debian 12.8", cpuName: "AMD EPYC 9354P", sla: 99.98, dip: -1,
-    homeMs: 169, openaiMs: 74, cfMs: 7,
+    homeMs: 169, relayMs: 9, openaiMs: 74, cfMs: 7,
     routes: [
       { carrier: "CT", line: "CN2 GIA", detail: "阿姆斯特丹", rtt_ms: 171 },
       { carrier: "CU", line: "AS9929", detail: "阿姆斯特丹", rtt_ms: 163 },
@@ -172,7 +182,7 @@ const DEMO_SPECS: DemoSpec[] = [
     cpu: 19.6, cores: 2, memG: 4, memPct: 0.41, diskG: 50, diskPct: 0.31,
     rxM: 35.8, txM: 33.4, monthG: 518, limitG: 2000, price: 9.9, cur: "USD", cycle: "monthly", days: 19,
     os: "Debian 12.8", cpuName: "AMD EPYC 7R13", sla: 99.97, dip: -1,
-    homeMs: 46, openaiMs: 108, cfMs: 6,
+    homeMs: 46, relayMs: 18, openaiMs: 108, cfMs: 6,
     routes: [
       { carrier: "CT", line: "HiNet 直连", detail: "厦门海缆", rtt_ms: 42 },
       { carrier: "CU", line: "AS4837", detail: "台北直连", rtt_ms: 49 },
@@ -184,7 +194,7 @@ const DEMO_SPECS: DemoSpec[] = [
     cpu: 15.1, cores: 4, memG: 4, memPct: 0.37, diskG: 80, diskPct: 0.29,
     rxM: 21.6, txM: 19.2, monthG: 392, limitG: 2500, price: 32.0, cur: "USD", cycle: "yearly", days: 163,
     os: "Ubuntu 24.04", cpuName: "AMD EPYC 9654", sla: 99.96, dip: 15,
-    homeMs: 184, openaiMs: 14, cfMs: 5,
+    homeMs: 184, relayMs: 64, openaiMs: 14, cfMs: 5,
     routes: [
       { carrier: "CT", line: "CN2 GIA", detail: "纽约精品", rtt_ms: 188 },
       { carrier: "CU", line: "AS9929", detail: "纽约直连", rtt_ms: 179 },
@@ -196,7 +206,7 @@ const DEMO_SPECS: DemoSpec[] = [
     cpu: 20.8, cores: 2, memG: 4, memPct: 0.44, diskG: 60, diskPct: 0.36,
     rxM: 29.5, txM: 27.1, monthG: 446, limitG: 1500, price: 78, cur: "CNY", cycle: "monthly", days: 25,
     os: "Alpine 3.21", cpuName: "Intel Xeon Platinum 8358", sla: 99.98, dip: -1,
-    homeMs: 52, openaiMs: 92, cfMs: 7,
+    homeMs: 52, relayMs: 38, openaiMs: 92, cfMs: 7,
     routes: [
       { carrier: "CT", line: "CN2 GIA", detail: "大阪直连", rtt_ms: 56 },
       { carrier: "CU", line: "BBTEC 软银", detail: "大阪精品", rtt_ms: 48 },
@@ -204,6 +214,25 @@ const DEMO_SPECS: DemoSpec[] = [
     ],
   },
 ]
+
+export function localizeDemoNodes(nodes: Node[], isEn: boolean): Node[] {
+  return nodes.map((n) => {
+    const spec = DEMO_SPECS.find((s) => s.id === n.id)
+    const group = isEn
+      ? (EN_GROUPS[n.group ?? ""] ?? n.group)
+      : (ZH_GROUPS[n.group ?? ""] ?? n.group)
+    if (!spec || !n.metrics) return { ...n, group }
+    const routes = isEn
+      ? spec.routes.map((r) => ({
+          carrier: r.carrier,
+          line: r.line.replace(/直连/g, "Direct").replace(/软银/g, "SoftBank"),
+          detail: `${r.carrier} Direct`,
+          rtt_ms: r.rtt_ms,
+        }))
+      : spec.routes
+    return { ...n, group, metrics: { ...n.metrics, routes } }
+  })
+}
 
 export function buildDemoPreviewNodes(): Node[] {
   const en = isEnglishDemo()
@@ -319,64 +348,136 @@ function makePushSamples(baseMs: number, seed: number, count = 24, stepSec = 180
   })
 }
 
-/** Realistic home-to-node key-link strip monitors for demo.rustprobe.com */
+/** Realistic direct + relay-to-landing monitors:
+ *  - 6 top-bar key-link monitors (`active` + `exit:*`) covering direct home exits and IEPL/HK relay chains
+ *  - 6 card-only (`group_name: "card"`) relay-to-landing hop monitors so EVERY one of the 12 cards shows
+ *    real E2E / Relay→Landing telemetry on Row 1 + OpenAI API on Row 2 (zero red offline placeholder bars). */
 export function buildDemoPublicPushMonitors(): PublicPushMonitor[] {
   const en = isEnglishDemo()
   const now = NOW()
   const defs = [
+    // --- Top bar key links (also bound to nodes 3, 1, 2, 4, 10, 5) ---
     {
       id: 901,
       nameZh: "家里→当前出口(HK-CMI)",
       nameEn: "Home→Active Exit (HK-CMI)",
       group: "active",
       nodeId: 3,
-      chain: "ImmortalWrt → HK-CMI",
+      chainZh: "家里宽带 → 深港直连 → HK-CMI",
+      chainEn: "Home → Direct → HK-CMI",
       baseMs: 32,
     },
     {
       id: 902,
+      nameZh: "家里→港中转→美西落地",
+      nameEn: "Home→HK Relay→US-LAX",
+      group: "exit:us-lax",
+      nodeId: 1,
+      chainZh: "家里宽带 → HK-CMI 中转 → US-LAX CN2 落地",
+      chainEn: "Home → HK-CMI Relay → US-LAX Landing",
+      baseMs: 148,
+    },
+    {
+      id: 903,
+      nameZh: "家里→沪日IEPL→东京落地",
+      nameEn: "Home→SH IEPL→JP-TYO",
+      group: "exit:jp-tyo",
+      nodeId: 2,
+      chainZh: "家里宽带 → 沪日 IEPL 中转 → JP-TYO IIJ 落地",
+      chainEn: "Home → SH-JP IEPL Relay → JP-TYO Landing",
+      baseMs: 42,
+    },
+    {
+      id: 904,
+      nameZh: "家里→深港IEPL→新加落地",
+      nameEn: "Home→SZ IEPL→SG-SIN",
+      group: "exit:sg-sin",
+      nodeId: 4,
+      chainZh: "家里宽带 → 深港 IEPL 中转 → SG-SIN BGP 落地",
+      chainEn: "Home → SZ-HK IEPL Relay → SG-SIN Landing",
+      baseMs: 54,
+    },
+    {
+      id: 905,
       nameZh: "家里→台湾 HiNet",
       nameEn: "Home→Taipei HiNet",
       group: "exit:tw-hinet",
       nodeId: 10,
-      chain: "ImmortalWrt → TW-HiNet",
+      chainZh: "家里宽带 → 厦门海缆直连 → TW-HiNet 落地",
+      chainEn: "Home → Subsea Direct → TW-HiNet",
       baseMs: 46,
     },
     {
-      id: 903,
-      nameZh: "家里→日本大阪软银",
-      nameEn: "Home→Osaka SoftBank",
-      group: "exit:jp-osa",
-      nodeId: 12,
-      chain: "ImmortalWrt → JP-OSA",
-      baseMs: 52,
-    },
-    {
-      id: 904,
-      nameZh: "家里→新加坡 BGP",
-      nameEn: "Home→Singapore BGP",
-      group: "exit:sg-sin",
-      nodeId: 4,
-      chain: "ImmortalWrt → SG-SIN",
-      baseMs: 76,
-    },
-    {
-      id: 905,
-      nameZh: "家里→美西 CN2 GIA",
-      nameEn: "Home→LAX CN2 GIA",
-      group: "exit:us-lax",
-      nodeId: 1,
-      chain: "ImmortalWrt → US-LAX",
-      baseMs: 134,
-    },
-    {
       id: 906,
-      nameZh: "家里→德国 9929",
-      nameEn: "Home→Frankfurt 9929",
+      nameZh: "家里→德中转→欧洲落地",
+      nameEn: "Home→DE 9929→EU Core",
       group: "exit:de-fra",
       nodeId: 5,
-      chain: "ImmortalWrt → DE-FRA",
-      baseMs: 162,
+      chainZh: "家里宽带 → 联通 9929 中转 → DE-FRA 落地",
+      chainEn: "Home → AS9929 Relay → DE-FRA Landing",
+      baseMs: 166,
+    },
+
+    // --- Card-only Relay → Landing monitors (bound to remaining nodes 6, 7, 8, 9, 11, 12) ---
+    {
+      id: 911,
+      nameZh: "港中转→圣何塞落地",
+      nameEn: "HK Relay→US-SJC",
+      group: "card",
+      nodeId: 6,
+      chainZh: "HK-CMI 中转 → 跨洋海缆 → US-SJC 落地",
+      chainEn: "HK-CMI Relay → Trans-Pacific → US-SJC",
+      baseMs: 124,
+    },
+    {
+      id: 912,
+      nameZh: "德9929中转→伦敦落地",
+      nameEn: "DE 9929 Relay→UK-LON",
+      group: "card",
+      nodeId: 7,
+      chainZh: "DE-FRA 9929 中转 → 欧陆内网 → UK-LON 落地",
+      chainEn: "DE-FRA 9929 Relay → EU Backbone → UK-LON",
+      baseMs: 16,
+    },
+    {
+      id: 913,
+      nameZh: "鲁韩CN2中转→首尔落地",
+      nameEn: "CN2 Relay→KR-SEL",
+      group: "card",
+      nodeId: 8,
+      chainZh: "青岛 CN2 中转 → 中韩海缆 → KR-SEL 落地",
+      chainEn: "Qingdao CN2 Relay → Subsea → KR-SEL",
+      baseMs: 29,
+    },
+    {
+      id: 914,
+      nameZh: "德9929中转→阿姆落地",
+      nameEn: "DE 9929 Relay→NL-AMS",
+      group: "card",
+      nodeId: 9,
+      chainZh: "DE-FRA 9929 中转 → 德荷骨干 → NL-AMS 落地",
+      chainEn: "DE-FRA 9929 Relay → DE-NL Core → NL-AMS",
+      baseMs: 9,
+    },
+    {
+      id: 915,
+      nameZh: "美西GIA中转→纽约落地",
+      nameEn: "LAX GIA Relay→US-NYC",
+      group: "card",
+      nodeId: 11,
+      chainZh: "US-LAX CN2 GIA 中转 → 美东骨干 → US-NYC 落地",
+      chainEn: "US-LAX CN2 GIA Relay → US Core → US-NYC",
+      baseMs: 64,
+    },
+    {
+      id: 916,
+      nameZh: "沪日IEPL中转→大阪落地",
+      nameEn: "SH IEPL Relay→JP-OSA",
+      group: "card",
+      nodeId: 12,
+      chainZh: "沪日 IEPL 专线中转 → 软银 BBTEC → JP-OSA 落地",
+      chainEn: "SH-JP IEPL Relay → SoftBank → JP-OSA",
+      baseMs: 38,
     },
   ]
 
@@ -388,10 +489,10 @@ export function buildDemoPublicPushMonitors(): PublicPushMonitor[] {
       name: en ? d.nameEn : d.nameZh,
       group_name: d.group,
       node_id: d.nodeId,
-      chain: d.chain,
+      chain: en ? d.chainEn : d.chainZh,
       interval_secs: 60,
       grace_secs: 30,
-      last_push_at: now - 12 - idx * 3,
+      last_push_at: now - 10 - (idx % 6) * 3,
       last_status: "ok",
       last_ping_ms: latest,
       last_msg: "ok",
@@ -406,14 +507,17 @@ export function buildDemoPublicPushMonitors(): PublicPushMonitor[] {
 }
 
 export function buildDemoPushMonitorHistory(id: number, hours: number): PushMonitorSample[] {
-  const baseMap: Record<number, number> = { 901: 32, 902: 46, 903: 52, 904: 76, 905: 134, 906: 162 }
+  const baseMap: Record<number, number> = {
+    901: 32, 902: 148, 903: 42, 904: 54, 905: 46, 906: 166,
+    911: 124, 912: 16, 913: 29, 914: 9, 915: 64, 916: 38,
+  }
   const base = baseMap[id] ?? 65
   const count = Math.min(60, Math.max(24, hours * 2))
   const step = Math.max(60, Math.floor((hours * 3600) / count))
   return makePushSamples(base, id % 11, count, step)
 }
 
-/** Realistic per-node focus micro-bars so cards show live OpenAI & Home latency instead of offline placeholders */
+/** Per-node OpenAI API focus strip (Row 2 on every card, paired with Row 1 Home/Relay→Landing push monitor) */
 export function buildDemoFocusProbes(limit = 24): FocusProbesMap {
   const en = isEnglishDemo()
   const now = NOW()
@@ -447,14 +551,15 @@ export function buildDemoFocusProbes(limit = 24): FocusProbesMap {
   return out
 }
 
-/** Realistic 12-node x 6-probe latency matrix (3-carrier + Home direct + OpenAI + Cloudflare HTTPS/SSL) */
+/** 12-node x 7-probe latency matrix (3-carrier + Home Direct + Relay→Landing + OpenAI + Cloudflare HTTPS/SSL) */
 export function buildDemoLatencyMatrix(hours: number): LatencyMatrixResponse {
   const en = isEnglishDemo()
   const tasks: LatencyMatrixResponse["tasks"] = [
     { id: 1, name: en ? "Shanghai CT" : "上海电信", kind: "tcp", cert_days: null, last_status: null, last_jitter: 1.4 },
     { id: 2, name: en ? "Guangzhou CU" : "广州联通", kind: "tcp", cert_days: null, last_status: null, last_jitter: 1.7 },
     { id: 3, name: en ? "Shenzhen CM" : "深圳移动", kind: "tcp", cert_days: null, last_status: null, last_jitter: 1.9 },
-    { id: 4, name: en ? "Home Broadband" : "家里宽带直连", kind: "icmp", cert_days: null, last_status: null, last_jitter: 1.2 },
+    { id: 4, name: en ? "Home Direct" : "家里宽带直连", kind: "icmp", cert_days: null, last_status: null, last_jitter: 1.2 },
+    { id: 7, name: en ? "Relay→Landing" : "中转→落地", kind: "tcp", cert_days: null, last_status: null, last_jitter: 0.8 },
     { id: 5, name: en ? "OpenAI API" : "OpenAI 响应", kind: "http", cert_days: 78, last_status: 200, last_jitter: 2.3 },
     { id: 6, name: en ? "Cloudflare Edge" : "Cloudflare 节点", kind: "http", cert_days: 64, last_status: 200, last_jitter: 0.9 },
   ]
@@ -476,6 +581,7 @@ export function buildDemoLatencyMatrix(hours: number): LatencyMatrixResponse {
         "2": makeCell(cu, 0),
         "3": makeCell(cm, s.id === 4 ? 0.3 : 0),
         "4": makeCell(s.homeMs, 0),
+        "7": makeCell(s.relayMs, 0),
         "5": makeCell(s.openaiMs, 0),
         "6": makeCell(s.cfMs, 0),
       },
@@ -512,6 +618,7 @@ export function buildDemoNodeHistory(nodeId: number, hours: number) {
     { task_id: 2, ts: pt.ts, latency: Number((cu + Math.cos(i * 0.4 + seed) * 3.5).toFixed(1)), loss: 0 },
     { task_id: 3, ts: pt.ts, latency: Number((cm + Math.sin(i * 0.35) * 4.0).toFixed(1)), loss: 0 },
     { task_id: 4, ts: pt.ts, latency: Number((spec.homeMs + Math.cos(i * 0.45) * 2.4).toFixed(1)), loss: 0 },
+    { task_id: 7, ts: pt.ts, latency: Number((spec.relayMs + Math.sin(i * 0.55) * 1.8).toFixed(1)), loss: 0 },
     { task_id: 5, ts: pt.ts, latency: Number((spec.openaiMs + Math.sin(i * 0.6) * 3.8).toFixed(1)), loss: 0 },
   ])
   const en = isEnglishDemo()
@@ -520,8 +627,8 @@ export function buildDemoNodeHistory(nodeId: number, hours: number) {
     ping,
     step,
     probes: en
-      ? { "1": "Shanghai CT", "2": "Guangzhou CU", "3": "Shenzhen CM", "4": "Home Broadband", "5": "OpenAI API" }
-      : { "1": "上海电信", "2": "广州联通", "3": "深圳移动", "4": "家里宽带直连", "5": "OpenAI 响应" },
-    loss: { "1": 0, "2": 0, "3": 0, "4": 0, "5": 0 },
+      ? { "1": "Shanghai CT", "2": "Guangzhou CU", "3": "Shenzhen CM", "4": "Home Direct", "7": "Relay→Landing", "5": "OpenAI API" }
+      : { "1": "上海电信", "2": "广州联通", "3": "深圳移动", "4": "家里宽带直连", "7": "中转→落地", "5": "OpenAI 响应" },
+    loss: { "1": 0, "2": 0, "3": 0, "4": 0, "7": 0, "5": 0 },
   }
 }

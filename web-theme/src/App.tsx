@@ -81,7 +81,7 @@ import {
   type CardRectSnapshot,
   type HoverPopoverLayout,
 } from "@/lib/hoverIntent"
-import { isDemoShowcaseHost } from "@/lib/demoPreviewNodes"
+import { isDemoShowcaseHost, localizeDemoNodes } from "@/lib/demoPreviewNodes"
 import { useI18n } from "@/lib/i18n"
 
 type ThemePref = "light" | "dark" | "system"
@@ -750,7 +750,11 @@ export function App() {
     },
     [setThemePref],
   )
-  const { nodes, incidents, error, closed, lastSyncedAt, syncDegraded, retryNow } = useNodes(!statusSlug)
+  const { nodes: rawNodes, incidents, error, closed, lastSyncedAt, syncDegraded, retryNow } = useNodes(!statusSlug)
+  const nodes = useMemo(
+    () => (rawNodes && isDemoHost ? localizeDemoNodes(rawNodes, lang.startsWith("en")) : rawNodes),
+    [rawNodes, isDemoHost, lang],
+  )
 
   // Inject sanitized admin custom CSS cleanly via `<style id="leeprobe-custom-css">`
   useEffect(() => {
@@ -826,7 +830,7 @@ export function App() {
       window.clearInterval(timer)
       document.removeEventListener("visibilitychange", onVis)
     }
-  }, [statusSlug, closed, probeStripBars])
+  }, [statusSlug, closed, probeStripBars, lang])
 
   // Lazy-loaded chunks (zero entry-bundle overhead)
   const [DetailComp, setDetailComp] = useState<ComponentType<DetailProps> | null>(null)

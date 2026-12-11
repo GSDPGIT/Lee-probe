@@ -2,6 +2,7 @@ import { useState } from "preact/hooks"
 import type { FocusProbeItem, PublicPushMonitor } from "@/lib/api"
 import type { PlaceholderColor, ProbePlaceholderConfig } from "@/lib/config"
 import { cn } from "@/lib/cn"
+import { useI18n } from "@/lib/i18n"
 
 type StripBar = {
   ts: number | null
@@ -116,7 +117,7 @@ function padBars(raw: StripBar[], slots: number): StripBar[] {
   return [...empty, ...sliced]
 }
 
-function SingleProbeStrip({ strip }: { strip: NormalizedStrip }) {
+function SingleProbeStrip({ strip, isEn }: { strip: NormalizedStrip; isEn: boolean }) {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null)
 
   const maxMs = strip.bars.reduce((hi, b) => (b.ok && b.ms !== null ? Math.max(hi, b.ms) : hi), 0)
@@ -147,7 +148,7 @@ function SingleProbeStrip({ strip }: { strip: NormalizedStrip }) {
           <div className="tnum flex items-center justify-between gap-2.5 whitespace-nowrap">
             <span className="text-muted-foreground">{HHMMSS.format(toMsTs(hovered.ts))}</span>
             <span className={cn("font-semibold", hovered.ok ? latencyToneText(hovered.ms, false) : "text-danger")}>
-              {hovered.ok ? (hovered.ms !== null ? `${Math.round(hovered.ms)} ms` : "正常") : "请求失败"}
+              {hovered.ok ? (hovered.ms !== null ? `${Math.round(hovered.ms)} ms` : (isEn ? "OK" : "正常")) : (isEn ? "Failed" : "请求失败")}
             </span>
           </div>
           {hovered.msg && (
@@ -179,13 +180,13 @@ function SingleProbeStrip({ strip }: { strip: NormalizedStrip }) {
           </span>
           <span className={cn("shrink-0 font-semibold", latencyToneText(strip.latestMs, strip.stale, strip.down))}>
             {strip.down
-              ? "失败"
+              ? (isEn ? "Fail" : "失败")
               : strip.stale
-                ? "已过期"
+                ? (isEn ? "Stale" : "已过期")
                 : strip.latestMs !== null
                   ? `${Math.round(strip.latestMs)} ms`
                   : strip.bars.some((b) => b.ts !== null && b.ok)
-                    ? "正常"
+                    ? (isEn ? "OK" : "正常")
                     : "—"}
           </span>
         </div>
@@ -329,6 +330,8 @@ export function FocusProbeStrip({
   placeholder?: ProbePlaceholderConfig
   className?: string
 }) {
+  const { lang } = useI18n()
+  const isEn = lang.startsWith("en")
   const barSlots = Math.min(60, Math.max(12, Math.round(Number.isFinite(slots) ? slots : 24)))
   const pushBarSlots = Math.min(
     60,
@@ -358,7 +361,7 @@ export function FocusProbeStrip({
         stale: !isDown && (pm.stale || pm.last_status === "pending"),
         down: isDown,
         failRate: computedFailRate,
-        failLabel: "请求失败率",
+        failLabel: isEn ? "Fail" : "请求失败率",
         slots: pushBarSlots,
         bars: padBars(
           samples.map((s) => ({ ts: s.ts, ms: s.ping_ms, ok: s.ok, msg: s.msg })),
@@ -382,7 +385,7 @@ export function FocusProbeStrip({
         stale: false,
         down: latestFailed,
         failRate: Number.isFinite(fp.fail_rate) ? fp.fail_rate : 0,
-        failLabel: fp.kind === "http" ? "请求失败率" : "丢包率",
+        failLabel: fp.kind === "http" ? (isEn ? "Fail" : "请求失败率") : (isEn ? "Loss" : "丢包率"),
         slots: barSlots,
         bars: padBars(
           bars.map((b) => ({ ts: b.ts, ms: b.ms, ok: b.ok })),
@@ -400,7 +403,7 @@ export function FocusProbeStrip({
   return (
     <div className={cn("space-y-2", className ?? "mt-3 border-t border-border/70 pt-2.5")}>
       {strips.map((strip) => (
-        <SingleProbeStrip key={strip.key} strip={strip} />
+        <SingleProbeStrip key={strip.key} strip={strip} isEn={isEn} />
       ))}
       {showPlaceholder && placeholder && (
         <PlaceholderProbeStrip
