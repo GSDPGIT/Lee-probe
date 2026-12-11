@@ -1608,61 +1608,159 @@ export const StudioNodeCard = memo(function StudioNodeCard({
     )
   }
 
-  // #788 mclaren-mono-2col (McLaren Monocoque 2-col light cobalt left structural spine)
+  // #788 Apple Silicon M4 Die-Bento 2-col (anodized silver / obsidian keynote titanium aesthetic)
   if (skin.arch === "mclaren-mono-2col") {
+    const m4Shadow = skin.dark
+      ? "inset 0 1px 0 rgba(255,255,255,0.18), 0 22px 54px -28px rgba(0,0,0,0.92)"
+      : "inset 0 1px 0 rgba(255,255,255,0.98), 0 2px 6px rgba(15,23,42,0.04), 0 22px 48px -28px rgba(15,23,42,0.16)"
+    const metalGrad = skin.dark
+      ? "linear-gradient(180deg, #ffffff 0%, #d2d6e0 58%, #7c8394 100%)"
+      : "linear-gradient(180deg, #111318 0%, #3d4350 70%, #6c7382 100%)"
+    const waferDot = skin.dark ? "rgba(255,255,255,0.075)" : "rgba(15,23,42,0.065)"
+
     return (
       <article
         {...interactiveProps}
-        style={{ ...cardStyle, borderRadius: "12px", borderLeft: `3px solid ${skin.accent}` }}
-        className="group relative grid flex-1 min-w-0 cursor-pointer grid-cols-1 items-center gap-4 p-[18px] select-none transition-transform duration-150 hover:-translate-y-0.5 md:grid-cols-[0.95fr_1.25fr]"
+        style={{
+          ...cardStyle,
+          borderRadius: "22px",
+          boxShadow: m4Shadow,
+        }}
+        className="group relative grid flex-1 min-w-0 cursor-pointer grid-cols-1 items-center gap-5 overflow-hidden p-5 select-none transition-all duration-300 hover:-translate-y-0.5 md:grid-cols-[1.02fr_1.18fr]"
       >
-        <div className="flex flex-col gap-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="tnum truncate text-[14.5px] font-bold tracking-wide" style={{ color: skin.fg }}>{node.name}</h3>
+        {/* Subtle Apple Silicon wafer dot-matrix accent in top-right corner */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute top-0 right-0 h-28 w-40"
+          style={{
+            backgroundImage: `radial-gradient(${waferDot} 1.2px, transparent 1.2px)`,
+            backgroundSize: "10px 10px",
+            WebkitMaskImage: "radial-gradient(circle at 100% 0%, #000 18%, transparent 74%)",
+            maskImage: "radial-gradient(circle at 100% 0%, #000 18%, transparent 74%)",
+          }}
+        />
+
+        <div className="relative z-10 flex flex-col gap-3">
+          {/* Header: Flag + SF Pro Title + Live Status Pill */}
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <CountryFlag code={node.country} />
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <h3
+                    className="truncate text-[14.5px] font-semibold tracking-[-0.02em]"
+                    style={{ color: skin.fg }}
+                  >
+                    {node.name}
+                  </h3>
+                  {m?.temp && <TempBadge temp={m.temp} />}
+                </div>
+                <div className="tnum mt-0.5 flex items-center gap-1.5 text-[10.5px]" style={{ color: skin.muted }}>
+                  <span>{node.os ? distroShort(node.os) : (isEn ? "Pending" : "等待上报")}</span>
+                  <span className="opacity-40">·</span>
+                  <span>{node.cpu_cores}C</span>
+                  <span className="opacity-40">·</span>
+                  <span>{isEn ? "Mo" : "月"} {compactBytes(mUsed, base)}</span>
+                </div>
+              </div>
+            </div>
+
             <div className="flex shrink-0 items-center gap-1">
               {shareBtn}
-              <span className="tnum text-[9px] font-extrabold tracking-wider" style={{ color: skin.accent }}>
-                MONO · {isoCode}
+              <span
+                className="tnum inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10px] font-semibold"
+                style={{
+                  backgroundColor: `rgba(${statusRgb},0.12)`,
+                  color: statusColor,
+                  border: `1px solid rgba(${statusRgb},0.26)`,
+                }}
+              >
+                <span className="size-1.5 rounded-full" style={{ backgroundColor: statusColor }} />
+                {uptimeText}
               </span>
             </div>
           </div>
-          <div className="flex items-baseline justify-between">
-            <span
-              className="tnum text-[26px] font-extrabold leading-none"
-              style={{
-                backgroundImage: `linear-gradient(135deg, ${skin.fg} 0%, ${skin.accent} 100%)`,
-                WebkitBackgroundClip: "text",
-                backgroundClip: "text",
-                color: "transparent",
-              }}
-            >
-              {remainPct !== null ? `${remainPct}%` : "—"}
-            </span>
-            <span className="tnum text-[9.5px] font-semibold" style={{ color: statusColor }}>
-              {uptimeText}
-            </span>
+
+          {/* Brushed Metallic Hero Quota Readout + Live Bandwidth */}
+          <div className="flex items-end justify-between gap-3 pt-0.5">
+            <div>
+              <div
+                className="font-mono text-[9.5px] font-semibold uppercase tracking-[0.08em]"
+                style={{ color: skin.muted }}
+              >
+                {node.traffic_limit > 0
+                  ? (isEn ? "QUOTA RESERVE" : "月流量余量")
+                  : (isEn ? "HEADROOM" : "算力余量")}
+              </div>
+              <div
+                className="tnum mt-0.5 text-[30px] font-bold leading-none tracking-[-0.04em]"
+                style={{
+                  backgroundImage: metalGrad,
+                  WebkitBackgroundClip: "text",
+                  backgroundClip: "text",
+                  color: "transparent",
+                }}
+              >
+                {remainPct !== null ? `${remainPct}%` : "—"}
+              </div>
+            </div>
+            <div className="tnum flex flex-col items-end gap-0.5 text-[10.5px] font-medium" style={{ color: skin.muted }}>
+              <span style={{ color: skin.okHex }}>↓ {m ? rate(m.net_rx) : "—"}</span>
+              <span>↑ {m ? rate(m.net_tx) : "—"}</span>
+            </div>
           </div>
-          <div className={cn("tnum grid grid-cols-3 gap-1.5 text-[9.6px]", isDown && "opacity-35 blur-[2px]")}>
-            <div className="rounded-[4px] px-2 py-1" style={{ backgroundColor: skin.subBg }}>
-              <span style={{ color: skin.muted }}>C </span><strong>{cpuPct !== null ? `${Math.round(cpuPct)}%` : "—"}</strong>
-            </div>
-            <div className="rounded-[4px] px-2 py-1" style={{ backgroundColor: skin.subBg }}>
-              <span style={{ color: skin.muted }}>M </span><strong>{memUsedPct !== null ? `${Math.round(memUsedPct)}%` : "—"}</strong>
-            </div>
-            <div className="rounded-[4px] px-2 py-1" style={{ backgroundColor: skin.subBg }}>
-              <span style={{ color: skin.muted }}>D </span><strong>{diskPct !== null ? `${Math.round(diskPct)}%` : "—"}</strong>
-            </div>
+
+          {/* 3 Machined Anodized Micro-Tiles (CPU / MEM / DISK) */}
+          <div className={cn("tnum grid grid-cols-3 gap-2", isDown && "opacity-35 blur-[2px]")}>
+            {(
+              [
+                ["CPU", cpuPct, skin.okHex],
+                [isEn ? "MEM" : "内存", memUsedPct, skin.accent],
+                [isEn ? "DISK" : "磁盘", diskPct, skin.dark ? "#a78bfa" : "#6366f1"],
+              ] as [string, number | null, string][]
+            ).map(([label, val, fill]) => (
+              <div
+                key={label}
+                className="rounded-[12px] px-2.5 py-2"
+                style={{
+                  backgroundColor: skin.subBg,
+                  border: `1px solid ${skin.rowBorder}`,
+                }}
+              >
+                <div className="flex items-baseline justify-between gap-1">
+                  <span className="font-mono text-[9.5px] font-medium" style={{ color: skin.muted }}>
+                    {label}
+                  </span>
+                  <strong className="text-[12.5px] font-semibold tracking-[-0.02em]" style={{ color: skin.fg }}>
+                    {val !== null ? `${Math.round(val)}%` : "—"}
+                  </strong>
+                </div>
+                <div
+                  className="mt-1.5 h-[3.5px] w-full overflow-hidden rounded-full"
+                  style={{ backgroundColor: skin.trackBg }}
+                >
+                  <div
+                    className="h-full rounded-full transition-all duration-300"
+                    style={{ width: `${Math.max(4, val ?? 0)}%`, backgroundColor: fill }}
+                  />
+                </div>
+              </div>
+            ))}
           </div>
+
           <RemarkPills node={node} />
           {routeUnlockBlock}
           {quietAtelierFoot}
         </div>
+
+        {/* Right Telemetry Die Module */}
         <div
-          className={cn("min-w-0 md:border-l md:pl-4", isDown && "opacity-35 blur-[2px]")}
+          className={cn("relative z-10 min-w-0 md:border-l md:pl-5", isDown && "opacity-35 blur-[2px]")}
           style={{ borderColor: skin.rowBorder }}
         >
           {renderTripleTelemetry()}
         </div>
+
         {offlineOverlay}
       </article>
     )
