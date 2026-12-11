@@ -84,7 +84,7 @@
   --color-warn: var(--warn);
   --color-danger: var(--danger);
   --color-bar-track: var(--bar-track);
-  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+  --font-sans: "SF Pro Display", "SF Pro Text", "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "HarmonyOS Sans SC", "Hiragino Sans GB", "Microsoft YaHei UI", system-ui, sans-serif;
 }
 
 @layer base {
@@ -94,8 +94,13 @@
   html {
     scrollbar-gutter: stable;
     font-family: var(--font-sans);
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    text-rendering: optimizeLegibility;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+  }
+  h1, h2, h3, h4 {
+    letter-spacing: -0.02em;
   }
   body {
     @apply bg-background text-foreground selection:bg-brand/20 selection:text-foreground;
@@ -122,18 +127,20 @@
 }
 
 .surface-hover {
-  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms ease, box-shadow 180ms ease;
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), border-color 220ms ease, box-shadow 220ms ease, background-color 220ms ease;
 }
 
 .surface-hover:hover {
   transform: translateY(-1.5px);
-  border-color: color-mix(in oklab, var(--brand) 40%, var(--border));
-  box-shadow: 0 4px 14px oklch(0 0 0 / 0.05), 0 1px 3px oklch(0 0 0 / 0.04);
+  border-color: color-mix(in oklab, var(--brand) 48%, var(--border));
+  background-color: color-mix(in oklab, var(--card) 94%, var(--brand) 6%);
+  box-shadow: 0 8px 24px -10px color-mix(in oklab, var(--brand) 28%, transparent), 0 1px 3px oklch(0 0 0 / 0.05);
 }
 
 .dark .surface-hover:hover {
-  border-color: color-mix(in oklab, var(--brand) 44%, oklch(1 0 0 / 0.14));
-  box-shadow: inset 0 1px 0 0 oklch(1 0 0 / 0.09), 0 8px 24px oklch(0 0 0 / 0.35), 0 0 0 1px color-mix(in oklab, var(--brand) 16%, transparent);
+  border-color: color-mix(in oklab, var(--brand) 52%, oklch(1 0 0 / 0.16));
+  background-color: color-mix(in oklab, var(--card) 92%, var(--brand) 8%);
+  box-shadow: inset 0 1px 0 0 oklch(1 0 0 / 0.11), 0 12px 30px -10px oklch(0 0 0 / 0.48), 0 0 0 1px color-mix(in oklab, var(--brand) 24%, transparent);
 }
 
 /* Subtle emerald breathing indicator for online nodes */
@@ -1671,16 +1678,20 @@
 }
 
 /* ============================================================================
- * Per-Theme Signature Cursor-Reactive Micro-Interactions (120Hz GPU CSS vars)
- * Zero React re-renders; active on fine pointer devices; respects reduced-motion.
+ * Per-Theme Signature Cursor-Reactive Color Wash & Micro-Interactions (120Hz)
+ * Visible card color shift + glowing border + distinct per-skin cursor motion.
  * ============================================================================ */
 @media (hover: hover) and (pointer: fine) {
   [data-skin-fx] {
     isolation: isolate;
     will-change: transform;
+    transition:
+      transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+      border-color 220ms ease,
+      box-shadow 260ms cubic-bezier(0.22, 1, 0.36, 1) !important;
   }
 
-  /* ::before = 1px specular border-tracking ring; ::after = surface cursor FX layer */
+  /* ::before = 1.5px specular cursor border glow; ::after = visible card color-wash spotlight */
   [data-skin-fx]::before,
   [data-skin-fx]::after {
     content: "";
@@ -1693,7 +1704,7 @@
   }
 
   [data-skin-fx]::before {
-    padding: 1px;
+    padding: 1.5px;
     z-index: 20;
     -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
     -webkit-mask-composite: xor;
@@ -1710,108 +1721,145 @@
     opacity: 1;
   }
 
-  /* 1. s317 (精密刻度 · 默认): Soft Cursor Spotlight + Precision Border Tracking */
+  /* 1. s317 (精密刻度): Cobalt Blue Cursor Color Wash + Glowing Border */
+  [data-skin-fx="s317"]:hover {
+    border-color: rgba(3, 105, 161, 0.42) !important;
+    box-shadow: 0 14px 34px -12px rgba(3, 105, 161, 0.22), 0 0 0 1px rgba(3, 105, 161, 0.14) !important;
+  }
+  [data-skin-fx="s317"][data-skin-tone="dark"]:hover {
+    border-color: rgba(56, 189, 248, 0.48) !important;
+    box-shadow: inset 0 1px 0 rgba(186, 230, 253, 0.18), 0 18px 40px -12px rgba(14, 165, 233, 0.28) !important;
+  }
   [data-skin-fx="s317"]::before {
     background: radial-gradient(
-      260px circle at var(--mx, 50%) var(--my, 50%),
-      rgba(var(--fx-rgb, 3, 105, 161), 0.55),
+      320px circle at var(--mx, 50%) var(--my, 50%),
+      rgba(2, 132, 199, 0.85),
       transparent 70%
     );
   }
   [data-skin-fx="s317"]::after {
-    background: radial-gradient(
-      340px circle at var(--mx, 50%) var(--my, 50%),
-      rgba(var(--fx-rgb, 3, 105, 161), 0.085),
-      transparent 65%
-    );
+    background:
+      radial-gradient(
+        420px circle at var(--mx, 50%) var(--my, 50%),
+        rgba(37, 99, 235, 0.16),
+        rgba(14, 165, 233, 0.08) 46%,
+        transparent 72%
+      ),
+      linear-gradient(180deg, rgba(37, 99, 235, 0.045), rgba(14, 165, 233, 0.02));
   }
   [data-skin-fx="s317"][data-skin-tone="dark"]::after {
-    background: radial-gradient(
-      340px circle at var(--mx, 50%) var(--my, 50%),
-      rgba(var(--fx-rgb, 56, 189, 248), 0.13),
-      transparent 65%
-    );
+    background:
+      radial-gradient(
+        420px circle at var(--mx, 50%) var(--my, 50%),
+        rgba(56, 189, 248, 0.22),
+        rgba(14, 165, 233, 0.09) 48%,
+        transparent 72%
+      ),
+      linear-gradient(180deg, rgba(56, 189, 248, 0.06), transparent);
   }
 
-  /* 2. s788 (Apple Silicon M4 · 苹果矩阵): 3D Anodized Tilt + Specular Bevel + Silicon Key-Light */
-  [data-skin-fx="s788"] {
-    transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 260ms cubic-bezier(0.22, 1, 0.36, 1);
-  }
+  /* 2. s788 (Silicon M4): Apple Blue-Titanium Wash + 3D Anodized Tilt + Specular Bevel */
   [data-skin-fx="s788"]:hover {
-    transform: perspective(1000px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg)) translateY(-2px);
+    transform: perspective(1000px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg)) translateY(-3px);
+    border-color: rgba(0, 113, 227, 0.44) !important;
+    box-shadow: 0 22px 48px -18px rgba(0, 113, 227, 0.26), 0 0 0 1px rgba(0, 113, 227, 0.16) !important;
+  }
+  [data-skin-fx="s788"][data-skin-tone="dark"]:hover {
+    border-color: rgba(94, 156, 255, 0.52) !important;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 24px 52px -16px rgba(94, 156, 255, 0.30) !important;
   }
   [data-skin-fx="s788"]::before {
     background: radial-gradient(
-      320px circle at var(--mx, 50%) var(--my, 0%),
-      rgba(var(--fx-rgb, 0, 113, 227), 0.72),
-      rgba(255, 255, 255, 0.28) 42%,
-      transparent 72%
+      360px circle at var(--mx, 50%) var(--my, 0%),
+      rgba(0, 113, 227, 0.90),
+      rgba(94, 156, 255, 0.42) 45%,
+      transparent 74%
     );
   }
   [data-skin-fx="s788"]::after {
-    background: radial-gradient(
-      420px circle at var(--mx, 50%) var(--my, 0%),
-      rgba(var(--fx-rgb, 0, 113, 227), 0.11),
-      transparent 62%
-    );
+    background:
+      radial-gradient(
+        460px circle at var(--mx, 50%) var(--my, 0%),
+        rgba(0, 113, 227, 0.17),
+        rgba(56, 189, 248, 0.07) 48%,
+        transparent 72%
+      ),
+      linear-gradient(180deg, rgba(0, 113, 227, 0.04), transparent);
   }
   [data-skin-fx="s788"][data-skin-tone="dark"]::after {
-    background: radial-gradient(
-      440px circle at var(--mx, 50%) var(--my, 0%),
-      rgba(var(--fx-rgb, 94, 156, 255), 0.16),
-      transparent 62%
-    );
+    background:
+      radial-gradient(
+        460px circle at var(--mx, 50%) var(--my, 0%),
+        rgba(94, 156, 255, 0.24),
+        rgba(48, 209, 88, 0.08) 52%,
+        transparent 74%
+      ),
+      linear-gradient(180deg, rgba(94, 156, 255, 0.06), transparent);
   }
 
-  /* 3. s516 (Flighty 航电 · 登机牌): Avionics Radar Sweep + Heading Beacon Rim */
+  /* 3. s516 (Flighty 航电): Emerald Avionics Radar Wash + Sweep Beam */
+  [data-skin-fx="s516"]:hover {
+    border-color: rgba(16, 185, 129, 0.48) !important;
+    box-shadow: 0 16px 38px -12px rgba(16, 185, 129, 0.24), 0 0 0 1px rgba(52, 211, 153, 0.18) !important;
+  }
   [data-skin-fx="s516"]::before {
     background: radial-gradient(
-      240px circle at var(--mx, 50%) var(--my, 50%),
-      rgba(var(--fx-ok-rgb, 52, 211, 153), 0.65),
-      transparent 68%
+      300px circle at var(--mx, 50%) var(--my, 50%),
+      rgba(52, 211, 153, 0.88),
+      transparent 70%
     );
   }
   [data-skin-fx="s516"]::after {
     background:
       linear-gradient(
         180deg,
-        transparent calc(var(--mpy, 50%) - 14px),
-        rgba(var(--fx-ok-rgb, 52, 211, 153), 0.09) var(--mpy, 50%),
-        transparent calc(var(--mpy, 50%) + 14px)
+        transparent calc(var(--mpy, 50%) - 18px),
+        rgba(52, 211, 153, 0.16) var(--mpy, 50%),
+        transparent calc(var(--mpy, 50%) + 18px)
       ),
       radial-gradient(
-        260px circle at var(--mx, 50%) var(--my, 50%),
-        rgba(var(--fx-ok-rgb, 52, 211, 153), 0.10),
-        transparent 66%
-      );
+        380px circle at var(--mx, 50%) var(--my, 50%),
+        rgba(16, 185, 129, 0.19),
+        transparent 68%
+      ),
+      linear-gradient(180deg, rgba(16, 185, 129, 0.05), transparent);
   }
 
-  /* 4. s06 (冰川琉璃 · 四圆环): Dual-Tone Glacier Prism Refraction */
+  /* 4. s06 (冰川琉璃): Dual-Tone Glacier Aurora Prism Wash */
+  [data-skin-fx="s06"]:hover {
+    border-color: rgba(14, 165, 233, 0.44) !important;
+    box-shadow: 0 16px 36px -12px rgba(14, 165, 233, 0.22), 0 0 0 1px rgba(16, 185, 129, 0.16) !important;
+  }
   [data-skin-fx="s06"]::before {
     background: conic-gradient(
       from 140deg at var(--mpx, 50%) var(--mpy, 50%),
-      rgba(56, 189, 248, 0.55),
-      rgba(16, 185, 129, 0.48),
-      rgba(129, 140, 248, 0.45),
-      rgba(56, 189, 248, 0.55)
+      rgba(56, 189, 248, 0.82),
+      rgba(16, 185, 129, 0.72),
+      rgba(129, 140, 248, 0.68),
+      rgba(56, 189, 248, 0.82)
     );
   }
   [data-skin-fx="s06"]::after {
     background:
       radial-gradient(
-        260px circle at var(--mx, 50%) var(--my, 50%),
-        rgba(56, 189, 248, 0.13),
-        rgba(16, 185, 129, 0.06) 44%,
-        transparent 72%
-      );
+        400px circle at var(--mx, 50%) var(--my, 50%),
+        rgba(56, 189, 248, 0.19),
+        rgba(16, 185, 129, 0.11) 46%,
+        transparent 74%
+      ),
+      linear-gradient(135deg, rgba(56, 189, 248, 0.045), rgba(16, 185, 129, 0.04));
   }
 
-  /* 5. s94 (Matrix 终端 · 极客三列): CRT Precision Crosshair + Cursor Lock */
+  /* 5. s94 (Matrix 终端): Phosphor Emerald Bloom + CRT Crosshair */
+  [data-skin-fx="s94"]:hover {
+    border-color: rgba(52, 211, 153, 0.52) !important;
+    box-shadow: 0 14px 36px -12px rgba(16, 185, 129, 0.26), 0 0 0 1px rgba(52, 211, 153, 0.20) !important;
+  }
   [data-skin-fx="s94"]::before {
     background: radial-gradient(
-      180px circle at var(--mx, 50%) var(--my, 50%),
-      rgba(var(--fx-ok-rgb, 52, 211, 153), 0.72),
-      transparent 70%
+      240px circle at var(--mx, 50%) var(--my, 50%),
+      rgba(52, 211, 153, 0.90),
+      transparent 72%
     );
   }
   [data-skin-fx="s94"]::after {
@@ -1819,84 +1867,117 @@
       linear-gradient(
         90deg,
         transparent calc(var(--mx, 50%) - 1px),
-        rgba(var(--fx-rgb, 148, 163, 184), 0.16) var(--mx, 50%),
+        rgba(52, 211, 153, 0.22) var(--mx, 50%),
         transparent calc(var(--mx, 50%) + 1px)
       ),
       linear-gradient(
         180deg,
         transparent calc(var(--my, 50%) - 1px),
-        rgba(var(--fx-rgb, 148, 163, 184), 0.16) var(--my, 50%),
+        rgba(52, 211, 153, 0.22) var(--my, 50%),
         transparent calc(var(--my, 50%) + 1px)
       ),
       radial-gradient(
-        160px circle at var(--mx, 50%) var(--my, 50%),
-        rgba(var(--fx-ok-rgb, 52, 211, 153), 0.10),
+        340px circle at var(--mx, 50%) var(--my, 50%),
+        rgba(16, 185, 129, 0.18),
         transparent 72%
-      );
+      ),
+      linear-gradient(180deg, rgba(16, 185, 129, 0.05), transparent);
   }
 
-  /* 6. s256 (冰川紧凑 · 四列全览): Crisp Ice-Blue Rim Focus + Top Highlight Bar */
+  /* 6. s256 (冰川紧凑): Crisp Cyan Color Wash + Sliding Top Accent Bar */
+  [data-skin-fx="s256"]:hover {
+    border-color: rgba(2, 132, 199, 0.45) !important;
+    box-shadow: 0 12px 30px -10px rgba(2, 132, 199, 0.24), 0 0 0 1px rgba(56, 189, 248, 0.18) !important;
+  }
   [data-skin-fx="s256"]::before {
     background: radial-gradient(
-      210px circle at var(--mx, 50%) var(--my, 50%),
-      rgba(var(--fx-rgb, 2, 132, 199), 0.68),
+      280px circle at var(--mx, 50%) var(--my, 50%),
+      rgba(14, 165, 233, 0.88),
       transparent 72%
     );
   }
   [data-skin-fx="s256"]::after {
-    background: linear-gradient(
-      90deg,
-      transparent calc(var(--mpx, 50%) - 26%),
-      rgba(var(--fx-rgb, 2, 132, 199), 0.12) var(--mpx, 50%),
-      transparent calc(var(--mpx, 50%) + 26%)
-    );
-    height: 3px;
-    bottom: auto;
+    background:
+      linear-gradient(
+        90deg,
+        transparent calc(var(--mpx, 50%) - 30%),
+        rgba(14, 165, 233, 0.72) var(--mpx, 50%),
+        transparent calc(var(--mpx, 50%) + 30%)
+      ) top / 100% 3px no-repeat,
+      radial-gradient(
+        340px circle at var(--mx, 50%) var(--my, 50%),
+        rgba(2, 132, 199, 0.18),
+        transparent 70%
+      ),
+      linear-gradient(180deg, rgba(14, 165, 233, 0.05), transparent);
   }
 
-  /* 7. s356 (钛银分舱 · 左右横卡): Brushed Titanium Diagonal Specular Sheen */
+  /* 7. s356 (钛银分舱): Ice-Titanium Diagonal Sheen + Cool Steel Wash */
+  [data-skin-fx="s356"]:hover {
+    border-color: rgba(125, 211, 252, 0.48) !important;
+    box-shadow: 0 18px 42px -14px rgba(56, 189, 248, 0.24), 0 0 0 1px rgba(125, 211, 252, 0.18) !important;
+  }
   [data-skin-fx="s356"]::before {
     background: radial-gradient(
-      280px circle at var(--mx, 50%) var(--my, 50%),
-      rgba(226, 232, 240, 0.58),
-      rgba(var(--fx-rgb, 125, 211, 252), 0.32) 45%,
+      340px circle at var(--mx, 50%) var(--my, 50%),
+      rgba(226, 232, 240, 0.80),
+      rgba(125, 211, 252, 0.55) 45%,
       transparent 72%
     );
   }
   [data-skin-fx="s356"]::after {
-    background: linear-gradient(
-      115deg,
-      transparent calc(var(--mpx, 50%) - 22%),
-      rgba(255, 255, 255, 0.085) calc(var(--mpx, 50%) - 4%),
-      rgba(var(--fx-rgb, 125, 211, 252), 0.13) var(--mpx, 50%),
-      rgba(255, 255, 255, 0.06) calc(var(--mpx, 50%) + 5%),
-      transparent calc(var(--mpx, 50%) + 24%)
-    );
+    background:
+      linear-gradient(
+        115deg,
+        transparent calc(var(--mpx, 50%) - 24%),
+        rgba(255, 255, 255, 0.11) calc(var(--mpx, 50%) - 4%),
+        rgba(56, 189, 248, 0.20) var(--mpx, 50%),
+        rgba(255, 255, 255, 0.08) calc(var(--mpx, 50%) + 6%),
+        transparent calc(var(--mpx, 50%) + 26%)
+      ),
+      radial-gradient(
+        420px circle at var(--mx, 50%) var(--my, 50%),
+        rgba(56, 189, 248, 0.16),
+        transparent 70%
+      );
   }
   [data-skin-fx="s356"][data-skin-tone="light"]::after {
-    background: linear-gradient(
-      115deg,
-      transparent calc(var(--mpx, 50%) - 22%),
-      rgba(var(--fx-rgb, 2, 132, 199), 0.09) var(--mpx, 50%),
-      transparent calc(var(--mpx, 50%) + 24%)
-    );
+    background:
+      linear-gradient(
+        115deg,
+        transparent calc(var(--mpx, 50%) - 24%),
+        rgba(37, 99, 235, 0.16) var(--mpx, 50%),
+        transparent calc(var(--mpx, 50%) + 26%)
+      ),
+      radial-gradient(
+        420px circle at var(--mx, 50%) var(--my, 50%),
+        rgba(37, 99, 235, 0.14),
+        transparent 70%
+      );
   }
 
-  /* 8. s374 (石墨宽行 · 单列全览): Horizon X-Axis Glide Beam */
+  /* 8. s374 (石墨宽行): Horizon X-Axis Glide Wash + Emerald Beacon */
+  [data-skin-fx="s374"]:hover {
+    border-color: rgba(52, 211, 153, 0.45) !important;
+    box-shadow: 0 14px 34px -12px rgba(16, 185, 129, 0.22), 0 0 0 1px rgba(56, 189, 248, 0.14) !important;
+  }
   [data-skin-fx="s374"]::before {
     background: linear-gradient(
       90deg,
-      transparent calc(var(--mpx, 50%) - 20%),
-      rgba(var(--fx-ok-rgb, 52, 211, 153), 0.65) var(--mpx, 50%),
-      transparent calc(var(--mpx, 50%) + 20%)
+      transparent calc(var(--mpx, 50%) - 22%),
+      rgba(52, 211, 153, 0.85) var(--mpx, 50%),
+      transparent calc(var(--mpx, 50%) + 22%)
     );
   }
   [data-skin-fx="s374"]::after {
-    background: radial-gradient(
-      520px 140px ellipse at var(--mx, 50%) 50%,
-      rgba(var(--fx-rgb, 125, 211, 252), 0.11),
-      transparent 70%
-    );
+    background:
+      radial-gradient(
+        560px 180px ellipse at var(--mx, 50%) 50%,
+        rgba(56, 189, 248, 0.19),
+        rgba(52, 211, 153, 0.10) 48%,
+        transparent 74%
+      ),
+      linear-gradient(90deg, rgba(52, 211, 153, 0.045), transparent 60%);
   }
 }
 

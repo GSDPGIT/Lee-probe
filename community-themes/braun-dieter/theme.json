@@ -1,0 +1,9 @@
+{
+  "id": "braun-dieter",
+  "name": "Braun Dieter",
+  "version": "1.1.0",
+  "author": "@atelier-ram",
+  "description": "Dieter Rams inspired anodized aluminum instrument panel with iconic Braun signal orange LEDs.",
+  "entry": "index.html",
+  "license": "MIT"
+}

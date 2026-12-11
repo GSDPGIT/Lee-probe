@@ -255,9 +255,14 @@ function useTriTheme() {
     if (urlStudio) return urlStudio.defaultDark ? "dark" : "light"
     try {
       const v = localStorage.getItem("theme")
-      return v === "light" || v === "dark" ? v : "system"
+      if (v === "light" || v === "dark") return v
+      // Honor saved skin's signature default tone (4 light / 4 dark) when no explicit light/dark override is set
+      const savedLayout = localStorage.getItem("lp_layout")
+      const savedStudio = savedLayout ? getStudioSkin(savedLayout) : null
+      if (savedStudio) return savedStudio.defaultDark ? "dark" : "light"
+      return "light"
     } catch {
-      return "system"
+      return "light"
     }
   })
 
@@ -455,10 +460,11 @@ function SkinDrawerTrigger({
   open: boolean
   onToggle: () => void
 }) {
-  const { t } = useI18n()
+  const { lang, t } = useI18n()
+  const isEn = lang.startsWith("en")
   const activeStudio = getStudioSkin(activeLayout) ?? STUDIO_SKINS[0]
   const btnSwatch: [string, string, string] = activeStudio.swatch
-  const btnTitle = `${t("skinTitle")} · ${activeStudio.shortName}`
+  const btnTitle = `${t("skinTitle")} · ${isEn ? activeStudio.nameEn : activeStudio.shortName}`
 
   return (
     <button
@@ -507,7 +513,8 @@ function SkinDrawerPanel({
   onSelectLayout: (next: LayoutId) => void
   onReset: () => void
 }) {
-  const { t } = useI18n()
+  const { lang, t } = useI18n()
+  const isEn = lang.startsWith("en")
   const [layoutFilter, setLayoutFilter] = useState<"all" | "multi" | "wide">("all")
   const [skinQuery, setSkinQuery] = useState("")
 
@@ -530,7 +537,7 @@ function SkinDrawerPanel({
       if (layoutFilter === "wide" && s.gridMode !== "grid-1") return false
       if (layoutFilter === "multi" && s.gridMode === "grid-1") return false
       if (!q) return true
-      return `${s.name} ${s.shortName} ${s.group} ${s.desc}`.toLowerCase().includes(q)
+      return `${s.name} ${s.shortName} ${s.nameEn} ${s.group} ${s.desc} ${s.descEn}`.toLowerCase().includes(q)
     })
   }, [layoutFilter, skinQuery])
 
@@ -552,7 +559,7 @@ function SkinDrawerPanel({
           />
           <aside
             role="dialog"
-            aria-label="右侧精选皮肤切换栏"
+            aria-label={isEn ? "Curated Theme Switcher" : "右侧精选皮肤切换栏"}
             className="fixed inset-y-0 right-0 z-50 flex h-[100dvh] w-[min(22rem,92vw)] flex-col border-l border-border/80 shadow-[-12px_0_32px_rgba(0,0,0,0.14)]"
             style={{ backgroundColor: "var(--popover)" }}
           >
@@ -561,10 +568,10 @@ function SkinDrawerPanel({
                 <IconPalette className="size-4 shrink-0 text-brand" />
                 <div className="min-w-0">
                   <div className="truncate text-xs font-bold text-foreground">
-                    精选皮肤 · {CURATED_SKINS.length} 套
+                    {isEn ? `Curated Themes · ${CURATED_SKINS.length}` : `精选皮肤 · ${CURATED_SKINS.length} 套`}
                   </div>
                   <div className="truncate text-[10px] text-muted-foreground">
-                    {activeStudio.shortName}
+                    {isEn ? activeStudio.nameEn : activeStudio.shortName}
                   </div>
                 </div>
               </div>
@@ -572,7 +579,7 @@ function SkinDrawerPanel({
                 <button
                   type="button"
                   onClick={() => stepStudio(-1)}
-                  title="上一套皮肤"
+                  title={isEn ? "Previous theme" : "上一套皮肤"}
                   className="inline-flex h-6 items-center justify-center rounded-md border border-border/70 bg-card/70 px-1.5 text-[11px] text-foreground hover:bg-accent"
                 >
                   ←
@@ -580,7 +587,7 @@ function SkinDrawerPanel({
                 <button
                   type="button"
                   onClick={() => stepStudio(1)}
-                  title="下一套皮肤"
+                  title={isEn ? "Next theme" : "下一套皮肤"}
                   className="inline-flex h-6 items-center justify-center rounded-md border border-border/70 bg-card/70 px-1.5 text-[11px] text-foreground hover:bg-accent"
                 >
                   →
@@ -588,7 +595,7 @@ function SkinDrawerPanel({
                 <button
                   type="button"
                   onClick={() => setOpen(false)}
-                  aria-label="收起皮肤栏"
+                  aria-label={isEn ? "Close theme drawer" : "收起皮肤栏"}
                   className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
                 >
                   <IconX className="size-3.5" />
@@ -601,16 +608,26 @@ function SkinDrawerPanel({
                 type="text"
                 value={skinQuery}
                 onInput={(e) => setSkinQuery((e.target as HTMLInputElement).value)}
-                placeholder="搜索皮肤名称或风格…"
+                placeholder={isEn ? "Search theme name or layout…" : "搜索皮肤名称或风格…"}
                 className="w-full rounded-lg border border-border/70 bg-card/70 px-2.5 py-1.5 text-[11px] text-foreground outline-none placeholder:text-muted-foreground focus:border-brand"
               />
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1 text-[10px]">
                   {(
                     [
-                      ["all", `全部 (${CURATED_SKINS.length})`],
-                      ["multi", `多列卡片 (${CURATED_SKINS.filter((s) => s.gridMode !== "grid-1").length})`],
-                      ["wide", `单列宽行 (${CURATED_SKINS.filter((s) => s.gridMode === "grid-1").length})`],
+                      ["all", isEn ? `All (${CURATED_SKINS.length})` : `全部 (${CURATED_SKINS.length})`],
+                      [
+                        "multi",
+                        isEn
+                          ? `Grid (${CURATED_SKINS.filter((s) => s.gridMode !== "grid-1").length})`
+                          : `多列 (${CURATED_SKINS.filter((s) => s.gridMode !== "grid-1").length})`,
+                      ],
+                      [
+                        "wide",
+                        isEn
+                          ? `Wide (${CURATED_SKINS.filter((s) => s.gridMode === "grid-1").length})`
+                          : `宽行 (${CURATED_SKINS.filter((s) => s.gridMode === "grid-1").length})`,
+                      ],
                     ] as const
                   ).map(([k, lbl]) => (
                     <button
@@ -643,15 +660,17 @@ function SkinDrawerPanel({
             <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2.5">
               <div className="grid grid-cols-1 gap-1.5">
                 {filteredStudios.map((raw) => {
-                  const s = resolveStudioSkin(raw.id, isDark) ?? raw
-                  const selected = activeLayout === s.id
+                  const preview = resolveStudioSkin(raw.id, raw.defaultDark) ?? raw
+                  const selected = activeLayout === raw.id
+                  const displayName = isEn ? raw.nameEn : raw.shortName
+                  const displayDesc = isEn ? raw.descEn : raw.desc
                   return (
                     <button
-                      key={s.id}
+                      key={raw.id}
                       type="button"
                       aria-pressed={selected}
-                      onClick={() => onSelectLayout(s.id)}
-                      title={`${s.name} · ${s.desc}`}
+                      onClick={() => onSelectLayout(raw.id)}
+                      title={`${displayName} · ${displayDesc}`}
                       className={cn(
                         "flex items-center gap-2.5 rounded-lg border px-2.5 py-2 text-left transition-all",
                         selected
@@ -660,24 +679,34 @@ function SkinDrawerPanel({
                       )}
                     >
                       <span
-                        className="flex size-7 shrink-0 items-end justify-center gap-[2px] rounded-md border border-black/10 p-1 dark:border-white/15"
-                        style={{ backgroundColor: s.swatch[0] }}
+                        className="flex size-7 shrink-0 items-end justify-center gap-[2px] rounded-md border border-black/15 p-1 dark:border-white/15"
+                        style={{ backgroundColor: preview.swatch[0] }}
                       >
-                        <span className="h-[42%] w-[2.5px] rounded-full opacity-45" style={{ backgroundColor: s.swatch[1] }} />
-                        <span className="h-[72%] w-[2.5px] rounded-full opacity-80" style={{ backgroundColor: s.swatch[1] }} />
-                        <span className="h-full w-[2.5px] rounded-full" style={{ backgroundColor: s.swatch[2] }} />
+                        <span className="h-[42%] w-[2.5px] rounded-full opacity-50" style={{ backgroundColor: preview.swatch[1] }} />
+                        <span className="h-[72%] w-[2.5px] rounded-full opacity-85" style={{ backgroundColor: preview.swatch[1] }} />
+                        <span className="h-full w-[2.5px] rounded-full" style={{ backgroundColor: preview.swatch[2] }} />
                       </span>
                       <span className="min-w-0 flex-1">
                         <span className="flex items-center gap-1.5">
-                          <span className="truncate text-[11.5px] font-semibold text-foreground">{s.shortName}</span>
-                          {s.id === defaultLayout && (
-                            <span className="shrink-0 rounded-full bg-brand/15 px-1.5 py-px text-[9px] font-semibold text-brand">
-                              默认
+                          <span className="truncate text-[11.5px] font-semibold text-foreground">{displayName}</span>
+                          <span
+                            className={cn(
+                              "shrink-0 rounded-full px-1.5 py-px text-[8.5px] font-medium",
+                              raw.defaultDark
+                                ? "bg-slate-800 text-slate-200 dark:bg-white/12 dark:text-slate-200"
+                                : "bg-sky-500/12 text-sky-700 dark:bg-sky-400/15 dark:text-sky-300",
+                            )}
+                          >
+                            {raw.defaultDark ? (isEn ? "Dark" : "暗") : (isEn ? "Light" : "浅")}
+                          </span>
+                          {raw.id === defaultLayout && (
+                            <span className="shrink-0 rounded-full bg-brand/15 px-1.5 py-px text-[8.5px] font-semibold text-brand">
+                              {isEn ? "Default" : "默认"}
                             </span>
                           )}
                         </span>
                         <span className="block truncate text-[9.5px] text-muted-foreground">
-                          {s.group} · {s.desc}
+                          {displayDesc}
                         </span>
                       </span>
                     </button>
@@ -750,6 +779,27 @@ export function App() {
     },
     [setThemePref],
   )
+
+  // Selecting a curated skin automatically applies its signature default tone (4 light / 4 dark);
+  // visitors can still flip light/dark at any time via the header Sun/Moon button.
+  const handleSelectLayout = useCallback(
+    (nextLayout: LayoutId) => {
+      const studio = getStudioSkin(nextLayout)
+      if (studio) {
+        setThemePref(studio.defaultDark ? "dark" : "light")
+      }
+      selectLayout(nextLayout)
+    },
+    [selectLayout, setThemePref],
+  )
+
+  const handleResetAppearance = useCallback(() => {
+    const studio = getStudioSkin(siteLayout)
+    if (studio) {
+      setThemePref(studio.defaultDark ? "dark" : "light")
+    }
+    resetAppearance()
+  }, [resetAppearance, setThemePref, siteLayout])
   const { nodes: rawNodes, incidents, error, closed, lastSyncedAt, syncDegraded, retryNow } = useNodes(!statusSlug)
   const nodes = useMemo(
     () => (rawNodes && isDemoHost ? localizeDemoNodes(rawNodes, lang.startsWith("en")) : rawNodes),
@@ -2340,8 +2390,8 @@ export function App() {
         defaultLayout={siteLayout}
         isDark={isDarkTheme}
         isCustom={isCustomAppearance}
-        onSelectLayout={selectLayout}
-        onReset={resetAppearance}
+        onSelectLayout={handleSelectLayout}
+        onReset={handleResetAppearance}
       />
 
       {/* Card Hover Quick-Look Customizable Panorama Popover */}

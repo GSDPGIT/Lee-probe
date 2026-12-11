@@ -61,8 +61,10 @@ export type StudioSkinDef = StudioSkinPalette & {
   num: string
   name: string
   shortName: string
+  nameEn: string
   group: string
   desc: string
+  descEn: string
   arch: StudioArch
   telMode: StudioTelMode
   gridMode: StudioGridMode
@@ -80,8 +82,10 @@ type StudioSkinSpec = {
   num: string
   name: string
   shortName: string
+  nameEn?: string
   group: string
   desc: string
+  descEn?: string
   arch: StudioArch
   telMode: StudioTelMode
   gridMode: StudioGridMode
@@ -99,8 +103,10 @@ function makeSkin(spec: StudioSkinSpec): StudioSkinDef {
     num: spec.num,
     name: spec.name,
     shortName: spec.shortName,
+    nameEn: spec.nameEn ?? spec.shortName,
     group: spec.group,
     desc: spec.desc,
+    descEn: spec.descEn ?? spec.desc,
     arch: spec.arch,
     telMode: spec.telMode,
     gridMode: spec.gridMode,
@@ -116,14 +122,16 @@ function makeSkin(spec: StudioSkinSpec): StudioSkinDef {
 }
 
 const SKIN_SPECS: readonly StudioSkinSpec[] = [
-  // 01. 默认主皮肤：精密刻度 · 16 段工程三列
+  // 01. 默认主皮肤：精密刻度（默认浅色）
   {
     id: "s317",
     num: "默认",
-    name: "精密刻度 · 16段工程三列（默认）",
-    shortName: "精密刻度 · 16段工程",
+    name: "精密刻度",
+    shortName: "精密刻度",
+    nameEn: "Precision Scale",
     group: "三列卡片",
     desc: "3列16段精密刻度槽 · 冷静钴蓝工程排版",
+    descEn: "3-col 16-segment precision ticks · cobalt engineering grid",
     arch: "segmented-16",
     telMode: "m1",
     gridMode: "grid-3",
@@ -180,14 +188,16 @@ const SKIN_SPECS: readonly StudioSkinSpec[] = [
     },
   },
 
-  // 02. 冰川琉璃 · 四圆环三列
+  // 02. 冰川琉璃（默认浅色）
   {
     id: "s06",
     num: "圆环",
-    name: "冰川琉璃 · 四圆环三列",
-    shortName: "冰川琉璃 · 四圆环",
+    name: "冰川琉璃",
+    shortName: "冰川琉璃",
+    nameEn: "Glacier Glass",
     group: "三列卡片",
     desc: "3列四圆环仪表胶囊 · 均衡留白卡片",
+    descEn: "3-col 4-ring telemetry gauges · balanced clean cards",
     arch: "capsule-rings",
     telMode: "m4",
     gridMode: "grid-3",
@@ -308,14 +318,16 @@ const SKIN_SPECS: readonly StudioSkinSpec[] = [
     },
   },
 
-  // 04. 冰川紧凑 · 四列一屏全览
+  // 04. 冰川紧凑（默认浅色）
   {
     id: "s256",
     num: "四列",
-    name: "冰川紧凑 · 四列一屏全览",
-    shortName: "冰川紧凑 · 四列全览",
+    name: "冰川紧凑",
+    shortName: "冰川紧凑",
+    nameEn: "Glacier Compact",
     group: "四列高密度",
     desc: "4列高密度一屏全览 · 适配 20+ 节点集群",
+    descEn: "4-col dense overview · built for 20+ server fleets",
     arch: "compact-4col",
     telMode: "m5",
     gridMode: "grid-4",
@@ -436,14 +448,16 @@ const SKIN_SPECS: readonly StudioSkinSpec[] = [
     },
   },
 
-  // 06. Apple Silicon M4 · 芯片矩阵双列
+  // 06. Silicon M4（默认浅色）
   {
     id: "s788",
     num: "M4",
-    name: "Apple Silicon M4 · 芯片矩阵双列",
-    shortName: "Silicon M4 · 苹果矩阵",
+    name: "Silicon M4",
+    shortName: "Silicon M4",
+    nameEn: "Silicon M4",
     group: "双列卡片",
-    desc: "阳极银/深空黑双色 · 22px 芯片倒角、微点阵硅片纹与钛金属指标格",
+    desc: "22px 芯片倒角 · 硅片微点阵与钛金属指标格",
+    descEn: "22px anodized bevel · wafer dot-grid & titanium KPIs",
     arch: "mclaren-mono-2col",
     telMode: "m2",
     gridMode: "grid-2",
@@ -566,14 +580,16 @@ const SKIN_SPECS: readonly StudioSkinSpec[] = [
     },
   },
 
-  // 08. Matrix 终端 · 极客单色三列（默认暗色）
+  // 08. Matrix 终端（默认暗色）
   {
     id: "s94",
     num: "终端",
-    name: "Matrix 终端 · 单色极客三列",
-    shortName: "Matrix 极客终端",
+    name: "Matrix 终端",
+    shortName: "Matrix 终端",
+    nameEn: "Matrix Terminal",
     group: "三列卡片",
     desc: "3列单色极客终端 HUD · 等宽网格与光柱指标",
+    descEn: "3-col monochrome geek HUD · monospace grid & laser bars",
     arch: "terminal-hud",
     telMode: "m2",
     gridMode: "grid-3",
@@ -631,14 +647,16 @@ const SKIN_SPECS: readonly StudioSkinSpec[] = [
     },
   },
 
-  // 09. 钛银分舱 · 双列横卡（默认暗色）
+  // 09. 钛银分舱（默认暗色）
   {
     id: "s356",
     num: "分舱",
-    name: "钛银分舱 · 左右双栏横卡",
-    shortName: "钛银分舱 · 双列横卡",
+    name: "钛银分舱",
+    shortName: "钛银分舱",
+    nameEn: "Titanium Split",
     group: "双列卡片",
     desc: "2列舒展左右分舱横卡 · 左侧汇总配右侧光刃",
+    descEn: "2-col split-deck cards · summary rail + live telemetry",
     arch: "raycast-2col",
     telMode: "m2",
     gridMode: "grid-2",
@@ -696,14 +714,16 @@ const SKIN_SPECS: readonly StudioSkinSpec[] = [
     },
   },
 
-  // 10. 石墨银光 · 单列宽行（默认暗色）
+  // 10. 石墨宽行（默认暗色）
   {
     id: "s374",
     num: "宽行",
-    name: "石墨银光 · 单列宽行",
-    shortName: "石墨银光 · 单列宽行",
+    name: "石墨宽行",
+    shortName: "石墨宽行",
+    nameEn: "Graphite Wide",
     group: "单列宽行",
     desc: "1列呼吸感宽行布局 · 四格指标与实时曲线",
+    descEn: "1-col breathable wide rows · 4-cell metrics & sparklines",
     arch: "tailscale-wide",
     telMode: "m5",
     gridMode: "grid-1",
@@ -889,14 +909,16 @@ const SKIN_SPECS: readonly StudioSkinSpec[] = [
     },
   },
 
-  // 13. Flighty 航电 · 登机牌三列（默认暗色）
+  // 13. Flighty 航电（默认暗色）
   {
     id: "s516",
     num: "航电",
-    name: "Flighty 航电 · 登机牌驾驶舱",
-    shortName: "Flighty 登机牌",
+    name: "Flighty 航电",
+    shortName: "Flighty 航电",
+    nameEn: "Flighty Avionics",
     group: "三列卡片",
     desc: "3列实切圆孔登机牌 · 虚线撕票与航空仪表感",
+    descEn: "3-col cut-notch boarding pass · aviation instrument panel",
     arch: "flighty-pass",
     telMode: "m2",
     gridMode: "grid-3",

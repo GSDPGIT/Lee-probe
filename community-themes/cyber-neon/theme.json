@@ -1,0 +1,9 @@
+{
+  "id": "cyber-neon",
+  "name": "Cyber Neon",
+  "version": "2.0.1",
+  "author": "@kuro-grid",
+  "description": "Midnight cyberpunk telemetry HUD with electric cyan/magenta bars and reactive corner glows.",
+  "entry": "index.html",
+  "license": "MIT"
+}

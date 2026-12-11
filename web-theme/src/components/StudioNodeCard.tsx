@@ -738,11 +738,12 @@ export const StudioNodeCard = memo(function StudioNodeCard({
     backdropFilter: skin.glass ? "blur(22px)" : undefined,
     WebkitBackdropFilter: skin.glass ? "blur(22px)" : undefined,
     boxShadow: skin.dark
-      ? "0 12px 30px rgba(0,0,0,0.36)"
-      : "0 6px 20px rgba(15,23,42,0.055)",
+      ? "inset 0 1px 0 rgba(255,255,255,0.08), 0 14px 34px -10px rgba(0,0,0,0.48)"
+      : "0 1px 2px rgba(15,23,42,0.045), 0 10px 26px -12px rgba(15,23,42,0.10)",
     "--fx-rgb": skin.barTopRgb,
     "--fx-bot-rgb": skin.barBotRgb,
     "--fx-ok-rgb": skin.okRgb,
+    "--fx-accent": skin.accent,
   }
 
   const updateCursorVars = (e: MouseEvent) => {

@@ -1,0 +1,9 @@
+{
+  "id": "matcha-bento",
+  "name": "Matcha Bento",
+  "version": "1.0.4",
+  "author": "@yuzu-studio",
+  "description": "Calm ceremonial Uji matcha palette with ultra-rounded 20px Bento modules and botanical accents.",
+  "entry": "index.html",
+  "license": "MIT"
+}
