@@ -334,13 +334,33 @@ export function isDemoShowcaseHost(): boolean {
   }
 }
 
+/** Deterministic pseudo-random helper [0, 1) so demo charts have authentic micro-jitter without Math.random flicker. */
+function hashNoise(seed: number): number {
+  const x = Math.sin(seed * 12.9898 + 78.233) * 43758.5453
+  return x - Math.floor(x)
+}
+
+/** Realistic latency sample with Beijing evening-peak (20:00-23:30) hump, micro-jitter, and rare brief spikes. */
+function realisticLatency(baseMs: number, ts: number, seed: number, i: number, peakFactor = 0.14): number {
+  const bjtHour = (((ts / 3600) + 8) % 24 + 24) % 24
+  // Smooth evening-congestion bell centered at 21:30 BJT
+  const distPeak = Math.min(Math.abs(bjtHour - 21.5), 24 - Math.abs(bjtHour - 21.5))
+  const peakBump = Math.exp(-(distPeak * distPeak) / 4.5) * Math.max(2.5, baseMs * peakFactor)
+  const n1 = (hashNoise(seed * 131 + i * 17.3) - 0.5) * Math.max(2.0, baseMs * 0.065)
+  const n2 = (hashNoise(seed * 37 + i * 5.7) - 0.5) * 1.8
+  // Occasional brief 1-sample network jitter spike (~4% of samples)
+  const spikeRoll = hashNoise(seed * 97 + i * 43.1)
+  const spike = spikeRoll > 0.962 ? Math.max(4, baseMs * (0.12 + (spikeRoll - 0.962) * 4)) : 0
+  return Number(Math.max(3.2, baseMs + peakBump + n1 + n2 + spike).toFixed(1))
+}
+
 function makePushSamples(baseMs: number, seed: number, count = 24, stepSec = 180): PushMonitorSample[] {
   const now = NOW()
   return Array.from({ length: count }, (_, i) => {
-    const jitter = Math.sin((i + seed) * 0.6) * Math.max(1.8, baseMs * 0.06) + Math.cos(i * 0.9) * 1.4
-    const ms = Number(Math.max(4, baseMs + jitter).toFixed(1))
+    const ts = now - (count - 1 - i) * stepSec
+    const ms = realisticLatency(baseMs, ts, seed, i, 0.12)
     return {
-      ts: now - (count - 1 - i) * stepSec,
+      ts,
       ok: true,
       ping_ms: ms,
       msg: "ok",
@@ -511,9 +531,9 @@ export function buildDemoPushMonitorHistory(id: number, hours: number): PushMoni
     907: 169, 908: 46, 909: 163, 910: 42, 911: 179, 912: 38,
   }
   const base = baseMap[id] ?? 65
-  const count = Math.min(60, Math.max(24, hours * 2))
+  const count = hours <= 1 ? 60 : hours <= 6 ? 120 : hours <= 24 ? 160 : 200
   const step = Math.max(60, Math.floor((hours * 3600) / count))
-  return makePushSamples(base, id % 11, count, step)
+  return makePushSamples(base, id % 19 + 3, count, step)
 }
 
 /** Per-node OpenAI API focus strip (Row 2).
@@ -527,10 +547,10 @@ export function buildDemoFocusProbes(limit = 24): FocusProbesMap {
   for (const s of DEMO_SPECS) {
     if (s.country === "HK") continue
     const bars = Array.from({ length: count }, (_, i) => {
-      const wave = Math.sin((i + s.id * 2) * 0.55) * Math.max(2, s.openaiMs * 0.08)
-      const ms = Number(Math.max(8, s.openaiMs + wave).toFixed(1))
+      const ts = now - (count - 1 - i) * 300
+      const ms = realisticLatency(s.openaiMs, ts, s.id * 11 + 5, i, 0.1)
       return {
-        ts: now - (count - 1 - i) * 180,
+        ts,
         ms,
         ok: true,
       }
@@ -595,41 +615,64 @@ export function buildDemoLatencyMatrix(hours: number): LatencyMatrixResponse {
 export function buildDemoNodeHistory(nodeId: number, hours: number) {
   const now = NOW()
   const spec = DEMO_SPECS.find((s) => s.id === nodeId) ?? DEMO_SPECS[0]
-  const count = 36
+  // Dense long-running telemetry points (60 for 1h, 120 for 6h, 180 for 24h, 240 for 7d/30d)
+  const count = hours <= 1 ? 60 : hours <= 6 ? 120 : hours <= 24 ? 180 : 240
   const step = Math.max(60, Math.floor((hours * 3600) / count))
-  const seed = (nodeId * 17) % 13
+  const seed = nodeId * 17 + 5
   const memTotal = spec.memG * 1024 ** 3
   const diskTotal = spec.diskG * 1024 ** 3
   const metrics = Array.from({ length: count }, (_, i) => {
-    const wave = Math.sin((i + seed) * 0.45) * 4.5 + Math.cos(i * 0.9) * 1.8
+    const ts = now - (count - 1 - i) * step
+    const bjtHour = (((ts / 3600) + 8) % 24 + 24) % 24
+    const busy = Math.exp(-Math.pow(bjtHour - 21, 2) / 14) * 6.5
+    const jitter = (hashNoise(seed * 19 + i * 7.1) - 0.5) * 6.4
+    const burst = hashNoise(seed * 41 + i * 29.3) > 0.94 ? 8.5 : 0
+    const cpu = Number(Math.max(3.2, Math.min(92, spec.cpu + busy + jitter + burst)).toFixed(1))
+    const memJitter = (hashNoise(seed * 23 + i * 3.7) - 0.5) * 0.045
     return {
-      ts: now - (count - 1 - i) * step,
-      cpu: Number(Math.max(3, Math.min(92, spec.cpu + wave)).toFixed(1)),
-      mem_used: Math.round(memTotal * (spec.memPct + Math.sin((i + seed) * 0.25) * 0.03)),
+      ts,
+      cpu,
+      mem_used: Math.round(memTotal * Math.max(0.12, Math.min(0.92, spec.memPct + memJitter))),
       disk_used: Math.round(diskTotal * spec.diskPct),
-      net_rx: Math.round((spec.rxM + Math.abs(wave) * 1.6) * 1024 * 1024),
-      net_tx: Math.round((spec.txM + Math.abs(wave) * 1.4) * 1024 * 1024),
+      net_rx: Math.round((spec.rxM + busy * 1.4 + Math.abs(jitter) * 1.8) * 1024 * 1024),
+      net_tx: Math.round((spec.txM + busy * 1.2 + Math.abs(jitter) * 1.5) * 1024 * 1024),
     }
   })
+
   const ct = spec.routes[0]?.rtt_ms ?? 80
   const cu = spec.routes[1]?.rtt_ms ?? 85
   const cm = spec.routes[2]?.rtt_ms ?? 90
-  const ping = metrics.flatMap((pt, i) => [
-    { task_id: 1, ts: pt.ts, latency: Number((ct + Math.sin(i * 0.5 + seed) * 3.1).toFixed(1)), loss: 0 },
-    { task_id: 2, ts: pt.ts, latency: Number((cu + Math.cos(i * 0.4 + seed) * 3.5).toFixed(1)), loss: 0 },
-    { task_id: 3, ts: pt.ts, latency: Number((cm + Math.sin(i * 0.35) * 4.0).toFixed(1)), loss: 0 },
-    { task_id: 4, ts: pt.ts, latency: Number((spec.homeMs + Math.cos(i * 0.45) * 2.4).toFixed(1)), loss: 0 },
-    { task_id: 7, ts: pt.ts, latency: Number((spec.relayMs + Math.sin(i * 0.55) * 1.8).toFixed(1)), loss: 0 },
-    { task_id: 5, ts: pt.ts, latency: Number((spec.openaiMs + Math.sin(i * 0.6) * 3.8).toFixed(1)), loss: 0 },
-  ])
+  const isHk = spec.country === "HK"
+  const hasRelay = spec.id === 1 || spec.id === 6 || spec.id === 12
+
+  const ping = metrics.flatMap((pt, i) => {
+    const rows = [
+      { task_id: 1, ts: pt.ts, latency: realisticLatency(ct, pt.ts, seed + 1, i, 0.18), loss: 0 },
+      { task_id: 2, ts: pt.ts, latency: realisticLatency(cu, pt.ts, seed + 2, i, 0.14), loss: 0 },
+      { task_id: 3, ts: pt.ts, latency: realisticLatency(cm, pt.ts, seed + 3, i, 0.16), loss: 0 },
+      { task_id: 4, ts: pt.ts, latency: realisticLatency(spec.homeMs, pt.ts, seed + 4, i, 0.12), loss: 0 },
+    ]
+    if (hasRelay) {
+      rows.push({ task_id: 7, ts: pt.ts, latency: realisticLatency(spec.relayMs, pt.ts, seed + 7, i, 0.08), loss: 0 })
+    }
+    if (!isHk) {
+      rows.push({ task_id: 5, ts: pt.ts, latency: realisticLatency(spec.openaiMs, pt.ts, seed + 5, i, 0.1), loss: 0 })
+    }
+    return rows
+  })
+
   const en = isEnglishDemo()
-  return {
-    metrics,
-    ping,
-    step,
-    probes: en
-      ? { "1": "Shanghai CT", "2": "Guangzhou CU", "3": "Shenzhen CM", "4": "Home Direct", "7": "Relay→Landing", "5": "OpenAI API" }
-      : { "1": "上海电信", "2": "广州联通", "3": "深圳移动", "4": "家里宽带直连", "7": "中转→落地", "5": "OpenAI 响应" },
-    loss: { "1": 0, "2": 0, "3": 0, "4": 0, "7": 0, "5": 0 },
+  const probes: Record<string, string> = en
+    ? { "1": "Shanghai CT", "2": "Guangzhou CU", "3": "Shenzhen CM", "4": "Home Direct" }
+    : { "1": "上海电信", "2": "广州联通", "3": "深圳移动", "4": "家里宽带直连" }
+  const loss: Record<string, number> = { "1": 0, "2": 0, "3": 0, "4": 0 }
+  if (hasRelay) {
+    probes["7"] = en ? "Relay→Landing" : "中转→落地"
+    loss["7"] = 0
   }
+  if (!isHk) {
+    probes["5"] = en ? "OpenAI API" : "OpenAI 响应"
+    loss["5"] = 0
+  }
+  return { metrics, ping, step, probes, loss }
 }
