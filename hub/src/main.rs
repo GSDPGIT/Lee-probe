@@ -35,6 +35,7 @@ mod ddns;
 mod egress;
 mod frontend;
 mod gitops;
+mod mcp;
 mod netdiag;
 mod notify;
 mod path_probe;
@@ -128,6 +129,7 @@ pub struct App {
     /// would warn each time. A rejection of a real sign-in among them may go to
     /// debug; the reason still reaches that browser.
     pub github_callbacks: recurring::Recurring,
+    pub mcp: mcp::Config,
 }
 
 #[derive(Default, Clone)]
@@ -188,6 +190,7 @@ impl App {
             fx_rates: Mutex::default(),
             fx_fetch_lock: tokio::sync::Mutex::new(()),
             github_callbacks: recurring::Recurring::new("checking a GitHub sign-in callback"),
+            mcp: mcp::Config::from_env(),
         }
     }
 
@@ -1153,6 +1156,7 @@ fn router(app: Shared) -> Router {
                 .route("/install.ps1", get(install_ps1))
                 .route("/install.sh.sig", get(install_shell_signature))
                 .route("/install.ps1.sig", get(install_powershell_signature))
+                .route("/mcp", post(mcp::handle))
                 .route("/agent/{arch}", get(agent_binary))
                 .layer(tower_http::limit::RequestBodyLimitLayer::new(64 * 1024))
                 .with_state(app.clone()),
