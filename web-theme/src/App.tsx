@@ -245,15 +245,6 @@ function readUrlPreviewMode(): ThemePref | undefined {
   }
 }
 
-function readUrlCardFxMode(): "off" | "subtle" {
-  try {
-    const raw = (new URLSearchParams(window.location.search).get("fx") ?? "").trim().toLowerCase()
-    return raw === "subtle" || raw === "soft" || raw === "on" ? "subtle" : "off"
-  } catch {
-    return "off"
-  }
-}
-
 function useTriTheme() {
   const [pref, setPref] = useState<ThemePref>(() => {
     const urlMode = readUrlPreviewMode()
@@ -338,7 +329,6 @@ function applyLayoutPaletteDom(layout: LayoutId, palette: PaletteId, isDark: boo
   root.dataset.layout = layout
   root.dataset.palette = palette
   root.dataset.skin = layoutPaletteToLegacySkin(layout, palette)
-  root.dataset.cardFx = readUrlCardFxMode()
 
   const studio = resolveStudioSkin(layout, isDark)
   if (studio) {

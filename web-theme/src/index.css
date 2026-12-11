@@ -127,7 +127,7 @@
 }
 
 .surface-hover {
-  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), border-color 200ms ease, box-shadow 200ms ease, background-color 200ms ease;
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), border-color 200ms ease, box-shadow 200ms ease;
 }
 
 .surface-hover:hover {
@@ -139,16 +139,6 @@
 .dark .surface-hover:hover {
   border-color: oklch(1 0 0 / 0.16);
   box-shadow: inset 0 1px 0 0 oklch(1 0 0 / 0.08), 0 8px 22px oklch(0 0 0 / 0.34);
-}
-
-[data-card-fx="subtle"] .surface-hover:hover {
-  border-color: color-mix(in oklab, var(--brand) 26%, var(--border));
-  background-color: color-mix(in oklab, var(--card) 97.5%, var(--brand) 2.5%);
-}
-
-.dark[data-card-fx="subtle"] .surface-hover:hover {
-  border-color: color-mix(in oklab, var(--brand) 30%, oklch(1 0 0 / 0.14));
-  background-color: color-mix(in oklab, var(--card) 96.5%, var(--brand) 3.5%);
 }
 
 /* Subtle emerald breathing indicator for online nodes */
@@ -1685,122 +1675,25 @@
   -webkit-backdrop-filter: blur(var(--wp-blur, 14px)) saturate(1.25);
 }
 
-/* ============================================================================
- * Card Hover Behavior:
- * - Default (`data-card-fx="off"`): Clean, distraction-free subtle elevation (NO glow/color wash).
- * - Subtle (`?fx=subtle` -> `data-card-fx="subtle"`): Whisper-soft hover tint (~0.045-0.06)
- *   so visitors can directly compare clean vs ultra-restrained micro-glow side by side.
- * ============================================================================ */
+/* Clean, distraction-free card hover elevation (zero glare / color wash) */
 @media (hover: hover) and (pointer: fine) {
   [data-skin-fx] {
-    isolation: isolate;
     transition:
       transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
       border-color 200ms ease,
       box-shadow 220ms cubic-bezier(0.22, 1, 0.36, 1) !important;
   }
 
-  /* Clean default (`data-card-fx="off"`): zero bright glow, zero color wash */
-  :root:not([data-card-fx="subtle"]) [data-skin-fx]:hover {
+  [data-skin-fx]:hover {
     transform: translateY(-1px);
   }
-  :root:not([data-card-fx="subtle"]) [data-skin-fx][data-skin-tone="light"]:hover {
+  [data-skin-fx][data-skin-tone="light"]:hover {
     border-color: rgba(15, 23, 42, 0.16) !important;
     box-shadow: 0 6px 18px -10px rgba(15, 23, 42, 0.12), 0 1px 3px rgba(15, 23, 42, 0.05) !important;
   }
-  :root:not([data-card-fx="subtle"]) [data-skin-fx][data-skin-tone="dark"]:hover {
+  [data-skin-fx][data-skin-tone="dark"]:hover {
     border-color: rgba(255, 255, 255, 0.18) !important;
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10), 0 16px 36px -12px rgba(0, 0, 0, 0.56) !important;
-  }
-
-  /* Ultra-restrained comparison mode (`?fx=subtle`): whisper-soft ~5% tint, zero glare */
-  [data-card-fx="subtle"] [data-skin-fx]::before,
-  [data-card-fx="subtle"] [data-skin-fx]::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    border-radius: inherit;
-    pointer-events: none;
-    opacity: 0;
-    transition: opacity 240ms cubic-bezier(0.22, 1, 0.36, 1);
-  }
-
-  [data-card-fx="subtle"] [data-skin-fx]::before {
-    padding: 1px;
-    z-index: 20;
-    -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
-    -webkit-mask-composite: xor;
-    mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
-    mask-composite: exclude;
-  }
-
-  [data-card-fx="subtle"] [data-skin-fx]::after {
-    z-index: 15;
-  }
-
-  [data-card-fx="subtle"] [data-skin-fx]:hover::before,
-  [data-card-fx="subtle"] [data-skin-fx]:hover::after {
-    opacity: 1;
-  }
-
-  [data-card-fx="subtle"] [data-skin-fx][data-skin-tone="light"]:hover {
-    transform: translateY(-1.5px);
-    border-color: rgba(3, 105, 161, 0.22) !important;
-    box-shadow: 0 10px 26px -14px rgba(15, 23, 42, 0.14) !important;
-  }
-  [data-card-fx="subtle"] [data-skin-fx][data-skin-tone="dark"]:hover {
-    transform: translateY(-1.5px);
-    border-color: rgba(148, 163, 184, 0.26) !important;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 16px 36px -12px rgba(0, 0, 0, 0.54) !important;
-  }
-
-  /* Subtle per-skin cursor whispers (3x softer than before) */
-  [data-card-fx="subtle"] [data-skin-fx="s317"]::before,
-  [data-card-fx="subtle"] [data-skin-fx="s256"]::before {
-    background: radial-gradient(280px circle at var(--mx, 50%) var(--my, 50%), rgba(2, 132, 199, 0.32), transparent 72%);
-  }
-  [data-card-fx="subtle"] [data-skin-fx="s317"]::after,
-  [data-card-fx="subtle"] [data-skin-fx="s256"]::after {
-    background: radial-gradient(360px circle at var(--mx, 50%) var(--my, 50%), rgba(37, 99, 235, 0.052), transparent 68%);
-  }
-  [data-card-fx="subtle"] [data-skin-fx="s317"][data-skin-tone="dark"]::after,
-  [data-card-fx="subtle"] [data-skin-fx="s256"][data-skin-tone="dark"]::after {
-    background: radial-gradient(360px circle at var(--mx, 50%) var(--my, 50%), rgba(56, 189, 248, 0.068), transparent 68%);
-  }
-
-  [data-card-fx="subtle"] [data-skin-fx="s788"]::before {
-    background: radial-gradient(320px circle at var(--mx, 50%) var(--my, 0%), rgba(0, 113, 227, 0.34), transparent 72%);
-  }
-  [data-card-fx="subtle"] [data-skin-fx="s788"]::after {
-    background: radial-gradient(400px circle at var(--mx, 50%) var(--my, 0%), rgba(0, 113, 227, 0.052), transparent 66%);
-  }
-  [data-card-fx="subtle"] [data-skin-fx="s788"][data-skin-tone="dark"]::after {
-    background: radial-gradient(400px circle at var(--mx, 50%) var(--my, 0%), rgba(94, 156, 255, 0.072), transparent 66%);
-  }
-
-  [data-card-fx="subtle"] [data-skin-fx="s516"]::before,
-  [data-card-fx="subtle"] [data-skin-fx="s94"]::before,
-  [data-card-fx="subtle"] [data-skin-fx="s374"]::before {
-    background: radial-gradient(260px circle at var(--mx, 50%) var(--my, 50%), rgba(52, 211, 153, 0.32), transparent 72%);
-  }
-  [data-card-fx="subtle"] [data-skin-fx="s516"]::after,
-  [data-card-fx="subtle"] [data-skin-fx="s94"]::after,
-  [data-card-fx="subtle"] [data-skin-fx="s374"]::after {
-    background: radial-gradient(360px circle at var(--mx, 50%) var(--my, 50%), rgba(16, 185, 129, 0.058), transparent 68%);
-  }
-
-  [data-card-fx="subtle"] [data-skin-fx="s06"]::before {
-    background: radial-gradient(280px circle at var(--mx, 50%) var(--my, 50%), rgba(56, 189, 248, 0.30), rgba(16, 185, 129, 0.22) 45%, transparent 74%);
-  }
-  [data-card-fx="subtle"] [data-skin-fx="s06"]::after {
-    background: radial-gradient(360px circle at var(--mx, 50%) var(--my, 50%), rgba(56, 189, 248, 0.055), rgba(16, 185, 129, 0.03) 48%, transparent 70%);
-  }
-
-  [data-card-fx="subtle"] [data-skin-fx="s356"]::before {
-    background: radial-gradient(300px circle at var(--mx, 50%) var(--my, 50%), rgba(203, 213, 225, 0.30), transparent 72%);
-  }
-  [data-card-fx="subtle"] [data-skin-fx="s356"]::after {
-    background: radial-gradient(380px circle at var(--mx, 50%) var(--my, 50%), rgba(125, 211, 252, 0.058), transparent 70%);
   }
 }
 

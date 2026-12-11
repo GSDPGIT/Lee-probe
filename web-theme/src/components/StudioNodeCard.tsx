@@ -740,31 +740,6 @@ export const StudioNodeCard = memo(function StudioNodeCard({
     boxShadow: skin.dark
       ? "inset 0 1px 0 rgba(255,255,255,0.08), 0 14px 34px -10px rgba(0,0,0,0.48)"
       : "0 1px 2px rgba(15,23,42,0.045), 0 10px 26px -12px rgba(15,23,42,0.10)",
-    "--fx-rgb": skin.barTopRgb,
-    "--fx-bot-rgb": skin.barBotRgb,
-    "--fx-ok-rgb": skin.okRgb,
-    "--fx-accent": skin.accent,
-  }
-
-  const updateCursorVars = (e: MouseEvent) => {
-    const el = e.currentTarget as HTMLElement
-    const rect = el.getBoundingClientRect()
-    if (!rect.width || !rect.height) return
-    const x = e.clientX - rect.left
-    const y = e.clientY - rect.top
-    const px = (x / rect.width) * 100
-    const py = (y / rect.height) * 100
-    el.style.setProperty("--mx", `${x.toFixed(1)}px`)
-    el.style.setProperty("--my", `${y.toFixed(1)}px`)
-    el.style.setProperty("--mpx", `${px.toFixed(1)}%`)
-    el.style.setProperty("--mpy", `${py.toFixed(1)}%`)
-    if (skin.id === "s788") {
-      // Subtle Apple Silicon M4 anodized 3D tilt (±1.35 deg max)
-      const rx = ((0.5 - y / rect.height) * 2.7).toFixed(2)
-      const ry = ((x / rect.width - 0.5) * 2.7).toFixed(2)
-      el.style.setProperty("--rx", `${rx}deg`)
-      el.style.setProperty("--ry", `${ry}deg`)
-    }
   }
 
   const interactiveProps = {
@@ -773,18 +748,13 @@ export const StudioNodeCard = memo(function StudioNodeCard({
     "data-skin-fx": skin.id,
     "data-skin-tone": skin.dark ? "dark" : "light",
     onMouseEnter: (e: MouseEvent) => {
-      updateCursorVars(e)
       onWarmDetail()
       onHoverEnter?.(node, e.currentTarget as HTMLElement, e.clientY)
     },
     onMouseMove: (e: MouseEvent) => {
-      updateCursorVars(e)
       onHoverEnter?.(node, e.currentTarget as HTMLElement, e.clientY)
     },
     onMouseLeave: (e: MouseEvent) => {
-      const el = e.currentTarget as HTMLElement
-      el.style.setProperty("--rx", "0deg")
-      el.style.setProperty("--ry", "0deg")
       onHoverLeave?.(node.id, e.clientX, e.clientY, e.relatedTarget)
     },
     onClick: () => {
