@@ -1669,3 +1669,243 @@
   backdrop-filter: blur(var(--wp-blur, 14px)) saturate(1.25);
   -webkit-backdrop-filter: blur(var(--wp-blur, 14px)) saturate(1.25);
 }
+
+/* ============================================================================
+ * Per-Theme Signature Cursor-Reactive Micro-Interactions (120Hz GPU CSS vars)
+ * Zero React re-renders; active on fine pointer devices; respects reduced-motion.
+ * ============================================================================ */
+@media (hover: hover) and (pointer: fine) {
+  [data-skin-fx] {
+    isolation: isolate;
+    will-change: transform;
+  }
+
+  /* ::before = 1px specular border-tracking ring; ::after = surface cursor FX layer */
+  [data-skin-fx]::before,
+  [data-skin-fx]::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  [data-skin-fx]::before {
+    padding: 1px;
+    z-index: 20;
+    -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    -webkit-mask-composite: xor;
+    mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    mask-composite: exclude;
+  }
+
+  [data-skin-fx]::after {
+    z-index: 15;
+  }
+
+  [data-skin-fx]:hover::before,
+  [data-skin-fx]:hover::after {
+    opacity: 1;
+  }
+
+  /* 1. s317 (精密刻度 · 默认): Soft Cursor Spotlight + Precision Border Tracking */
+  [data-skin-fx="s317"]::before {
+    background: radial-gradient(
+      260px circle at var(--mx, 50%) var(--my, 50%),
+      rgba(var(--fx-rgb, 3, 105, 161), 0.55),
+      transparent 70%
+    );
+  }
+  [data-skin-fx="s317"]::after {
+    background: radial-gradient(
+      340px circle at var(--mx, 50%) var(--my, 50%),
+      rgba(var(--fx-rgb, 3, 105, 161), 0.085),
+      transparent 65%
+    );
+  }
+  [data-skin-fx="s317"][data-skin-tone="dark"]::after {
+    background: radial-gradient(
+      340px circle at var(--mx, 50%) var(--my, 50%),
+      rgba(var(--fx-rgb, 56, 189, 248), 0.13),
+      transparent 65%
+    );
+  }
+
+  /* 2. s788 (Apple Silicon M4 · 苹果矩阵): 3D Anodized Tilt + Specular Bevel + Silicon Key-Light */
+  [data-skin-fx="s788"] {
+    transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  [data-skin-fx="s788"]:hover {
+    transform: perspective(1000px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg)) translateY(-2px);
+  }
+  [data-skin-fx="s788"]::before {
+    background: radial-gradient(
+      320px circle at var(--mx, 50%) var(--my, 0%),
+      rgba(var(--fx-rgb, 0, 113, 227), 0.72),
+      rgba(255, 255, 255, 0.28) 42%,
+      transparent 72%
+    );
+  }
+  [data-skin-fx="s788"]::after {
+    background: radial-gradient(
+      420px circle at var(--mx, 50%) var(--my, 0%),
+      rgba(var(--fx-rgb, 0, 113, 227), 0.11),
+      transparent 62%
+    );
+  }
+  [data-skin-fx="s788"][data-skin-tone="dark"]::after {
+    background: radial-gradient(
+      440px circle at var(--mx, 50%) var(--my, 0%),
+      rgba(var(--fx-rgb, 94, 156, 255), 0.16),
+      transparent 62%
+    );
+  }
+
+  /* 3. s516 (Flighty 航电 · 登机牌): Avionics Radar Sweep + Heading Beacon Rim */
+  [data-skin-fx="s516"]::before {
+    background: radial-gradient(
+      240px circle at var(--mx, 50%) var(--my, 50%),
+      rgba(var(--fx-ok-rgb, 52, 211, 153), 0.65),
+      transparent 68%
+    );
+  }
+  [data-skin-fx="s516"]::after {
+    background:
+      linear-gradient(
+        180deg,
+        transparent calc(var(--mpy, 50%) - 14px),
+        rgba(var(--fx-ok-rgb, 52, 211, 153), 0.09) var(--mpy, 50%),
+        transparent calc(var(--mpy, 50%) + 14px)
+      ),
+      radial-gradient(
+        260px circle at var(--mx, 50%) var(--my, 50%),
+        rgba(var(--fx-ok-rgb, 52, 211, 153), 0.10),
+        transparent 66%
+      );
+  }
+
+  /* 4. s06 (冰川琉璃 · 四圆环): Dual-Tone Glacier Prism Refraction */
+  [data-skin-fx="s06"]::before {
+    background: conic-gradient(
+      from 140deg at var(--mpx, 50%) var(--mpy, 50%),
+      rgba(56, 189, 248, 0.55),
+      rgba(16, 185, 129, 0.48),
+      rgba(129, 140, 248, 0.45),
+      rgba(56, 189, 248, 0.55)
+    );
+  }
+  [data-skin-fx="s06"]::after {
+    background:
+      radial-gradient(
+        260px circle at var(--mx, 50%) var(--my, 50%),
+        rgba(56, 189, 248, 0.13),
+        rgba(16, 185, 129, 0.06) 44%,
+        transparent 72%
+      );
+  }
+
+  /* 5. s94 (Matrix 终端 · 极客三列): CRT Precision Crosshair + Cursor Lock */
+  [data-skin-fx="s94"]::before {
+    background: radial-gradient(
+      180px circle at var(--mx, 50%) var(--my, 50%),
+      rgba(var(--fx-ok-rgb, 52, 211, 153), 0.72),
+      transparent 70%
+    );
+  }
+  [data-skin-fx="s94"]::after {
+    background:
+      linear-gradient(
+        90deg,
+        transparent calc(var(--mx, 50%) - 1px),
+        rgba(var(--fx-rgb, 148, 163, 184), 0.16) var(--mx, 50%),
+        transparent calc(var(--mx, 50%) + 1px)
+      ),
+      linear-gradient(
+        180deg,
+        transparent calc(var(--my, 50%) - 1px),
+        rgba(var(--fx-rgb, 148, 163, 184), 0.16) var(--my, 50%),
+        transparent calc(var(--my, 50%) + 1px)
+      ),
+      radial-gradient(
+        160px circle at var(--mx, 50%) var(--my, 50%),
+        rgba(var(--fx-ok-rgb, 52, 211, 153), 0.10),
+        transparent 72%
+      );
+  }
+
+  /* 6. s256 (冰川紧凑 · 四列全览): Crisp Ice-Blue Rim Focus + Top Highlight Bar */
+  [data-skin-fx="s256"]::before {
+    background: radial-gradient(
+      210px circle at var(--mx, 50%) var(--my, 50%),
+      rgba(var(--fx-rgb, 2, 132, 199), 0.68),
+      transparent 72%
+    );
+  }
+  [data-skin-fx="s256"]::after {
+    background: linear-gradient(
+      90deg,
+      transparent calc(var(--mpx, 50%) - 26%),
+      rgba(var(--fx-rgb, 2, 132, 199), 0.12) var(--mpx, 50%),
+      transparent calc(var(--mpx, 50%) + 26%)
+    );
+    height: 3px;
+    bottom: auto;
+  }
+
+  /* 7. s356 (钛银分舱 · 左右横卡): Brushed Titanium Diagonal Specular Sheen */
+  [data-skin-fx="s356"]::before {
+    background: radial-gradient(
+      280px circle at var(--mx, 50%) var(--my, 50%),
+      rgba(226, 232, 240, 0.58),
+      rgba(var(--fx-rgb, 125, 211, 252), 0.32) 45%,
+      transparent 72%
+    );
+  }
+  [data-skin-fx="s356"]::after {
+    background: linear-gradient(
+      115deg,
+      transparent calc(var(--mpx, 50%) - 22%),
+      rgba(255, 255, 255, 0.085) calc(var(--mpx, 50%) - 4%),
+      rgba(var(--fx-rgb, 125, 211, 252), 0.13) var(--mpx, 50%),
+      rgba(255, 255, 255, 0.06) calc(var(--mpx, 50%) + 5%),
+      transparent calc(var(--mpx, 50%) + 24%)
+    );
+  }
+  [data-skin-fx="s356"][data-skin-tone="light"]::after {
+    background: linear-gradient(
+      115deg,
+      transparent calc(var(--mpx, 50%) - 22%),
+      rgba(var(--fx-rgb, 2, 132, 199), 0.09) var(--mpx, 50%),
+      transparent calc(var(--mpx, 50%) + 24%)
+    );
+  }
+
+  /* 8. s374 (石墨宽行 · 单列全览): Horizon X-Axis Glide Beam */
+  [data-skin-fx="s374"]::before {
+    background: linear-gradient(
+      90deg,
+      transparent calc(var(--mpx, 50%) - 20%),
+      rgba(var(--fx-ok-rgb, 52, 211, 153), 0.65) var(--mpx, 50%),
+      transparent calc(var(--mpx, 50%) + 20%)
+    );
+  }
+  [data-skin-fx="s374"]::after {
+    background: radial-gradient(
+      520px 140px ellipse at var(--mx, 50%) 50%,
+      rgba(var(--fx-rgb, 125, 211, 252), 0.11),
+      transparent 70%
+    );
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-skin-fx]:hover {
+    transform: none !important;
+  }
+  [data-skin-fx]::before,
+  [data-skin-fx]::after {
+    display: none !important;
+  }
+}
