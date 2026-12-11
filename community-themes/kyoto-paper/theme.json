@@ -1,9 +1,8 @@
 {
-  "id": "kyoto-paper",
   "name": "Kyoto Paper",
+  "short": "kyoto-paper",
+  "description": "Warm Japanese washi paper, Sumi ink editorial typography, and vermilion status seals.",
   "version": "1.2.0",
   "author": "@sora-atelier",
-  "description": "Warm Japanese washi paper, Sumi ink editorial typography, and vermilion status seals.",
-  "entry": "index.html",
-  "license": "MIT"
+  "url": "https://rustprobe.com/themes/"
 }

@@ -3,7 +3,7 @@
 # through the panel API, the agent reports into it, and public, admin and scoped
 # views are checked. Needs curl and jq.
 #   scripts/e2e.sh <monitor-hub> <monitor-agent>
-# In the Lee-probe monorepo (GSDPGIT/Lee-probe), CI builds both workspace
+# In the RustProbe monorepo (GSDPGIT/rustprobe), CI builds both workspace
 # binaries (`monitor-hub` and `monitor-agent`) and verifies their live RPC and
 # HTTP data contract end-to-end.
 set -eu

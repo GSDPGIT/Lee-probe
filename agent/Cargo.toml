@@ -3,7 +3,7 @@ name = "monitor-agent"
 version = "5.9.0"
 edition = "2021"
 license = "MIT"
-description = "Cross-platform monitoring agent for Lee-probe"
+description = "Cross-platform monitoring agent for RustProbe"
 repository = "https://github.com/GSDPGIT/rustprobe"
 
 [dependencies]

@@ -45,7 +45,7 @@ export function CompactList({
   onOpen: (id: number) => void
   onWarmDetail: () => void
 }) {
-  const { t } = useI18n()
+  const { lang, t } = useI18n()
   const gridCols = showBilling ? GRID_WITH_BILLING : GRID_NO_BILLING
 
   return (
@@ -57,7 +57,7 @@ export function CompactList({
           gridCols,
         )}
       >
-        <span>Node</span>
+        <span>{lang.startsWith("en") ? "Node" : lang.startsWith("ja") ? "ノード" : "节点"}</span>
         <div className="grid grid-cols-4 gap-1.5 text-center">
           <span>CPU</span>
           <span>{t("mem")}</span>

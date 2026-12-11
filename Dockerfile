@@ -1,4 +1,4 @@
-# Packages the pre-built static musl `monitor-hub` binary from the Lee-probe
+# Packages the pre-built static musl `monitor-hub` binary from the RustProbe
 # monorepo (`hub/`, `agent/`, `web-admin/`, `web-theme/`).
 #
 # Release packaging:

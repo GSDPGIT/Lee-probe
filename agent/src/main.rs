@@ -1,5 +1,5 @@
 //! monitor-agent: reports a Linux, Windows, macOS, or FreeBSD host to a
-//! Lee-probe hub over WebSocket.
+//! RustProbe hub over WebSocket.
 
 mod cbor_wire;
 mod collect;

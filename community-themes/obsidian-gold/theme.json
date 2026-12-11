@@ -1,9 +1,8 @@
 {
-  "id": "obsidian-gold",
   "name": "Obsidian Gold",
+  "short": "obsidian-gold",
+  "description": "Matte volcanic obsidian paired with brushed 24K champagne gold hairlines and luxury gauges.",
   "version": "1.3.0",
   "author": "@mira-noir",
-  "description": "Matte volcanic obsidian paired with brushed 24K champagne gold hairlines and luxury gauges.",
-  "entry": "index.html",
-  "license": "MIT"
+  "url": "https://rustprobe.com/themes/"
 }

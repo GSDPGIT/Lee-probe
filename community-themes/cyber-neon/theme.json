@@ -1,9 +1,8 @@
 {
-  "id": "cyber-neon",
   "name": "Cyber Neon",
+  "short": "cyber-neon",
+  "description": "Midnight cyberpunk telemetry HUD with electric cyan/magenta bars and reactive corner glows.",
   "version": "2.0.1",
   "author": "@kuro-grid",
-  "description": "Midnight cyberpunk telemetry HUD with electric cyan/magenta bars and reactive corner glows.",
-  "entry": "index.html",
-  "license": "MIT"
+  "url": "https://rustprobe.com/themes/"
 }

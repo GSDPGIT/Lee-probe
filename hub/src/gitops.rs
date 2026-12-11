@@ -1161,7 +1161,7 @@ pub async fn export_gitops(_: Admin, State(app): State<Shared>, Query(q): Query<
         (
             [
                 (header::CONTENT_TYPE, "application/json; charset=utf-8"),
-                (header::CONTENT_DISPOSITION, "attachment; filename=\"leeprobe-gitops.json\""),
+                (header::CONTENT_DISPOSITION, "attachment; filename=\"rustprobe-gitops.json\""),
             ],
             body,
         )
@@ -1171,7 +1171,7 @@ pub async fn export_gitops(_: Admin, State(app): State<Shared>, Query(q): Query<
             Ok(yaml) => (
                 [
                     (header::CONTENT_TYPE, "text/yaml; charset=utf-8"),
-                    (header::CONTENT_DISPOSITION, "attachment; filename=\"leeprobe-gitops.yaml\""),
+                    (header::CONTENT_DISPOSITION, "attachment; filename=\"rustprobe-gitops.yaml\""),
                 ],
                 yaml,
             )

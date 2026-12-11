@@ -420,7 +420,7 @@ async fn create_and_upload(app: &Shared) -> Result<BackupReceipt> {
     .await??;
 
     let filename = format!(
-        "leeprobe-{}-{}.db.gz.lpbk",
+        "rustprobe-{}-{}.db.gz.lpbk",
         Utc::now().format("%Y%m%d-%H%M%SZ"),
         hex::encode(rand::random::<[u8; 4]>())
     );

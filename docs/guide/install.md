@@ -8,19 +8,19 @@
 
 ### 方式 A：Linux `systemd` 签名一键安装（推荐）
 
-准备 `systemd`、`curl`、`openssl`（OpenSSL 3）、`coreutils`、`util-linux`，保存官方发行公钥 `leep-release.pem` 后执行（将 `VERSION` 替换为 [GitHub Releases](https://github.com/GSDPGIT/rustprobe/releases) 最新版本号）：
+准备 `systemd`、`curl`、`openssl`（OpenSSL 3）、`coreutils`、`util-linux`，保存官方发行公钥 `rustprobe-release.pem` 后执行（将 `VERSION` 替换为 [GitHub Releases](https://github.com/GSDPGIT/rustprobe/releases) 最新版本号）：
 
 ```bash
-VERSION=v5.3.7
+VERSION=v5.9.0
 BASE="https://github.com/GSDPGIT/rustprobe/releases/download/$VERSION"
-cat >leep-release.pem <<'PEM'
+cat >rustprobe-release.pem <<'PEM'
 -----BEGIN PUBLIC KEY-----
 MCowBQYDK2VwAyEAXAlwfRSPPOCakPe7Bf0ty/Usd4RwVf4veSz+FFfrG6U=
 -----END PUBLIC KEY-----
 PEM
 curl -fSL --proto '=https' --proto-redir '=https' "$BASE/install-hub.sh" -o install-hub.sh &&
 curl -fSL --proto '=https' --proto-redir '=https' "$BASE/install-hub.sh.sig" -o install-hub.sh.sig &&
-openssl pkeyutl -verify -rawin -pubin -inkey leep-release.pem -in install-hub.sh -sigfile install-hub.sh.sig &&
+openssl pkeyutl -verify -rawin -pubin -inkey rustprobe-release.pem -in install-hub.sh -sigfile install-hub.sh.sig &&
 sudo sh ./install-hub.sh --version "$VERSION" --yes --site https://status.example.com
 ```
 
@@ -34,12 +34,12 @@ sudo sh ./install-hub.sh --version "$VERSION" --yes --site https://status.exampl
 
 ```bash
 ARCH=amd64  # ARM64 主机改为 arm64
-IMAGE_ARCHIVE="lee-probe-container-linux-$ARCH.tar.gz"
+IMAGE_ARCHIVE="rustprobe-container-linux-$ARCH.tar.gz"
 for file in compose.yaml "$IMAGE_ARCHIVE"; do
-  openssl pkeyutl -verify -rawin -pubin -inkey leep-release.pem -in "$file" -sigfile "$file.sig" || exit 1
+  openssl pkeyutl -verify -rawin -pubin -inkey rustprobe-release.pem -in "$file" -sigfile "$file.sig" || exit 1
 done
 docker load -i "$IMAGE_ARCHIVE" &&
-LEE_PROBE_SITE=https://status.example.com docker compose up --pull never -d --wait
+RUSTPROBE_SITE=https://status.example.com docker compose up --pull never -d --wait
 docker compose logs hub   # 首次启动从日志查看初始管理员密码
 ```
 

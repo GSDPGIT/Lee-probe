@@ -1,9 +1,8 @@
 {
-  "id": "nord-frost",
   "name": "Nord Frost",
+  "short": "nord-frost",
+  "description": "Authentic Arctic Nord polar-night palette engineered for long-session eye comfort.",
   "version": "1.4.2",
   "author": "@fjord-labs",
-  "description": "Authentic Arctic Nord polar-night palette engineered for long-session eye comfort.",
-  "entry": "index.html",
-  "license": "MIT"
+  "url": "https://rustprobe.com/themes/"
 }

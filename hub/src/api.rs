@@ -5550,7 +5550,7 @@ pub async fn status_page_rss(
         let item_title = xml_escape(&format!("[{} / {}] {}", inc.severity, inc.status, inc.title));
         let item_desc = xml_escape(&inc.body);
         let item_link = xml_escape(&page_link);
-        let guid = format!("leeprobe-incident-{}-{}", inc.id, inc.updated_at);
+        let guid = format!("rustprobe-incident-{}-{}", inc.id, inc.updated_at);
         items_xml.push_str(&format!(
             "    <item>\n      <title>{item_title}</title>\n      <link>{item_link}</link>\n      <description>{item_desc}</description>\n      <pubDate>{pub_date}</pubDate>\n      <guid isPermaLink=\"false\">{guid}</guid>\n    </item>\n"
         ));

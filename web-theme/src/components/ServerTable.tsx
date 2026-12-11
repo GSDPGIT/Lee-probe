@@ -59,7 +59,7 @@ export function ServerTable({
   onShare: (node: Node) => void
   onWarmDetail: () => void
 }) {
-  const { t } = useI18n()
+  const { lang, t } = useI18n()
   const ratesMeta = useLiveRates()
   const [sortBy, setSortBy] = useState<SortField>("default")
   const [desc, setDesc] = useState(true)
@@ -130,7 +130,7 @@ export function ServerTable({
       <table className="w-full min-w-[780px] border-collapse text-xs">
         <thead>
           <tr className="border-b border-border/80 bg-muted/35">
-            <SortHeader field="name" label="Node" className="pl-3.5" />
+            <SortHeader field="name" label={lang.startsWith("en") ? "Node" : lang.startsWith("ja") ? "ノード" : "节点"} className="pl-3.5" />
             <th className="px-2 py-2.5 text-left text-[11px] font-semibold text-muted-foreground max-lg:hidden">OS</th>
             <SortHeader field="uptime" label={t("online")} className="max-md:hidden" />
             <SortHeader field="load" label={t("loadLabel")} className="max-xl:hidden" />

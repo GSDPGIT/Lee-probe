@@ -108,7 +108,7 @@ pub fn build_vapid_authorization(
     let sub = if subject.starts_with("https://") || subject.starts_with("mailto:") {
         subject
     } else {
-        "mailto:admin@leeprobe.example"
+        "mailto:admin@rustprobe.example"
     };
 
     let header_b64 = B64_URL.encode(br#"{"typ":"JWT","alg":"ES256"}"#);

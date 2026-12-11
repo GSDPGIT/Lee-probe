@@ -525,7 +525,7 @@ export function Themes() {
               </p>
             </Help>
             <Button size="sm" variant="ghost" className="-my-1 -mr-2.5 ml-auto h-7" asChild>
-              <a href="https://monitor-themes.pages.dev" target="_blank" rel="noreferrer">
+              <a href="https://rustprobe.com/themes" target="_blank" rel="noreferrer">
                 <Palette /> 浏览主题
               </a>
             </Button>
