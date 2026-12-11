@@ -1,5 +1,5 @@
 #!/bin/sh
-# monitor hub installer.
+# RustProbe Hub installer.
 #
 # Verify the detached installer signature using the public key pinned in README.md.
 # Run the verified installer with sudo sh install-hub.sh.
@@ -51,7 +51,7 @@ rule() { printf '  %s───────────────────�
 
 banner() {
 	if [ -t 1 ]; then printf '\033[H\033[2J'; fi
-	printf '\n  %smonitor hub%s  %s·%s  安装器\n' "$B" "$N" "$D" "$N"
+	printf '\n  %sRustProbe Hub%s  %s·%s  安装器\n' "$B" "$N" "$D" "$N"
 	rule
 	printf '\n'
 }
@@ -447,7 +447,7 @@ install_hub() {
 	unit_new="$(mktemp "$UNIT.install-XXXXXX")"
 	cat >"$unit_new" <<UNIT
 [Unit]
-Description=monitor hub
+Description=RustProbe Hub
 After=network-online.target
 Wants=network-online.target
 
@@ -541,7 +541,7 @@ new_password() {
 
 reset_password() {
 	if [ ! -f "$BIN" ] || [ ! -f "$DATA/monitor.db" ]; then
-		die "这台机器上没有装 monitor hub"
+		die "这台机器上没有装 RustProbe Hub"
 	fi
 	confirm "重置面板密码？所有已登录的会话都会被登出" || return 0
 	pw="$(new_password)"
@@ -560,12 +560,12 @@ uninstall_hub() {
 			return 0
 		fi
 		[ ! -e "$DATA" ] || die "服务已经卸载了，数据还留在 $DATA；要一并删掉就加 --purge"
-		die "这台机器上没有装 monitor hub"
+		die "这台机器上没有装 RustProbe Hub"
 	fi
 	if [ -n "$PURGE" ]; then
-		confirm "卸载 monitor hub，并删除 $DATA 下的数据库？不可撤销" || return 0
+		confirm "卸载 RustProbe Hub，并删除 $DATA 下的数据库？不可撤销" || return 0
 	else
-		confirm "卸载 monitor hub？数据保留在 $DATA" || return 0
+		confirm "卸载 RustProbe Hub？数据保留在 $DATA" || return 0
 	fi
 	if [ -f "$UNIT" ]; then
 		systemctl stop "$SERVICE"
@@ -619,7 +619,7 @@ menu() {
 
 usage() {
 	cat <<TXT
-monitor hub 安装器
+RustProbe Hub 安装器
 
   sudo ./install-hub.sh                有终端时给菜单，否则按默认安装
   sudo ./install-hub.sh --port 8443    指定端口安装

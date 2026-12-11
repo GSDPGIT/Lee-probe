@@ -307,7 +307,7 @@ async fn upload_telegram(app: &Shared, filename: &str, backup: &BackupFile) -> R
         bail!("Telegram Bot Token 格式无效");
     }
 
-    let site_title = app.db.get("site_name").filter(|s| !s.is_empty()).unwrap_or_else(|| "Monitor".into());
+    let site_title = app.db.get("site_name").filter(|s| !s.is_empty()).unwrap_or_else(|| "RustProbe".into());
     let caption = format!("🔒 {site_title} 加密异地灾备 ({:.1} KiB)", backup.len as f64 / 1024.0);
     let file = reqwest::multipart::Part::stream_with_length(backup.body().await?, backup.len)
         .file_name(filename.to_owned())

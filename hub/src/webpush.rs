@@ -491,7 +491,7 @@ pub async fn scriptable_widget(
         .db
         .get("site_name")
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "Monitor".into());
+        .unwrap_or_else(|| "RustProbe".into());
     let base_url = app
         .db
         .get("site_url")

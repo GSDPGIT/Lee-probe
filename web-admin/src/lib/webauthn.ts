@@ -101,7 +101,7 @@ export async function registerDevicePasskey(name: string): Promise<void> {
         challenge: fromBase64Url(start.challenge),
         rp: {
           id: start.rp_id,
-          name: start.rp_name || document.title.replace(/\s*·\s*后台$/, "") || "Lee-probe",
+          name: start.rp_name || document.title.replace(/\s*·\s*后台$/, "") || "RustProbe",
         },
         user: {
           id: fromBase64Url(start.user_id),

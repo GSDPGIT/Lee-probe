@@ -3092,7 +3092,7 @@ pub async fn me(State(app): State<Shared>, headers: HeaderMap) -> Response {
         "passkey_enabled": app.db.has_passkeys(),
         "oidc_enabled": crate::auth::oidc_enabled(&app),
         "oidc_name": crate::auth::oidc_name(&app),
-        "site_name": app.db.get("site_name").unwrap_or_else(|| "Monitor".into()),
+        "site_name": app.db.get("site_name").unwrap_or_else(|| "RustProbe".into()),
         "public_page": app.public_page(),
         "history_days": app.db.retention_days(),
         "site": app.site,
@@ -6566,7 +6566,7 @@ pub async fn widget_overview(State(app): State<Shared>, headers: HeaderMap) -> R
         .db
         .get("site_name")
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "Monitor".into());
+        .unwrap_or_else(|| "RustProbe".into());
     (
         [(header::CACHE_CONTROL, "no-store")],
         Json(json!({

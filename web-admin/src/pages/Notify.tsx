@@ -112,7 +112,7 @@ const CHANNEL_PLATFORMS: Record<NotifyChannelKind, PlatformMeta> = {
     targetHint: "以 JSON 发送结构化事件载荷（title, message, node, event, site, time）",
     secretMode: "multiline",
     secretLabel: "自定义请求头（可选）",
-    secretPlaceholder: "Authorization: Bearer xxx\nX-Custom-Source: lee-probe",
+    secretPlaceholder: "Authorization: Bearer xxx\nX-Custom-Source: rustprobe",
     secretHint: "一行一个 Header: Value",
   },
 }
@@ -1644,7 +1644,7 @@ export function Notify() {
               onChange={(e) => set("notify_telegram_text", e.target.value)}
             />
           </Field>
-          <TemplatePreview template={text("notify_telegram_text")} site={text("site_name") || "Lee-probe"} />
+          <TemplatePreview template={text("notify_telegram_text")} site={text("site_name") || "RustProbe"} />
           <div className="flex gap-2">
             <Button
               size="sm"
@@ -1697,7 +1697,7 @@ export function Notify() {
               onChange={(e) => set("notify_webhook_body", e.target.value)}
             />
           </Field>
-          <TemplatePreview template={text("notify_webhook_body")} site={text("site_name") || "Lee-probe"} json />
+          <TemplatePreview template={text("notify_webhook_body")} site={text("site_name") || "RustProbe"} json />
           <div className="flex gap-2">
             <Button
               size="sm"

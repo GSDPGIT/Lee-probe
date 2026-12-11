@@ -1560,7 +1560,7 @@ export function pushMonitorE2EScript(
   const shQuote = (s: string) => `'${s.replace(/'/g, "'\\''")}'`
   return [
     "#!/usr/bin/env bash",
-    "# Lee-probe 家庭→中转→落地 HTTP/TLS/Reality 端到端探测脚本（建议每 60s 执行）",
+    "# RustProbe 家庭→中转→落地 HTTP/TLS/Reality 端到端探测脚本（建议每 60s 执行）",
     `TARGET=${shQuote(target)}`,
     `PUSH_URL=${shQuote(pushEndpoint)}`,
     '# 如需经本地代理 / Reality / Clash 出站，取消下行注释：',
@@ -1672,13 +1672,13 @@ export function scriptableEndpoint(site: string): string {
 export function buildScriptableWidget(
   site: string,
   apiKey = "lp_YOUR_WIDGET_KEY",
-  siteTitle = "Lee-probe",
+  siteTitle = "RustProbe",
 ): string {
   const origin = site.replace(/\/$/, "")
   const token = apiKey.trim() || "lp_YOUR_WIDGET_KEY"
-  const title = siteTitle.trim() || "Lee-probe"
+  const title = siteTitle.trim() || "RustProbe"
   return [
-    "// Lee-probe iOS Scriptable 桌面小组件",
+    "// RustProbe iOS Scriptable 桌面小组件",
     `const HUB_URL = ${JSON.stringify(origin)};`,
     `const API_KEY = ${JSON.stringify(token)};`,
     `const SITE_TITLE = ${JSON.stringify(title)};`,

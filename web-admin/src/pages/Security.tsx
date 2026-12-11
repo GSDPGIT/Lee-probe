@@ -814,7 +814,7 @@ export function Security({
             <Input
               value={String(s.oidc_client_id ?? "")}
               onChange={(e) => set("oidc_client_id", e.target.value)}
-              placeholder="lee-probe-admin"
+              placeholder="rustprobe-admin"
             />
           </Field>
           <Field

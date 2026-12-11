@@ -8508,7 +8508,7 @@ mod tests {
     async fn waiting_for_the_writer_leaves_the_runtime_running() {
         let scratch = Scratch::new();
         let db = std::sync::Arc::new(Db::open(&scratch.0).unwrap());
-        db.set("site_name", "Lee-probe").unwrap();
+        db.set("site_name", "RustProbe").unwrap();
         db.create_session("tok", Utc::now().timestamp() + 3600).unwrap();
         let (locked, taken) = std::sync::mpsc::channel();
         let (release, held) = std::sync::mpsc::channel::<()>();
@@ -8520,7 +8520,7 @@ mod tests {
                 let _ = held.recv();
             });
             taken.recv().unwrap();
-            assert_eq!(db.get("site_name").as_deref(), Some("Lee-probe"));
+            assert_eq!(db.get("site_name").as_deref(), Some("RustProbe"));
             assert!(db.session_valid("tok"));
             let db = db.clone();
             tokio::spawn(async move { db.set("queued", "ok") });

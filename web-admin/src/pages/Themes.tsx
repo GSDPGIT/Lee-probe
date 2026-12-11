@@ -157,7 +157,7 @@ function ThemeSettings({ theme, saved, onClose }: {
     const url = URL.createObjectURL(blob)
     const a = document.createElement("a")
     a.href = url
-    a.download = `lee-probe-theme-${theme.short}.json`
+    a.download = `rustprobe-theme-${theme.short}.json`
     a.click()
     setTimeout(() => URL.revokeObjectURL(url), 5000)
     toast.success("已导出脱敏主题外观 JSON（不含任何密钥）")

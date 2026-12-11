@@ -206,7 +206,7 @@ export default function App() {
         <header className="sticky top-0 z-10 border-b bg-background/80 backdrop-blur-md">
           <div className="mx-auto flex max-w-7xl items-center gap-3 px-4 py-3">
             <a href="/" className="font-semibold tracking-tight transition-opacity hover:opacity-70">
-              {me.site_name || "Lee-probe"}
+              {me.site_name && !/^(monitor|aurora monitor|lee-probe)$/i.test(me.site_name.trim()) ? me.site_name : "RustProbe"}
             </a>
             <span className="rounded-md bg-muted px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">后台</span>
             {isSubAccount && (

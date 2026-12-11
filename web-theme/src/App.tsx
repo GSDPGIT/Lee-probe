@@ -1339,7 +1339,7 @@ export function App() {
 
   const rawSiteName = me?.site_name?.trim() || ""
   const brandSiteName =
-    !rawSiteName || /^(monitor|aurora monitor)$/i.test(rawSiteName)
+    !rawSiteName || /^(monitor|aurora monitor|lee-probe)$/i.test(rawSiteName)
       ? "RustProbe"
       : rawSiteName
 

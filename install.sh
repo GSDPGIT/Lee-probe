@@ -1,5 +1,5 @@
 #!/bin/sh
-# Lee-probe v5.2.1 installer
+# RustProbe Agent installer
 # Installs monitor-agent as a systemd, OpenRC, OpenWrt procd, macOS launchd,
 # or FreeBSD rc.d service.
 # Use the panel's signed installation command, or verify the script separately.
@@ -411,7 +411,7 @@ esac
 
 add_user() {
 	if [ "$OS_KERNEL" = "FreeBSD" ] && command -v pw >/dev/null 2>&1; then
-		pw useradd monitor-agent -d /nonexistent -s /usr/sbin/nologin -c "monitor agent"
+		pw useradd monitor-agent -d /nonexistent -s /usr/sbin/nologin -c "RustProbe Agent"
 	elif command -v useradd >/dev/null 2>&1; then
 		useradd --system --no-create-home --shell /usr/sbin/nologin monitor-agent
 	elif command -v adduser >/dev/null 2>&1; then
@@ -730,7 +730,7 @@ elif [ "$INIT" = openrc ]; then
 	SERVICE_NEW=$(mktemp "$RC_FILE.install-XXXXXX")
 	cat >"$SERVICE_NEW" <<RC
 #!/sbin/openrc-run
-description="monitor agent"
+description="RustProbe Agent"
 command="$BIN"
 command_args="--interval $INTERVAL${INSECURE:+ --insecure}${ALLOW_PRIVATE_PING:+ --allow-private-ping}"
 supervisor="supervise-daemon"
@@ -807,7 +807,7 @@ else
 	SERVICE_NEW=$(mktemp "$UNIT_FILE.install-XXXXXX")
 	cat >"$SERVICE_NEW" <<UNIT
 [Unit]
-Description=monitor agent
+Description=RustProbe Agent
 After=network-online.target
 Wants=network-online.target
 

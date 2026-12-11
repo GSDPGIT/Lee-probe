@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Installs, upgrades, or uninstalls Lee-probe monitor-agent v5.2.1 on Windows.
+    Installs, upgrades, or uninstalls RustProbe Agent on Windows.
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\install.ps1 -Server https://hub.example.com -Token <TOKEN>
@@ -641,8 +641,8 @@ try {
             $start = if ($snapshot.Start -eq "disabled") { "demand" } else { $snapshot.Start }
             Invoke-SC config $ServiceName binPath= $svcBinCmd obj= $ServiceAccount start= $start | Out-Null
         } else {
-            Invoke-SC create $ServiceName binPath= $svcBinCmd obj= $ServiceAccount start= auto DisplayName= "Lee-probe Monitor Agent" | Out-Null
-            Invoke-SC description $ServiceName "Lee-probe lightweight cross-platform monitoring agent" | Out-Null
+            Invoke-SC create $ServiceName binPath= $svcBinCmd obj= $ServiceAccount start= auto DisplayName= "RustProbe Agent" | Out-Null
+            Invoke-SC description $ServiceName "RustProbe lightweight cross-platform telemetry agent" | Out-Null
             Invoke-SC failure $ServiceName reset= 86400 actions= restart/5000/restart/5000/restart/5000 | Out-Null
         }
         Start-Service -Name $ServiceName

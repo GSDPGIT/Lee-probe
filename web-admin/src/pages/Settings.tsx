@@ -226,7 +226,7 @@ function ApiKeysCard({ site, onKeyIssued }: { site: string; onKeyIssued?: (key: 
 
   const promSnippet = newlyCreated
     ? `scrape_configs:
-  - job_name: "lee-probe"
+  - job_name: "rustprobe"
     metrics_path: "/api/metrics"
     scheme: "${scheme}"
     authorization:
@@ -435,7 +435,7 @@ function ScriptableWidgetFold({ site, initialKey }: { site: string; initialKey: 
             <Button
               size="xs"
               variant="outline"
-              onClick={() => downloadTextFile("lee-probe-scriptable.js", code)}
+              onClick={() => downloadTextFile("rustprobe-scriptable.js", code)}
             >
               <Download className="size-3" /> 下载 .js
             </Button>
@@ -480,7 +480,7 @@ export function SettingsTab({ site, onSaved }: { site: string; onSaved: () => vo
             <Input
               value={String(s.site_name ?? "")}
               onChange={(e) => set("site_name", e.target.value)}
-              placeholder="Lee-probe"
+              placeholder="RustProbe"
             />
           </Field>
           <Field
@@ -616,7 +616,7 @@ export function SettingsTab({ site, onSaved }: { site: string; onSaved: () => vo
             help={
               <>
                 <p>先在 Hub 服务环境设置 MONITOR_TRUSTED_PROXY_SECRET，长度至少 32 字节。代理需从可信边界取得客户端 IP，并生成该地址的 HMAC-SHA256 签名。</p>
-                <p>可用 openssl rand -hex 32 生成密钥。代理发送单值 X-Lee-Probe-Client-IP 和 X-Lee-Probe-Client-IP-Signature，签名内容为 lee-probe-client-ip-v1: 后接规范化 IP，密钥使用环境变量的原始文本。</p>
+                <p>可用 openssl rand -hex 32 生成密钥。代理发送单值 X-RustProbe-Client-IP 和 X-RustProbe-Client-IP-Signature（兼容旧版 X-Lee-Probe-*），签名内容为 rustprobe-client-ip-v1: 后接规范化 IP，密钥使用环境变量的原始文本。</p>
                 <p>Hub 仅接受有效签名。缺少签名、签名错误或重复头时按 TCP 连接对端限流。</p>
               </>
             }

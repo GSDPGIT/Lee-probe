@@ -268,7 +268,7 @@ fn respond(
             .db
             .get("site_name")
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "Monitor".into());
+            .unwrap_or_else(|| "RustProbe".into());
         let manifest = serde_json::json!({
             "name": name,
             "short_name": name,

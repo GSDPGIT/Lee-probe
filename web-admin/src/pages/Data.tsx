@@ -188,7 +188,7 @@ function RemoteBackupFold() {
               spellCheck={false}
               value={text("backup_s3_bucket")}
               onChange={(e) => set("backup_s3_bucket", e.target.value)}
-              placeholder="lee-probe-backups"
+              placeholder="rustprobe-backups"
             />
           </Field>
           <Field label="路径前缀 Prefix（可选）">
@@ -324,8 +324,8 @@ function GitopsFold() {
         toast.success(`已加载当前站点的 ${fmt.toUpperCase()} 声明式配置`)
       } else {
         const mime = fmt === "yaml" ? "text/yaml;charset=utf-8" : "application/json;charset=utf-8"
-        downloadBlob(`lee-probe-gitops.${fmt}`, text, mime)
-        toast.success(`已导出 lee-probe-gitops.${fmt}`)
+        downloadBlob(`rustprobe-gitops.${fmt}`, text, mime)
+        toast.success(`已导出 rustprobe-gitops.${fmt}`)
       }
     } catch (err) {
       toast.error((err as Error).message)
