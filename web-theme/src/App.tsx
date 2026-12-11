@@ -1507,7 +1507,7 @@ export function App() {
 
       {/* Sticky Glass Header */}
       <header className="skin-header sticky top-0 z-30 border-b border-border/80 bg-background/80 backdrop-blur-md">
-        <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-x-2.5 gap-y-2 px-3 py-2 sm:flex-nowrap sm:gap-3 sm:px-6 sm:py-2.5">
+        <div className="mx-auto flex max-w-[1260px] flex-wrap items-center justify-between gap-x-2.5 gap-y-2 px-3 py-2 sm:flex-nowrap sm:gap-3 sm:px-6 sm:py-2.5">
           {/* Brand Title & Breadcrumb */}
           <div className="flex min-w-0 max-w-[55vw] items-center gap-2 sm:max-w-none">
             <button
@@ -1750,7 +1750,7 @@ export function App() {
         </div>
       </header>
 
-      <main className="relative z-10 mx-auto w-full max-w-[1440px] flex-1 space-y-4 px-4 pt-4 sm:px-6">
+      <main className="relative z-10 mx-auto w-full max-w-[1260px] flex-1 space-y-4 px-4 pt-4 sm:px-6">
         {/* Resilient Cached-Snapshot Warning Banner (Item 10) — Normal document flow, zero overlap */}
         {nodes !== null && (syncDegraded || error) && (
           <div
@@ -2298,7 +2298,7 @@ export function App() {
       </main>
 
       {/* Crafted Minimal Copyright & Repository Footer */}
-      <footer className="relative z-10 mx-auto mt-10 w-full max-w-[1440px] px-4 sm:px-6">
+      <footer className="relative z-10 mx-auto mt-10 w-full max-w-[1260px] px-4 sm:px-6">
         <div
           aria-hidden="true"
           className="h-px w-full"
