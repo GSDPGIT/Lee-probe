@@ -2356,7 +2356,7 @@ export function App() {
         const isJa = lang.startsWith("ja")
         return (
           <aside
-            aria-label={isEn ? "Demo Environment Notice" : "模拟演示站提示"}
+            aria-label={isEn ? "Demo Environment Notice" : isJa ? "デモ環境の案内" : "模拟演示站提示"}
             className="fixed right-3.5 bottom-3.5 z-40 flex items-center gap-2 rounded-full border border-border/80 bg-card/90 px-3 py-1.5 text-[11.5px] text-foreground shadow-lg backdrop-blur-md"
           >
             <span className="size-1.5 shrink-0 rounded-full bg-brand dot-pulse" aria-hidden="true" />
@@ -2378,7 +2378,7 @@ export function App() {
             <button
               type="button"
               onClick={() => setDemoNoticeClosed(true)}
-              aria-label={isEn ? "Dismiss notice" : "关闭提示"}
+              aria-label={isEn ? "Dismiss notice" : isJa ? "案内を閉じる" : "关闭提示"}
               className="ml-0.5 inline-flex size-4 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
             >
               ×

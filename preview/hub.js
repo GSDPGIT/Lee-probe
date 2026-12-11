@@ -2,7 +2,7 @@
 // in the theme's own page, it answers the public API reads a theme may make from
 // deterministic generated data through fetch, XMLHttpRequest and WebSocket.
 // Values follow the clock, so a theme polling or listening on the socket sees
-// them move. Updated for Lee-probe v5.2.1 (Web Worker Delta WS, i18n, Wallpaper
+// them move. Updated for RustProbe v5.9.0 (Web Worker Delta WS, i18n, Wallpaper
 // Workshop, PWA/WebPush, Homelab PVE/UPS/ZFS, NetDiag/RBL & SSH Shield).
 
 (() => {
@@ -447,7 +447,7 @@
       mem_total: memTotal,
       swap_total: GiB,
       disk_total: diskTotal,
-      agent_version: "5.2.1",
+      agent_version: "5.9.0",
       ...(state === "fresh"
         ? { last_seen: 0, last_seen_ago: null }
         : { last_seen: online ? now : now - OFFLINE_FOR, last_seen_ago: online ? 0 : OFFLINE_FOR }),
@@ -547,7 +547,7 @@
       page: {
         id: 1,
         slug,
-        title: slug === "prod-cloud" ? "Aurora Cloud 全球核心基础设施状态" : `Aurora Status · ${slug}`,
+        title: slug === "prod-cloud" ? "RustProbe Cloud 全球核心基础设施状态" : `RustProbe Status · ${slug}`,
         subtitle: "核心生产可用区 SLA、三网连通性与实时服务事件追踪",
         logo_url: "",
         show_hardware: showHardware,
@@ -959,7 +959,7 @@ ${items}
 
   function summaryBadge(url) {
     const isDark = url.searchParams.get("theme") !== "light"
-    const label = url.searchParams.get("label") || "Aurora Fleet"
+    const label = url.searchParams.get("label") || "RustProbe Fleet"
     const snap = snapshot().nodes
     const online = snap.filter((n) => n.online)
     const slaList = snap.filter((n) => typeof n.sla_30d === "number")
@@ -1010,8 +1010,8 @@ ${items}
         status: 200,
         type: "application/manifest+json; charset=utf-8",
         body: JSON.stringify({
-          name: "Aurora Monitor",
-          short_name: "Monitor",
+          name: "RustProbe",
+          short_name: "RustProbe",
           start_url: "/",
           display: "standalone",
           background_color: "#0b0f19",
@@ -1047,7 +1047,7 @@ ${items}
         history_days: HISTORY_DAYS,
         public_page: true,
         site: url.origin,
-        site_name: "Aurora Flagship · 预览站",
+        site_name: "RustProbe · 预览站",
         totp_enabled: true,
         passkey_enabled: true,
         oidc_enabled: false,
@@ -1095,7 +1095,7 @@ ${items}
         wallpaper_url: "",
         wallpaper_blur: 16,
         card_opacity: 0.82,
-        notice: "Lee-probe v5.2.1 旗舰预览：支持 Web Worker 独立流解码、三语动态切换 (中/EN/JP)、毛玻璃壁纸工坊、Homelab 宿主机深采 (PVE/UPS/ZFS)、跨境网络诊断/RBL 信誉与状态页故障通知订阅！",
+        notice: "RustProbe v5.9.0 旗舰预览：支持 Web Worker 独立流解码、三语动态切换 (中/EN/JP)、毛玻璃壁纸工坊、Homelab 宿主机深采 (PVE/UPS/ZFS)、跨境网络诊断/RBL 信誉与状态页故障通知订阅！",
       })
     }
     return text(404, "主题预览站没有这个接口")

@@ -16,19 +16,15 @@ function formatPushClock(ts: number): string {
   return HHMM.format(ms)
 }
 
-function formatPushTime(ts: number, isEn: boolean): string {
-  const clock = formatPushClock(ts)
-  if (!clock) return ""
-  return isEn ? `${clock} upd` : `${clock} 更新`
-}
-
-function monitorStatus(m: PublicPushMonitor, isEn: boolean) {
+function monitorStatus(m: PublicPushMonitor, isEn: boolean, isJa: boolean) {
   if (m.last_status === "fail" || m.last_status === "down") {
     return {
       tone: "fail" as const,
       dotClass: "bg-danger",
       badgeClass: "border-danger/35 bg-danger/[0.06] text-danger",
-      statusText: m.last_status === "down" ? (isEn ? "Timeout" : "超时下线") : (isEn ? "Error" : "异常"),
+      statusText: m.last_status === "down"
+        ? (isEn ? "Timeout" : isJa ? "タイムアウト" : "超时下线")
+        : (isEn ? "Error" : isJa ? "異常" : "异常"),
     }
   }
   if (m.stale || m.last_status === "pending" || !m.last_push_at) {
@@ -36,14 +32,16 @@ function monitorStatus(m: PublicPushMonitor, isEn: boolean) {
       tone: "warn" as const,
       dotClass: "bg-warn",
       badgeClass: "border-warn/35 bg-warn/[0.06] text-warn",
-      statusText: m.stale ? (isEn ? "Stale" : "已过期") : (isEn ? "Pending" : "等待上报"),
+      statusText: m.stale
+        ? (isEn ? "Stale" : isJa ? "期限切れ" : "已过期")
+        : (isEn ? "Pending" : isJa ? "待機中" : "等待上报"),
     }
   }
   return {
     tone: "ok" as const,
     dotClass: "bg-online dot-pulse",
     badgeClass: "border-online/30 bg-online/[0.05] text-online",
-    statusText: m.last_ping_ms != null ? `${Math.round(m.last_ping_ms)} ms` : (isEn ? "OK" : "正常"),
+    statusText: m.last_ping_ms != null ? `${Math.round(m.last_ping_ms)} ms` : (isEn ? "OK" : isJa ? "正常" : "正常"),
   }
 }
 
@@ -87,28 +85,28 @@ export function LinkHealthStrip({
   const [hoveredId, setHoveredId] = useState<number | null>(null)
   const { lang } = useI18n()
   const isEn = lang.startsWith("en")
+  const isJa = lang.startsWith("ja")
 
   const visible = selectTopStripMonitors(monitors)
   if (visible.length === 0) return null
 
   return (
     <section
-      aria-label={isEn ? "Key Links" : "关键链路监控"}
+      aria-label={isEn ? "Key Links" : isJa ? "主要リンク" : "关键链路监控"}
       className="surface px-2.5 py-2"
     >
       <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1.5 md:flex-nowrap">
         <div className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs font-semibold text-foreground">
           <IconActivity className="size-3.5 text-brand" />
-          <span>{isEn ? "Key Links" : "关键链路监控"}</span>
+          <span>{isEn ? "Key Links" : isJa ? "主要リンク" : "关键链路监控"}</span>
         </div>
 
         <span aria-hidden="true" className="hidden h-3.5 w-px shrink-0 bg-border/70 md:block" />
 
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1 md:flex-nowrap">
           {visible.map((m, idx) => {
-            const st = monitorStatus(m, isEn)
+            const st = monitorStatus(m, isEn, isJa)
             const clockText = formatPushClock(m.last_push_at)
-            const updatedText = formatPushTime(m.last_push_at, isEn)
             const clickable = m.node_id !== null && m.node_id > 0
 
             const pillContent = (
@@ -178,9 +176,9 @@ export function LinkHealthStrip({
                         {st.statusText}
                       </span>
                     </div>
-                    {updatedText && (
+                    {clockText && (
                       <div className="tnum mt-0.5 text-[10px] text-muted-foreground">
-                        {isEn ? `Updated: ${updatedText}` : `最近上报：${updatedText}`}
+                        {isEn ? `Updated: ${clockText}` : isJa ? `最終更新：${clockText}` : `最近上报：${clockText}`}
                       </div>
                     )}
                     {m.chain && (
@@ -190,12 +188,12 @@ export function LinkHealthStrip({
                     )}
                     {m.last_msg && (
                       <div className="mt-1 truncate text-[10.5px] text-muted-foreground">
-                        {isEn ? `Reply: ${m.last_msg}` : `返回：${m.last_msg}`}
+                        {isEn ? `Reply: ${m.last_msg}` : isJa ? `応答：${m.last_msg}` : `返回：${m.last_msg}`}
                       </div>
                     )}
                     <div className="tnum mt-1.5 flex flex-wrap items-center justify-between gap-1 border-t border-border/60 pt-1.5 text-[10px] text-muted-foreground">
-                      <span>{isEn ? `Every ${m.interval_secs}s · Grace ${m.grace_secs}s` : `周期 ${m.interval_secs}s · 宽限 ${m.grace_secs}s`}</span>
-                      <span>{isEn ? `Alert after ${m.alert_after}x` : `连续失败 ${m.alert_after} 次告警`}</span>
+                      <span>{isEn ? `Every ${m.interval_secs}s · Grace ${m.grace_secs}s` : isJa ? `間隔 ${m.interval_secs}s · 猶予 ${m.grace_secs}s` : `周期 ${m.interval_secs}s · 宽限 ${m.grace_secs}s`}</span>
+                      <span>{isEn ? `Alert after ${m.alert_after}x` : isJa ? `連続 ${m.alert_after} 回失敗で通知` : `连续失败 ${m.alert_after} 次告警`}</span>
                     </div>
                   </div>
                 )}

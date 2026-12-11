@@ -1010,9 +1010,14 @@ fn publish(themes: &Path, staging: &Path, expect: Option<&str>) -> Result<Theme>
             Ok(theme)
         }
         Err(e) => {
-            // Restore whatever was being served.
+            // Restore whatever was being served; if rollback fails, surface the backup path.
             if replacing {
-                let _ = fs::rename(&replaced, &destination);
+                if let Err(rollback_err) = fs::rename(&replaced, &destination) {
+                    return Err(anyhow::anyhow!(
+                        "theme publish failed ({e}); rollback from {} also failed ({rollback_err})",
+                        replaced.display()
+                    ));
+                }
             }
             Err(e.into())
         }

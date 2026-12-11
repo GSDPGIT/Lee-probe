@@ -19,7 +19,13 @@ export type LatencyGradientRgb = {
 export function normalizeLatencySamples(
   raw: { ms: number | null; ok: boolean }[],
   slots: number,
+  lang = "zh-CN",
 ): TelemetryBarSample[] {
+  const isEn = lang.startsWith("en")
+  const isJa = lang.startsWith("ja")
+  const noDataTip = isEn ? "No data" : isJa ? "データなし" : "无数据"
+  const timeoutTip = isEn ? "Timeout" : isJa ? "タイムアウト" : "超时"
+  const failTip = isEn ? "Failed" : isJa ? "失敗" : "失败"
   const sliced = raw.slice(-slots)
   const pad = Math.max(0, slots - sliced.length)
   const padded = [
@@ -34,10 +40,10 @@ export function normalizeLatencySamples(
 
   return padded.map((b) => {
     if (b.ms === null) {
-      return { pct: b.ok ? 14 : 78, ok: b.ok, ms: null, tip: b.ok ? "无数据" : "超时" }
+      return { pct: b.ok ? 14 : 78, ok: b.ok, ms: null, tip: b.ok ? noDataTip : timeoutTip }
     }
     if (!b.ok) {
-      return { pct: 86, ok: false, ms: b.ms, tip: "失败" }
+      return { pct: 86, ok: false, ms: b.ms, tip: failTip }
     }
     const absPct = 14 + (Math.min(Math.max(b.ms, 0), 550) / 550) * 80
     const localDelta = ((b.ms - avgMs) / span) * 14
@@ -74,7 +80,14 @@ export function buildSlaSamples(
   uptimeBars: number[] | undefined,
   slots: number,
   fallbackPct: number | null,
+  lang = "zh-CN",
 ): TelemetryBarSample[] {
+  const isEn = lang.startsWith("en")
+  const isJa = lang.startsWith("ja")
+  const noDataTip = isEn ? "No data" : isJa ? "データなし" : "暂无数据"
+  const fullTip = isEn ? "Full uptime" : isJa ? "終日稼働" : "全天在线"
+  const offTip = isEn ? "0.0% · Offline" : isJa ? "0.0% · オフライン" : "0.0% · 离线"
+  const partialTip = isEn ? "Partial outage" : isJa ? "一部断絶" : "在线未满"
   const hasBars = Boolean(uptimeBars && uptimeBars.length > 0)
   const src: (number | null)[] = hasBars
     ? uptimeBars!
@@ -87,17 +100,17 @@ export function buildSlaSamples(
     const isNoData =
       val == null || typeof val !== "number" || !Number.isFinite(val) || val < 0 || val === 255
     if (isNoData) {
-      out.push({ pct: 18, ok: true, sla: -1, tip: "暂无数据" })
+      out.push({ pct: 18, ok: true, sla: -1, tip: noDataTip })
       continue
     }
     const v = Math.min(100, val)
     const isFull = v >= 99.9
     const pct = isFull ? 100 : v <= 0 ? 30 : Math.max(36, Math.min(80, Math.round(32 + (v / 100) * 48)))
     const tip = isFull
-      ? `${v.toFixed(1)}% · 全天在线`
+      ? `${v.toFixed(1)}% · ${fullTip}`
       : v <= 0
-        ? "0.0% · 离线"
-        : `${v.toFixed(1)}% · 在线未满`
+        ? offTip
+        : `${v.toFixed(1)}% · ${partialTip}`
     out.push({ pct, ok: isFull, sla: v, tip })
   }
   return out

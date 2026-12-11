@@ -665,7 +665,7 @@ for (const sample of [
     assert.equal(m1[r0 + 3][c0 + 3], true)
     assert.equal(m1[r0 + 1][c0 + 1], false)
   }
-  const otpUri = "otpauth://totp/Lee-probe:admin?secret=JBSWY3DPEHPK3PXP&issuer=Lee-probe&digits=6&period=30"
+  const otpUri = "otpauth://totp/RustProbe:admin?secret=JBSWY3DPEHPK3PXP&issuer=RustProbe&digits=6&period=30"
   const mOtp = encodeQr(otpUri)
   assert.ok(mOtp.length >= 33 && (mOtp.length - 17) % 4 === 0)
   const svg = qrSvgPath(mOtp, 2)

@@ -52,7 +52,13 @@ const PLACEHOLDER_RGB: Record<string, { hex: string; rgb: string }> = {
 function normalizeSamples(
   raw: { ms: number | null; ok: boolean }[],
   slots: number,
+  lang = "zh-CN",
 ): BarSample[] {
+  const isEn = lang.startsWith("en")
+  const isJa = lang.startsWith("ja")
+  const noDataTip = isEn ? "No data" : isJa ? "データなし" : "无数据"
+  const timeoutTip = isEn ? "Timeout" : isJa ? "タイムアウト" : "超时"
+  const failTip = isEn ? "Failed" : isJa ? "失敗" : "失败"
   const sliced = raw.slice(-slots)
   const pad = Math.max(0, slots - sliced.length)
   const padded = [
@@ -65,14 +71,14 @@ function normalizeSamples(
   const span = Math.max(12, maxMs - minMs)
   return padded.map((b) => {
     if (b.ms === null) {
-      return { pct: b.ok ? 16 : 68, ok: b.ok, tip: b.ok ? "无数据" : "超时" }
+      return { pct: b.ok ? 16 : 68, ok: b.ok, tip: b.ok ? noDataTip : timeoutTip }
     }
     const p = !b.ok ? 80 : Math.round(20 + ((b.ms - minMs) / span) * 76)
     return {
       pct: Math.max(14, Math.min(98, p)),
       ok: b.ok,
       ms: b.ms,
-      tip: b.ok ? `${b.ms} ms` : "失败",
+      tip: b.ok ? `${b.ms} ms` : failTip,
     }
   })
 }
@@ -405,6 +411,7 @@ export const StudioNodeCard = memo(function StudioNodeCard({
 }) {
   const { lang } = useI18n()
   const isEn = lang.startsWith("en")
+  const isJa = lang.startsWith("ja")
   const m = node.metrics
   const isDep = deployed(node)
   const inMaint = isInMaintenance(node)
@@ -470,35 +477,37 @@ export const StudioNodeCard = memo(function StudioNodeCard({
 
   const linkSlots = Math.max(12, Math.min(36, primaryPush ? pushStripBars : probeStripBars))
   const row1HasData = Boolean(primaryPush || primaryProbe)
-  const row1Name = primaryPush?.name || primaryProbe?.name || (isEn ? "Link Monitor" : "链路监控")
+  const row1Name = primaryPush?.name || primaryProbe?.name || (isEn ? "Link Monitor" : isJa ? "リンク監視" : "链路监控")
   const row1MsText = primaryPush
     ? primaryPush.last_ping_ms != null
       ? `${primaryPush.last_ping_ms} ms`
       : primaryPush.last_status === "ok"
-        ? (isEn ? "OK" : "正常")
-        : (isEn ? "Timeout" : "超时")
+        ? (isEn ? "OK" : isJa ? "正常" : "正常")
+        : (isEn ? "Timeout" : isJa ? "タイムアウト" : "超时")
     : primaryProbe
       ? primaryProbe.latest_ms != null && primaryProbe.latest_ms >= 0
         ? `${primaryProbe.latest_ms} ms`
-        : (isEn ? "Offline" : "离线")
+        : (isEn ? "Offline" : isJa ? "オフライン" : "离线")
       : "—"
-  const failWord = isEn ? "Fail" : "请求失败率"
+  const failWord = isEn ? "Fail" : isJa ? "失敗率" : "请求失败率"
   const row1LossText = primaryPush
     ? `${failWord} ${(primaryPush.fail_rate_1h ?? 0).toFixed(1)}%`
     : primaryProbe
       ? `${failWord} ${(primaryProbe.fail_rate ?? 0).toFixed(1)}%`
-      : (isEn ? "No data" : "无数据")
+      : (isEn ? "No data" : isJa ? "データなし" : "无数据")
   const row1Samples: BarSample[] = primaryPush
     ? normalizeSamples(
         (primaryPush.samples ?? []).map((s) => ({ ms: s.ping_ms ?? null, ok: s.ok })),
         linkSlots,
+        lang,
       )
     : primaryProbe
       ? normalizeSamples(
           (primaryProbe.bars ?? []).map((b) => ({ ms: b.ms, ok: b.ok })),
           linkSlots,
+          lang,
         )
-      : Array.from({ length: linkSlots }, () => ({ pct: 18, ok: true, tip: isEn ? "No data" : "无数据" }))
+      : Array.from({ length: linkSlots }, () => ({ pct: 18, ok: true, tip: isEn ? "No data" : isJa ? "データなし" : "无数据" }))
 
   const phEnabled = probePlaceholder?.probe_placeholder_enabled ?? true
   const phTitle = isEn ? "OpenAI API" : (probePlaceholder?.probe_placeholder_title?.trim() || "OpenAI 响应")
@@ -521,6 +530,7 @@ export const StudioNodeCard = memo(function StudioNodeCard({
     ? normalizeLatencySamples(
         (secondaryProbe.bars ?? []).map((b) => ({ ms: b.ms, ok: b.ok })),
         row2Slots,
+        lang,
       )
     : Array.from({ length: row2Slots }, (_, i) => ({
         pct: 22 + (i % 3) * 8,
@@ -535,7 +545,7 @@ export const StudioNodeCard = memo(function StudioNodeCard({
 
   const slaSlots = Math.max(12, Math.min(36, slaStripBars))
   const slaVal = node.sla_30d ?? null
-  const slaSamples = buildSlaSamples(node.uptime_bars ?? undefined, slaSlots, slaVal)
+  const slaSamples = buildSlaSamples(node.uptime_bars ?? undefined, slaSlots, slaVal, lang)
 
   const renderTripleTelemetry = () => {
     const mode = skin.telMode
@@ -723,7 +733,7 @@ export const StudioNodeCard = memo(function StudioNodeCard({
           border: `1px solid ${inMaint ? "rgba(56,189,248,0.4)" : `rgba(${skin.offRgb},0.4)`}`,
         }}
       >
-        {inMaint ? muteRemainingText(node.mute_until) : "节点离线"}
+        {inMaint ? muteRemainingText(node.mute_until) : (isEn ? "Offline" : isJa ? "オフライン" : "节点离线")}
       </span>
     </div>
   ) : null

@@ -4800,9 +4800,15 @@ async fn fetch_theme(
         refuse!("release {tag} 里的 {ARCHIVE} 不是 gzip 格式，包本身有问题，请联系主题作者");
     }
 
+    // Acquire the shared theme publish gate so GitHub install/update cannot race
+    // with chunked uploads or deletes on the same theme directory.
+    let Ok(permit) = THEME_APPLY.try_acquire() else {
+        refuse!("另一项主题安装正在应用");
+    };
     // The same unpacking, validation and atomic replace an upload undergoes.
     let (themes, expect) = (app.themes.clone(), expect.map(str::to_owned));
     tokio::task::spawn_blocking(move || {
+        let _permit = permit;
         crate::frontend::install(&themes, std::io::Cursor::new(archive), expect.as_deref())
     })
     .await?
@@ -4826,6 +4832,9 @@ pub async fn theme_preview(_: Admin, State(app): State<Shared>, Path(short): Pat
 /// broken theme already takes, and leaving the setting intact means reinstalling
 /// the theme restores it.
 pub async fn delete_theme(_: Admin, State(app): State<Shared>, Path(short): Path<String>) -> Response {
+    let Ok(_permit) = THEME_APPLY.try_acquire() else {
+        return answer(StatusCode::CONFLICT, "另一项主题安装正在应用");
+    };
     match crate::frontend::remove(&app.themes, &short) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => fail(e),
