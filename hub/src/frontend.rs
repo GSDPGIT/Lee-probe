@@ -87,9 +87,9 @@ const TRUSTED_CSP: &str = "frame-ancestors 'none'";
 const DEFAULT_SW_JS: &str = r#"self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
 self.addEventListener('push', (e) => {
-  let d = { title: 'Lee-Probe', body: '', url: '/' };
+  let d = { title: 'RustProbe', body: '', url: '/' };
   try { if (e.data) Object.assign(d, e.data.json()); } catch (_) {}
-  e.waitUntil(self.registration.showNotification(d.title || 'Lee-Probe', {
+  e.waitUntil(self.registration.showNotification(d.title || 'RustProbe', {
     body: d.body || '',
     icon: '/apple-touch-icon.png',
     badge: '/favicon.svg',

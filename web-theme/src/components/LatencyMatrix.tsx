@@ -545,11 +545,11 @@ function exportMatrixPng(opts: {
   ctx.fillStyle = pal.muted
   ctx.font = `500 11px ${fontSans}`
   ctx.textAlign = "left"
-  ctx.fillText(`Lee-probe · © ${Math.max(2026, new Date().getFullYear())} GSDP${host}`, cardX + 20, footerY)
+  ctx.fillText(`RustProbe · © ${Math.max(2026, new Date().getFullYear())} GSDP${host}`, cardX + 20, footerY)
   ctx.textAlign = "right"
   ctx.fillText("健康分 0-100 综合评估延迟 / 抖动 / 丢包率", cardX + cardW - 20, footerY)
 
-  const fileName = `lee-probe-matrix-${opts.hoursLabel.replace(/\s+/g, "")}.png`
+  const fileName = `rustprobe-matrix-${opts.hoursLabel.replace(/\s+/g, "")}.png`
   const triggerDownload = (url: string, revoke: boolean) => {
     const a = document.createElement("a")
     a.href = url

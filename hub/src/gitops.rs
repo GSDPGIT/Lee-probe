@@ -489,7 +489,7 @@ fn write_yaml_value(out: &mut String, val: &Value, indent: usize) {
 
 pub fn to_yaml_string<T: Serialize>(value: &T) -> Result<String> {
     let json_val = serde_json::to_value(value)?;
-    let mut out = String::from("# Lee-Probe v5.0 Declarative GitOps Configuration\n");
+    let mut out = String::from("# RustProbe v6.0 Declarative GitOps Configuration\n");
     write_yaml_value(&mut out, &json_val, 0);
     Ok(out)
 }

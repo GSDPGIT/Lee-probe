@@ -737,18 +737,30 @@ fn forwarded_client_ip(headers: &HeaderMap, trusted: &[IpAddr]) -> Option<IpAddr
     chain.into_iter().rev().find(|ip| !trusted.contains(ip))
 }
 
-fn proxy_ip_attestation_message(ip: IpAddr) -> String {
-    format!("lee-probe-client-ip-v1:{}", ip.to_canonical())
+fn proxy_ip_attestation_message(prefix: &str, ip: IpAddr) -> String {
+    format!("{prefix}:{}", ip.to_canonical())
+}
+
+#[cfg(test)]
+fn proxy_client_ip_signature_v2(secret: &str, ip: IpAddr) -> String {
+    let key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes());
+    hex::encode(hmac::sign(&key, proxy_ip_attestation_message("rustprobe-client-ip-v1", ip).as_bytes()).as_ref())
 }
 
 #[cfg(test)]
 fn proxy_client_ip_signature(secret: &str, ip: IpAddr) -> String {
     let key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes());
-    hex::encode(hmac::sign(&key, proxy_ip_attestation_message(ip).as_bytes()).as_ref())
+    hex::encode(hmac::sign(&key, proxy_ip_attestation_message("lee-probe-client-ip-v1", ip).as_bytes()).as_ref())
 }
 
-fn proxy_client_ip(headers: &HeaderMap, expected_secret: &str) -> Option<IpAddr> {
-    let mut ip_values = headers.get_all("x-lee-probe-client-ip").iter();
+fn verify_attested_header_pair(
+    headers: &HeaderMap,
+    ip_header: &str,
+    sig_header: &str,
+    domain_sep: &str,
+    expected_secret: &str,
+) -> Option<IpAddr> {
+    let mut ip_values = headers.get_all(ip_header).iter();
     let client_ip = ip_values
         .next()?
         .to_str()
@@ -761,7 +773,7 @@ fn proxy_client_ip(headers: &HeaderMap, expected_secret: &str) -> Option<IpAddr>
         return None;
     }
 
-    let mut signature_values = headers.get_all("x-lee-probe-client-ip-signature").iter();
+    let mut signature_values = headers.get_all(sig_header).iter();
     let signature = signature_values.next()?.to_str().ok()?.trim();
     if signature_values.next().is_some()
         || signature.len() != 64
@@ -773,11 +785,38 @@ fn proxy_client_ip(headers: &HeaderMap, expected_secret: &str) -> Option<IpAddr>
     let key = hmac::Key::new(hmac::HMAC_SHA256, expected_secret.as_bytes());
     hmac::verify(
         &key,
-        proxy_ip_attestation_message(client_ip).as_bytes(),
+        proxy_ip_attestation_message(domain_sep, client_ip).as_bytes(),
         &signature,
     )
     .ok()?;
     Some(client_ip)
+}
+
+fn proxy_client_ip(headers: &HeaderMap, expected_secret: &str) -> Option<IpAddr> {
+    let has_new = headers.contains_key("x-rustprobe-client-ip")
+        || headers.contains_key("x-rustprobe-client-ip-signature");
+    let has_legacy = headers.contains_key("x-lee-probe-client-ip")
+        || headers.contains_key("x-lee-probe-client-ip-signature");
+    // Fail closed if both new and legacy attestation headers appear on the same request.
+    if has_new && has_legacy {
+        return None;
+    }
+    if has_new {
+        return verify_attested_header_pair(
+            headers,
+            "x-rustprobe-client-ip",
+            "x-rustprobe-client-ip-signature",
+            "rustprobe-client-ip-v1",
+            expected_secret,
+        );
+    }
+    verify_attested_header_pair(
+        headers,
+        "x-lee-probe-client-ip",
+        "x-lee-probe-client-ip-signature",
+        "lee-probe-client-ip-v1",
+        expected_secret,
+    )
 }
 
 pub fn client_ip(app: &crate::App, headers: &HeaderMap, peer: IpAddr) -> IpAddr {
@@ -1004,7 +1043,7 @@ pub async fn totp_setup(_: Admin, State(app): State<crate::Shared>) -> Response 
         .db
         .get("site_name")
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "Lee-Probe".to_owned());
+        .unwrap_or_else(|| "RustProbe".to_owned());
     let issuer_enc = urlencode(&issuer);
     let otpauth_url = format!(
         "otpauth://totp/{issuer_enc}:admin?secret={secret}&issuer={issuer_enc}&algorithm=SHA1&digits=6&period=30"
@@ -1465,7 +1504,7 @@ pub async fn passkey_register_start(
         .db
         .get("site_name")
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "Lee-Probe".to_owned());
+        .unwrap_or_else(|| "RustProbe".to_owned());
     let exclude = match app.db.passkey_cred_ids() {
         Ok(list) => list,
         Err(e) => return fail(e),
@@ -2481,6 +2520,19 @@ mod tests {
         assert_eq!(client_ip(&app, &forged, peer), peer, "forwarding headers alone are ignored");
         assert_eq!(client_ip(&app, &attested("wrong-proxy-attestation-key-that-is-long-enough", "198.51.100.9"), peer), peer);
         assert_eq!(client_ip(&app, &attested(secret, "198.51.100.9"), peer), ip("198.51.100.9"));
+
+        let mut attested_v2 = HeaderMap::new();
+        attested_v2.insert("x-rustprobe-client-ip", "198.51.100.12".parse().unwrap());
+        attested_v2.insert(
+            "x-rustprobe-client-ip-signature",
+            proxy_client_ip_signature_v2(secret, ip("198.51.100.12")).parse().unwrap(),
+        );
+        assert_eq!(client_ip(&app, &attested_v2, peer), ip("198.51.100.12"));
+
+        // Mixed legacy + v2 headers must fail closed
+        let mut mixed = attested_v2.clone();
+        mixed.insert("x-lee-probe-client-ip", "198.51.100.9".parse().unwrap());
+        assert_eq!(client_ip(&app, &mixed, peer), peer);
 
         let mut duplicate_signature = attested(secret, "198.51.100.9");
         let signature = proxy_client_ip_signature(secret, ip("198.51.100.9"));

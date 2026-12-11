@@ -139,13 +139,32 @@ jobs:
           VERSION="${GITHUB_REF_NAME#v}"
           for arch in amd64 arm64; do
             docker buildx build --platform "linux/$arch" \
-              --output "type=docker,dest=$RUNNER_TEMP/lee-probe-$arch.tar" \
+              --output "type=docker,dest=$RUNNER_TEMP/rustprobe-$arch.tar" \
               --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
               --label "org.opencontainers.image.revision=$GITHUB_SHA" \
               --label "org.opencontainers.image.version=$VERSION" \
-              -t "lee-probe:$VERSION" .
-            gzip -n < "$RUNNER_TEMP/lee-probe-$arch.tar" > "bin/lee-probe-container-linux-$arch.tar.gz"
+              -t "rustprobe:$VERSION" .
+            gzip -n < "$RUNNER_TEMP/rustprobe-$arch.tar" > "bin/rustprobe-container-linux-$arch.tar.gz"
           done
+
+      - name: Build Debian (.deb) packages
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          build_deb() {
+            local pkg="$1" bin_src="$2" bin_name="$3" arch="$4" desc="$5"
+            local root="$RUNNER_TEMP/deb-${pkg}-${arch}"
+            rm -rf "$root"
+            install -d -m 0755 "$root/DEBIAN" "$root/usr/local/bin"
+            install -m 0755 "$bin_src" "$root/usr/local/bin/$bin_name"
+            printf 'Package: %s\nVersion: %s\nArchitecture: %s\nMaintainer: GSDP <hello@rustprobe.com>\nHomepage: https://rustprobe.com\nDescription: %s\n' \
+              "${pkg}" "${VERSION}" "${arch}" "${desc}" > "$root/DEBIAN/control"
+            dpkg-deb --root-owner-group --build "$root" "bin/${pkg}_${VERSION}_${arch}.deb"
+          }
+          build_deb rustprobe-hub bin/monitor-hub-x86_64-unknown-linux-musl monitor-hub amd64 "Ultra-lightweight Rust server monitoring Hub (Zero WebShell, Read-Only MCP)"
+          build_deb rustprobe-hub bin/monitor-hub-aarch64-unknown-linux-musl monitor-hub arm64 "Ultra-lightweight Rust server monitoring Hub (Zero WebShell, Read-Only MCP)"
+          build_deb rustprobe-agent bin/monitor-agent-x86_64-unknown-linux-musl monitor-agent amd64 "Ultra-lightweight Rust server monitoring Agent (~4.5 MiB RSS)"
+          build_deb rustprobe-agent bin/monitor-agent-aarch64-unknown-linux-musl monitor-agent arm64 "Ultra-lightweight Rust server monitoring Agent (~4.5 MiB RSS)"
 
       - name: Sign release artifacts
         env:
@@ -181,10 +200,10 @@ jobs:
           cd bin
           printf '%s\n' "$GITHUB_REF_NAME" > release-version.txt
           sha256sum monitor-hub-* monitor-agent-* install.sh install.ps1 install-hub.sh \
-            rustprobe-install.sh compose.yaml lee-probe-container-linux-*.tar.gz release-version.txt > sha256sums.txt
+            rustprobe-install.sh compose.yaml rustprobe-container-linux-*.tar.gz rustprobe-*.deb release-version.txt > sha256sums.txt
           sha256sum -c sha256sums.txt
           for file in monitor-hub-* monitor-agent-* install.sh install.ps1 install-hub.sh \
-            rustprobe-install.sh compose.yaml lee-probe-container-linux-*.tar.gz sha256sums.txt; do
+            rustprobe-install.sh compose.yaml rustprobe-container-linux-*.tar.gz rustprobe-*.deb sha256sums.txt; do
             openssl pkeyutl -sign -rawin -inkey "$key" -in "$file" -out "$file.sig"
             openssl pkeyutl -verify -rawin -pubin -inkey "$pub" -in "$file" -sigfile "$file.sig" >/dev/null
           done
@@ -201,9 +220,9 @@ jobs:
       - name: Test signed portable Compose deployment
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          docker load -i bin/lee-probe-container-linux-amd64.tar.gz
-          docker run --rm --entrypoint /monitor-hub "lee-probe:$VERSION" --version | grep -Fx "$VERSION"
-          export LEE_PROBE_IMAGE="lee-probe:$VERSION"
+          docker load -i bin/rustprobe-container-linux-amd64.tar.gz
+          docker run --rm --entrypoint /monitor-hub "rustprobe:$VERSION" --version | grep -Fx "$VERSION"
+          export RUSTPROBE_IMAGE="rustprobe:$VERSION"
           trap 'docker compose down --volumes' EXIT
           docker compose up --pull never -d --wait --wait-timeout 75
           curl -fsS -o /dev/null http://127.0.0.1:28080/healthz

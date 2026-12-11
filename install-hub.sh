@@ -15,7 +15,7 @@ export PATH
 # dash runs none for a signal that kills it.
 trap 'exit 1' HUP INT TERM
 
-REPO="${LEE_PROBE_REPO:-GSDPGIT/rustprobe}"
+REPO="${RUSTPROBE_REPO:-${LEE_PROBE_REPO:-GSDPGIT/rustprobe}}"
 SERVICE="monitor-hub"
 UNIT="/etc/systemd/system/monitor-hub.service"
 ROOT="/opt/monitor"

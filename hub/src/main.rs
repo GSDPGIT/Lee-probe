@@ -281,13 +281,15 @@ fn allow_redirect(previous: &reqwest::Url, next: &reqwest::Url, hops: usize) -> 
 }
 
 /// Where the agent binaries and hub releases are published by default, with
-/// optional environment variable overrides (`LEE_PROBE_AGENT_REPO`,
-/// `LEE_PROBE_HUB_REPO`, or `LEE_PROBE_REPO`).
+/// optional environment variable overrides (`RUSTPROBE_AGENT_REPO`,
+/// `RUSTPROBE_HUB_REPO`, `RUSTPROBE_REPO`, or legacy `LEE_PROBE_*`).
 pub const AGENT_REPO: &str = "GSDPGIT/rustprobe";
 pub const HUB_REPO: &str = "GSDPGIT/rustprobe";
 
 pub fn agent_repo() -> String {
-    std::env::var("LEE_PROBE_AGENT_REPO")
+    std::env::var("RUSTPROBE_AGENT_REPO")
+        .or_else(|_| std::env::var("RUSTPROBE_REPO"))
+        .or_else(|_| std::env::var("LEE_PROBE_AGENT_REPO"))
         .or_else(|_| std::env::var("LEE_PROBE_REPO"))
         .ok()
         .map(|s| s.trim().to_owned())
@@ -296,7 +298,9 @@ pub fn agent_repo() -> String {
 }
 
 pub fn hub_repo() -> String {
-    std::env::var("LEE_PROBE_HUB_REPO")
+    std::env::var("RUSTPROBE_HUB_REPO")
+        .or_else(|_| std::env::var("RUSTPROBE_REPO"))
+        .or_else(|_| std::env::var("LEE_PROBE_HUB_REPO"))
         .or_else(|_| std::env::var("LEE_PROBE_REPO"))
         .ok()
         .map(|s| s.trim().to_owned())
@@ -1010,6 +1014,7 @@ fn router(app: Shared) -> Router {
         .route("/api/webpush/subscription", post(webpush::subscription))
         .route("/api/webpush/test", post(webpush::test_webpush))
         .route("/api/v1/scriptable.js", get(webpush::scriptable_widget))
+        .route("/metrics", get(api::prometheus_metrics))
         .route("/api/metrics", get(api::prometheus_metrics))
         .route("/api/v1/fleet", get(api::fleet_overview))
         .route("/api/v1/widget", get(api::widget_overview))

@@ -603,7 +603,7 @@ async fn post(app: &App, channel: &Channel, note: &Note) -> Result<u16, Failure>
             let mut payload = json!({
                 "title": full_title,
                 "body": note.message,
-                "group": "Lee-Probe",
+                "group": "RustProbe",
                 "sound": "minuet",
             });
             if !secret.is_empty() {
@@ -673,7 +673,7 @@ async fn post(app: &App, channel: &Channel, note: &Note) -> Result<u16, Failure>
                     "title": full_title,
                     "description": note.message,
                     "color": discord_color,
-                    "footer": { "text": format!("Lee-Probe · {}", time_str) }
+                    "footer": { "text": format!("RustProbe · {}", time_str) }
                 }
             ]
         })),

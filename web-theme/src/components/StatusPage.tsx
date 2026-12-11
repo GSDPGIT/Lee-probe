@@ -320,7 +320,7 @@ function exportSlaPng(
   ctx.fillStyle = "#64748b"
   ctx.font = `500 10.5px ${fontSans}`
   ctx.fillText(`${location.origin}/s/${data.page.slug}`, padX, H - 16)
-  const foot = `Powered by Lee-probe v5.2.1 · ${new Date().toLocaleString("zh-CN", { hour12: false })}`
+  const foot = `Powered by RustProbe · ${new Date().toLocaleString("zh-CN", { hour12: false })}`
   ctx.fillText(foot, W - padX - ctx.measureText(foot).width, H - 16)
 
   const a = document.createElement("a")
@@ -789,6 +789,72 @@ export function StatusPage({
               )}
             </section>
 
+            {/* HTTPS / TLS Certificate & Service Probes */}
+            {Array.isArray(data.domain_watches) && data.domain_watches.length > 0 && (
+              <section className="surface divide-y divide-border/70 overflow-hidden">
+                <div className="flex items-center justify-between bg-muted/35 px-4 py-2.5 text-xs">
+                  <div className="flex items-center gap-2">
+                    <IconLock className="size-3.5 text-online" />
+                    <span className="font-semibold text-foreground">HTTPS / SSL 拨测与证书监测</span>
+                  </div>
+                  <span className="tnum text-[11px] text-muted-foreground">
+                    正常 {data.domain_watches.filter((w) => w.ok).length} / {data.domain_watches.length}
+                  </span>
+                </div>
+                <div className="divide-y divide-border/60">
+                  {data.domain_watches.map((w) => (
+                    <div key={w.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className={cn("size-2 shrink-0 rounded-full", w.ok ? "bg-online" : "bg-danger")} />
+                        <span className="font-semibold text-foreground truncate">{w.name || w.domain}</span>
+                        <span className="font-mono text-[11px] text-muted-foreground truncate">
+                          {w.domain}{w.port && w.port !== 443 ? `:${w.port}` : ""}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
+                        {w.cert_days != null && (
+                          <span
+                            className={cn(
+                              "rounded-full px-2 py-0.5 ring-1 ring-inset",
+                              w.cert_days <= 14
+                                ? "bg-warn/15 text-warn ring-warn/30"
+                                : "bg-online/12 text-online ring-online/25",
+                            )}
+                          >
+                            SSL {w.cert_days}d
+                          </span>
+                        )}
+                        {w.chain_ok != null && (
+                          <span
+                            className={cn(
+                              "rounded-full px-2 py-0.5 ring-1 ring-inset",
+                              w.chain_ok
+                                ? "bg-online/10 text-online ring-online/20"
+                                : "bg-danger/15 text-danger ring-danger/30",
+                            )}
+                          >
+                            TLS {w.chain_ok ? "OK" : "ERR"}
+                          </span>
+                        )}
+                        {w.dns_ok != null && (
+                          <span
+                            className={cn(
+                              "rounded-full px-2 py-0.5 ring-1 ring-inset",
+                              w.dns_ok
+                                ? "bg-brand/10 text-brand ring-brand/20"
+                                : "bg-danger/15 text-danger ring-danger/30",
+                            )}
+                          >
+                            DNS {w.dns_ok ? "OK" : "ERR"}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+
             {/* Grouped Clean Node SLA Availability Cards */}
             {groupedNodes.map(([groupName, groupList]) => (
               <section key={groupName} className="surface divide-y divide-border/70 overflow-hidden">
@@ -964,7 +1030,7 @@ export function StatusPage({
             )}
 
             <footer className="pt-2 text-center text-[11px] text-muted-foreground">
-              Powered by Lee-Probe · © 2026 GSDP
+              Powered by RustProbe · © 2026 GSDP
             </footer>
           </>
         )}

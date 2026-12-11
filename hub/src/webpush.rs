@@ -470,7 +470,7 @@ pub async fn test_webpush(_: Admin, State(app): State<Shared>) -> Response {
     let sent = broadcast_scope(
         &app,
         "admin",
-        "Lee-Probe Web Push 测试",
+        "RustProbe Web Push 测试",
         "浏览器原生 VAPID 锁屏推送通道已连通！",
         "/admin",
     )
@@ -513,7 +513,7 @@ pub async fn scriptable_widget(
 // These must be at the very top of the file. Do not edit.
 // icon-color: deep-blue; icon-glyph: server;
 
-// Lee-probe v5.2.1 iOS Scriptable Fleet Widget
+// RustProbe iOS Scriptable Fleet Widget
 const HUB_URL = {safe_base};
 const API_KEY = "PASTE_YOUR_LP_WIDGET_KEY";
 const TITLE = {safe_title};

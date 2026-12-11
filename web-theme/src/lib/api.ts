@@ -173,11 +173,25 @@ export type StatusPageMeta = {
   show_matrix: boolean
 }
 
+export type StatusPageDomainWatch = {
+  id: number
+  name: string
+  domain: string
+  port: number
+  cert_days?: number | null
+  domain_days?: number | null
+  chain_ok?: boolean | null
+  dns_ok?: boolean | null
+  ok: boolean
+  last_check_at?: number
+}
+
 export type StatusPageData = {
   page: StatusPageMeta
   fleet_sla_30d?: number | null
   nodes: Node[]
   incidents: Incident[]
+  domain_watches?: StatusPageDomainWatch[]
   matrix?: LatencyMatrixResponse | null
 }
 

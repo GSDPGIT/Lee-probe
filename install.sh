@@ -13,7 +13,7 @@ set -eu
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 
-REPO="${LEE_PROBE_REPO:-GSDPGIT/rustprobe}"
+REPO="${RUSTPROBE_REPO:-${LEE_PROBE_REPO:-GSDPGIT/rustprobe}}"
 # Binary and token in one directory, giving a node a single path to inspect and
 # a single path to remove.
 ROOT="/opt/monitor"

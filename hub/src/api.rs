@@ -1340,7 +1340,7 @@ fn format_rate_short(bytes_per_sec: f64) -> String {
 
 fn render_pill_svg(label_raw: &str, status_raw: &str, dot_color: &str, light_theme: bool) -> String {
     let label_trimmed: String = label_raw.trim().chars().take(36).collect();
-    let label_clean = if label_trimmed.is_empty() { "Lee-Probe" } else { label_trimmed.as_str() };
+    let label_clean = if label_trimmed.is_empty() { "RustProbe" } else { label_trimmed.as_str() };
     let left_w = svg_text_width(label_clean).saturating_add(24).max(56);
     let right_w = svg_text_width(status_raw).saturating_add(34).max(80);
     let total_w = left_w + right_w;
@@ -1390,7 +1390,7 @@ pub async fn badge_summary(
         .db
         .get("site_name")
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "Lee-Probe".to_owned());
+        .unwrap_or_else(|| "RustProbe".to_owned());
     let label = query.label.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or(&default_label);
 
     let built = with_visible_nodes(&app, false, |views| {
@@ -5440,6 +5440,32 @@ pub async fn public_status_page(State(app): State<Shared>, Path(slug): Path<Stri
         Value::Null
     };
 
+    // Sanitized public HTTPS/SSL domain watches (strips resolved IPs and internal errors)
+    let domain_watches: Vec<Value> = app
+        .db
+        .domain_watches()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|w| {
+            let ok = w.chain_ok.unwrap_or(true)
+                && w.dns_ok.unwrap_or(true)
+                && w.last_error.is_empty()
+                && w.cert_days.map_or(true, |d| d > 0);
+            json!({
+                "id": w.id,
+                "name": w.name,
+                "domain": w.domain,
+                "port": w.port,
+                "cert_days": w.cert_days,
+                "domain_days": w.domain_days,
+                "chain_ok": w.chain_ok,
+                "dns_ok": w.dns_ok,
+                "ok": ok,
+                "last_check_at": w.last_check_at,
+            })
+        })
+        .collect();
+
     cors_public(Json(json!({
         "page": {
             "id": page.id,
@@ -5454,6 +5480,7 @@ pub async fn public_status_page(State(app): State<Shared>, Path(slug): Path<Stri
         "fleet_sla_30d": fleet_sla_30d,
         "nodes": nodes_json,
         "incidents": incidents,
+        "domain_watches": domain_watches,
         "matrix": matrix,
     })))
 }
@@ -6313,26 +6340,28 @@ pub async fn prometheus_metrics(State(app): State<Shared>, headers: HeaderMap) -
     let hub = app.db.hub_zone();
     let sla = sla_for_nodes(&app, now, &hub);
 
-    let mut out = String::with_capacity(nodes.len() * 512 + 512);
-    out.push_str("# HELP leeprobe_hub_info Hub version info.\n# TYPE leeprobe_hub_info gauge\n");
+    let mut out = String::with_capacity(nodes.len() * 512 + 1024);
+    out.push_str("# HELP rustprobe_hub_info Hub version info.\n# TYPE rustprobe_hub_info gauge\n");
     out.push_str(&format!(
-        "leeprobe_hub_info{{version=\"{}\"}} 1\n",
+        "rustprobe_hub_info{{version=\"{}\"}} 1\n",
         prom_escape(env!("CARGO_PKG_VERSION"))
     ));
-    out.push_str("# HELP leeprobe_node_online Whether the node is currently connected (1 = online, 0 = offline).\n# TYPE leeprobe_node_online gauge\n");
-    out.push_str("# HELP leeprobe_node_cpu_percent Current CPU usage percent.\n# TYPE leeprobe_node_cpu_percent gauge\n");
-    out.push_str("# HELP leeprobe_node_memory_used_bytes Current memory used in bytes.\n# TYPE leeprobe_node_memory_used_bytes gauge\n");
-    out.push_str("# HELP leeprobe_node_memory_total_bytes Total memory capacity in bytes.\n# TYPE leeprobe_node_memory_total_bytes gauge\n");
-    out.push_str("# HELP leeprobe_node_disk_used_bytes Current disk used in bytes.\n# TYPE leeprobe_node_disk_used_bytes gauge\n");
-    out.push_str("# HELP leeprobe_node_disk_total_bytes Total disk capacity in bytes.\n# TYPE leeprobe_node_disk_total_bytes gauge\n");
-    out.push_str("# HELP leeprobe_node_network_rx_bytes_per_sec Current inbound network rate in bytes/sec.\n# TYPE leeprobe_node_network_rx_bytes_per_sec gauge\n");
-    out.push_str("# HELP leeprobe_node_network_tx_bytes_per_sec Current outbound network rate in bytes/sec.\n# TYPE leeprobe_node_network_tx_bytes_per_sec gauge\n");
-    out.push_str("# HELP leeprobe_node_traffic_month_used_bytes Current billing period metered traffic in bytes.\n# TYPE leeprobe_node_traffic_month_used_bytes gauge\n");
-    out.push_str("# HELP leeprobe_node_traffic_limit_bytes Configured billing period traffic cap in bytes.\n# TYPE leeprobe_node_traffic_limit_bytes gauge\n");
-    out.push_str("# HELP leeprobe_node_temperature_celsius Current hardware temperature in Celsius.\n# TYPE leeprobe_node_temperature_celsius gauge\n");
-    out.push_str("# HELP leeprobe_node_oom_kills_total Cumulative kernel/cgroup OOM kills since boot.\n# TYPE leeprobe_node_oom_kills_total counter\n");
-    out.push_str("# HELP leeprobe_node_sla_30d_percent Rolling 30-day availability percentage.\n# TYPE leeprobe_node_sla_30d_percent gauge\n");
-    out.push_str("# HELP leeprobe_node_service_up Watched service/process/port status (1 = healthy, 0 = down).\n# TYPE leeprobe_node_service_up gauge\n");
+    out.push_str("# HELP rustprobe_node_online Whether the node is currently connected (1 = online, 0 = offline).\n# TYPE rustprobe_node_online gauge\n");
+    out.push_str("# HELP rustprobe_node_cpu_percent Current CPU usage percent.\n# TYPE rustprobe_node_cpu_percent gauge\n");
+    out.push_str("# HELP rustprobe_node_memory_used_bytes Current memory used in bytes.\n# TYPE rustprobe_node_memory_used_bytes gauge\n");
+    out.push_str("# HELP rustprobe_node_memory_total_bytes Total memory capacity in bytes.\n# TYPE rustprobe_node_memory_total_bytes gauge\n");
+    out.push_str("# HELP rustprobe_node_disk_used_bytes Current disk used in bytes.\n# TYPE rustprobe_node_disk_used_bytes gauge\n");
+    out.push_str("# HELP rustprobe_node_disk_total_bytes Total disk capacity in bytes.\n# TYPE rustprobe_node_disk_total_bytes gauge\n");
+    out.push_str("# HELP rustprobe_node_network_rx_bytes_per_sec Current inbound network rate in bytes/sec.\n# TYPE rustprobe_node_network_rx_bytes_per_sec gauge\n");
+    out.push_str("# HELP rustprobe_node_network_tx_bytes_per_sec Current outbound network rate in bytes/sec.\n# TYPE rustprobe_node_network_tx_bytes_per_sec gauge\n");
+    out.push_str("# HELP rustprobe_node_traffic_month_used_bytes Current billing period metered traffic in bytes.\n# TYPE rustprobe_node_traffic_month_used_bytes gauge\n");
+    out.push_str("# HELP rustprobe_node_traffic_limit_bytes Configured billing period traffic cap in bytes.\n# TYPE rustprobe_node_traffic_limit_bytes gauge\n");
+    out.push_str("# HELP rustprobe_node_temperature_celsius Current hardware temperature in Celsius.\n# TYPE rustprobe_node_temperature_celsius gauge\n");
+    out.push_str("# HELP rustprobe_node_oom_kills_total Cumulative kernel/cgroup OOM kills since boot.\n# TYPE rustprobe_node_oom_kills_total counter\n");
+    out.push_str("# HELP rustprobe_node_sla_30d_percent Rolling 30-day availability percentage.\n# TYPE rustprobe_node_sla_30d_percent gauge\n");
+    out.push_str("# HELP rustprobe_node_service_up Watched service/process/port status (1 = healthy, 0 = down).\n# TYPE rustprobe_node_service_up gauge\n");
+    out.push_str("# HELP rustprobe_domain_watch_up Watched HTTPS/TLS endpoint health (1 = healthy, 0 = degraded).\n# TYPE rustprobe_domain_watch_up gauge\n");
+    out.push_str("# HELP rustprobe_domain_cert_days_remaining Remaining TLS certificate validity in days.\n# TYPE rustprobe_domain_cert_days_remaining gauge\n");
 
     let agents = app.agents.read().unwrap_or_else(|e| e.into_inner());
     let none = Traffic::default();
@@ -6348,14 +6377,14 @@ pub async fn prometheus_metrics(State(app): State<Shared>, headers: HeaderMap) -
         );
         let agent = agents.get(&n.id);
         let online = usize::from(agent.is_some());
-        out.push_str(&format!("leeprobe_node_online{{{labels}}} {online}\n"));
+        out.push_str(&format!("rustprobe_node_online{{{labels}}} {online}\n"));
 
         let tr = traffic.get(&n.id).unwrap_or(&none);
         out.push_str(&format!(
-            "leeprobe_node_traffic_month_used_bytes{{{labels}}} {}\n",
+            "rustprobe_node_traffic_month_used_bytes{{{labels}}} {}\n",
             tr.month_used(&n.traffic_mode)
         ));
-        out.push_str(&format!("leeprobe_node_traffic_limit_bytes{{{labels}}} {}\n", n.traffic_limit));
+        out.push_str(&format!("rustprobe_node_traffic_limit_bytes{{{labels}}} {}\n", n.traffic_limit));
 
         let mem_total = agent
             .and_then(|a| a.metrics.as_ref()?.figure("mem_total")?.as_i64())
@@ -6363,43 +6392,43 @@ pub async fn prometheus_metrics(State(app): State<Shared>, headers: HeaderMap) -
         let disk_total = agent
             .and_then(|a| a.metrics.as_ref()?.figure("disk_total")?.as_i64())
             .unwrap_or(n.disk_total);
-        out.push_str(&format!("leeprobe_node_memory_total_bytes{{{labels}}} {mem_total}\n"));
-        out.push_str(&format!("leeprobe_node_disk_total_bytes{{{labels}}} {disk_total}\n"));
+        out.push_str(&format!("rustprobe_node_memory_total_bytes{{{labels}}} {mem_total}\n"));
+        out.push_str(&format!("rustprobe_node_disk_total_bytes{{{labels}}} {disk_total}\n"));
 
         if let Some((Some(pct), _)) = sla.get(&n.id) {
-            out.push_str(&format!("leeprobe_node_sla_30d_percent{{{labels}}} {pct:.2}\n"));
+            out.push_str(&format!("rustprobe_node_sla_30d_percent{{{labels}}} {pct:.2}\n"));
         }
 
         if let Some(report) = agent.and_then(|a| a.metrics.as_ref()) {
             if let Some(v) = report.figure("cpu").and_then(serde_json::Number::as_f64) {
                 if v.is_finite() {
-                    out.push_str(&format!("leeprobe_node_cpu_percent{{{labels}}} {v}\n"));
+                    out.push_str(&format!("rustprobe_node_cpu_percent{{{labels}}} {v}\n"));
                 }
             }
             if let Some(v) = report.figure("mem_used").and_then(serde_json::Number::as_i64) {
-                out.push_str(&format!("leeprobe_node_memory_used_bytes{{{labels}}} {v}\n"));
+                out.push_str(&format!("rustprobe_node_memory_used_bytes{{{labels}}} {v}\n"));
             }
             if let Some(v) = report.figure("disk_used").and_then(serde_json::Number::as_i64) {
-                out.push_str(&format!("leeprobe_node_disk_used_bytes{{{labels}}} {v}\n"));
+                out.push_str(&format!("rustprobe_node_disk_used_bytes{{{labels}}} {v}\n"));
             }
             if let Some(v) = report.figure("net_rx").and_then(serde_json::Number::as_i64) {
-                out.push_str(&format!("leeprobe_node_network_rx_bytes_per_sec{{{labels}}} {v}\n"));
+                out.push_str(&format!("rustprobe_node_network_rx_bytes_per_sec{{{labels}}} {v}\n"));
             }
             if let Some(v) = report.figure("net_tx").and_then(serde_json::Number::as_i64) {
-                out.push_str(&format!("leeprobe_node_network_tx_bytes_per_sec{{{labels}}} {v}\n"));
+                out.push_str(&format!("rustprobe_node_network_tx_bytes_per_sec{{{labels}}} {v}\n"));
             }
             if let Some(v) = report.figure("temp").and_then(serde_json::Number::as_f64) {
                 if v.is_finite() {
-                    out.push_str(&format!("leeprobe_node_temperature_celsius{{{labels}}} {v}\n"));
+                    out.push_str(&format!("rustprobe_node_temperature_celsius{{{labels}}} {v}\n"));
                 }
             }
             if let Some(v) = report.figure("oom_kills").and_then(serde_json::Number::as_u64) {
-                out.push_str(&format!("leeprobe_node_oom_kills_total{{{labels}}} {v}\n"));
+                out.push_str(&format!("rustprobe_node_oom_kills_total{{{labels}}} {v}\n"));
             }
             if let Some(services) = report.services() {
                 for svc in services {
                     out.push_str(&format!(
-                        "leeprobe_node_service_up{{{labels},service=\"{}\",kind=\"{}\"}} {}\n",
+                        "rustprobe_node_service_up{{{labels},service=\"{}\",kind=\"{}\"}} {}\n",
                         prom_escape(&svc.name),
                         prom_escape(&svc.kind),
                         usize::from(svc.ok),
@@ -6409,6 +6438,27 @@ pub async fn prometheus_metrics(State(app): State<Shared>, headers: HeaderMap) -
         }
     }
     drop(agents);
+
+    if let Ok(watches) = app.db.domain_watches() {
+        for w in watches {
+            let w_labels = format!(
+                "name=\"{}\",domain=\"{}\",port=\"{}\"",
+                prom_escape(&w.name),
+                prom_escape(&w.domain),
+                w.port,
+            );
+            let ok = usize::from(
+                w.chain_ok.unwrap_or(true)
+                    && w.dns_ok.unwrap_or(true)
+                    && w.last_error.is_empty()
+                    && w.cert_days.map_or(true, |d| d > 0),
+            );
+            out.push_str(&format!("rustprobe_domain_watch_up{{{w_labels}}} {ok}\n"));
+            if let Some(days) = w.cert_days {
+                out.push_str(&format!("rustprobe_domain_cert_days_remaining{{{w_labels}}} {days}\n"));
+            }
+        }
+    }
 
     (
         [
@@ -9553,9 +9603,10 @@ mod tests {
         let prom_text =
             String::from_utf8(axum::body::to_bytes(prom_ok.into_body(), 65_536).await.unwrap().to_vec())
                 .unwrap();
-        assert!(prom_text.contains("leeprobe_node_online{id=\"1\",name=\"HK CN2\""));
-        assert!(prom_text.contains("leeprobe_node_oom_kills_total{"));
-        assert!(prom_text.contains("leeprobe_node_service_up{"));
+        assert!(prom_text.contains("rustprobe_hub_info{"));
+        assert!(prom_text.contains("rustprobe_node_online{id=\"1\",name=\"HK CN2\""));
+        assert!(prom_text.contains("rustprobe_node_oom_kills_total{"));
+        assert!(prom_text.contains("rustprobe_node_service_up{"));
 
         assert_eq!(
             fleet_overview(State(app.clone()), bearer_hdr(prom_key["key"].as_str().unwrap()))

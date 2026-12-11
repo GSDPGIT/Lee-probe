@@ -557,7 +557,7 @@ export function ShareModal({
       // 6. Footer Anti-tamper Timestamp & Watermark
       ctx.font = `500 10.5px ${fontSans}`
       ctx.fillStyle = "#64748b"
-      ctx.fillText(`${siteName || "Aurora Monitor"} · 实时节点体检报告`, padX, H - 16)
+      ctx.fillText(`${siteName || "RustProbe"} · 实时节点体检报告`, padX, H - 16)
 
       if (includeWatermark) {
         const stamp = "Powered by RustProbe · rustprobe.com"
