@@ -245,6 +245,15 @@ function readUrlPreviewMode(): ThemePref | undefined {
   }
 }
 
+function readUrlCardFxMode(): "off" | "subtle" {
+  try {
+    const raw = (new URLSearchParams(window.location.search).get("fx") ?? "").trim().toLowerCase()
+    return raw === "subtle" || raw === "soft" || raw === "on" ? "subtle" : "off"
+  } catch {
+    return "off"
+  }
+}
+
 function useTriTheme() {
   const [pref, setPref] = useState<ThemePref>(() => {
     const urlMode = readUrlPreviewMode()
@@ -329,6 +338,7 @@ function applyLayoutPaletteDom(layout: LayoutId, palette: PaletteId, isDark: boo
   root.dataset.layout = layout
   root.dataset.palette = palette
   root.dataset.skin = layoutPaletteToLegacySkin(layout, palette)
+  root.dataset.cardFx = readUrlCardFxMode()
 
   const studio = resolveStudioSkin(layout, isDark)
   if (studio) {
@@ -669,7 +679,10 @@ function SkinDrawerPanel({
                       key={raw.id}
                       type="button"
                       aria-pressed={selected}
-                      onClick={() => onSelectLayout(raw.id)}
+                      onClick={() => {
+                        onSelectLayout(raw.id)
+                        setOpen(false)
+                      }}
                       title={`${displayName} · ${displayDesc}`}
                       className={cn(
                         "flex items-center gap-2.5 rounded-lg border px-2.5 py-2 text-left transition-all",

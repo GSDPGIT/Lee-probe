@@ -119,7 +119,7 @@ export function LinkHealthStrip({
                 {clockText && (
                   <span className="tnum hidden shrink-0 text-[10px] text-muted-foreground sm:inline">
                     {clockText}
-                    <span className="hidden xl:inline">{isEn ? "" : " 更新"}</span>
+                    <span className="hidden 2xl:inline">{isEn ? "" : " 更新"}</span>
                   </span>
                 )}
                 {clickable && (

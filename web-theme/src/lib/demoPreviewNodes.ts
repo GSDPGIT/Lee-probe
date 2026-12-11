@@ -215,6 +215,32 @@ const DEMO_SPECS: DemoSpec[] = [
   },
 ]
 
+function buildDemoUnlocks(country: string, isEn: boolean) {
+  const isHk = country === "HK"
+  const isTw = country === "TW"
+  return [
+    { service: "ChatGPT", region: isHk ? "" : country, status: isHk ? "no" : "ok" },
+    { service: "Claude", region: isHk ? "" : country, status: isHk ? "no" : "ok" },
+    { service: "Gemini", region: isHk ? "" : country, status: isHk ? "no" : "ok" },
+    { service: "Netflix", region: country, status: "ok" },
+    { service: "YouTube", region: country, status: "ok" },
+    { service: "Disney+", region: country, status: "ok" },
+    { service: "TikTok", region: isHk ? "" : country, status: isHk ? "no" : "ok" },
+    { service: "Spotify", region: country, status: "ok" },
+    { service: "Prime Video", region: country, status: "ok" },
+    {
+      service: isEn ? "Bilibili HKTW" : "Bilibili 港澳台",
+      region: isHk || isTw ? "HKTW" : "",
+      status: isHk || isTw ? "ok" : "no",
+    },
+    {
+      service: "Bahamut",
+      region: isTw ? "TW" : "",
+      status: isTw ? "ok" : "no",
+    },
+  ]
+}
+
 export function localizeDemoNodes(nodes: Node[], isEn: boolean): Node[] {
   return nodes.map((n) => {
     const spec = DEMO_SPECS.find((s) => s.id === n.id)
@@ -230,7 +256,11 @@ export function localizeDemoNodes(nodes: Node[], isEn: boolean): Node[] {
           rtt_ms: r.rtt_ms,
         }))
       : spec.routes
-    return { ...n, group, metrics: { ...n.metrics, routes } }
+    return {
+      ...n,
+      group,
+      metrics: { ...n.metrics, routes, unlocks: buildDemoUnlocks(spec.country, isEn) },
+    }
   })
 }
 
@@ -313,12 +343,7 @@ export function buildDemoPreviewNodes(): Node[] {
               rtt_ms: r.rtt_ms,
             }))
           : s.routes,
-        unlocks: [
-          { service: "ChatGPT", region: s.country, status: "ok" },
-          { service: "Claude", region: s.country, status: s.country === "HK" ? "no" : "ok" },
-          { service: "Netflix", region: s.country, status: "ok" },
-          { service: "YouTube", region: s.country, status: "ok" },
-        ],
+        unlocks: buildDemoUnlocks(s.country, en),
       },
     }
   })
@@ -369,13 +394,13 @@ function makePushSamples(baseMs: number, seed: number, count = 24, stepSec = 180
 }
 
 /** Realistic direct + selective relay-to-landing monitors:
- *  - 4 concise top-bar key-link pills (never truncated on desktop)
- *  - 8 card-only (`group_name: "card"`) monitors (2 more relay hops + 6 direct links) so all 12 cards show Row 1 telemetry. */
+ *  - 5 concise top-bar key-link pills (balanced width, never truncated on desktop)
+ *  - 7 card-only (`group_name: "card"`) monitors (2 more relay hops + 5 direct links) so all 12 cards show Row 1 telemetry. */
 export function buildDemoPublicPushMonitors(): PublicPushMonitor[] {
   const en = isEnglishDemo()
   const now = NOW()
   const defs = [
-    // --- Top bar key links (4 concise pills so every label renders in full with zero ellipsis) ---
+    // --- Top bar key links (5 concise pills so every label renders in full with zero ellipsis) ---
     {
       id: 901,
       nameZh: "家里→香港",
@@ -416,18 +441,18 @@ export function buildDemoPublicPushMonitors(): PublicPushMonitor[] {
       chainEn: "Home → CMI Direct → SG-SIN",
       baseMs: 74,
     },
-
-    // --- Card-only monitors (2 clear relay examples + 6 clean direct links) ---
     {
       id: 905,
-      nameZh: "家里→法兰克福",
-      nameEn: "Home→DE-FRA",
-      group: "card",
+      nameZh: "家里→德国",
+      nameEn: "Home→DE",
+      group: "exit:de-fra",
       nodeId: 5,
       chainZh: "家里宽带 → AS9929 直连 → DE-FRA",
       chainEn: "Home → AS9929 Direct → DE-FRA",
       baseMs: 158,
     },
+
+    // --- Card-only monitors (2 clear relay examples + 5 clean direct links) ---
     {
       id: 906,
       nameZh: "港中转→圣何塞",

@@ -19,7 +19,7 @@ import {
   uptime,
   useLiveRates,
 } from "@/lib/format"
-import { t as translate, useI18n, type LangCode } from "@/lib/i18n"
+import { getLang, t as translate, useI18n, type LangCode } from "@/lib/i18n"
 
 export function CountryFlag({ code, className }: { code?: string; className?: string }) {
   const [failed, setFailed] = useState(false)
@@ -487,6 +487,7 @@ export function IpNativeBadge({
 }
 
 export function unlockShortLabel(u: UnlockInfo): string {
+  const isEn = getLang().startsWith("en")
   const svc =
     u.service === "Netflix"
       ? "NF"
@@ -501,9 +502,13 @@ export function unlockShortLabel(u: UnlockInfo): string {
               : u.service === "Prime Video"
                 ? "Prime"
                 : u.service === "Bilibili 港澳台"
-                  ? "B站港澳台"
+                  ? isEn
+                    ? "Bilibili HKTW"
+                    : "B站港澳台"
                   : u.service === "Bahamut"
-                    ? "动画疯"
+                    ? isEn
+                      ? "Bahamut"
+                      : "动画疯"
                     : u.service
   return u.region ? `${svc} ${u.region}` : svc
 }
