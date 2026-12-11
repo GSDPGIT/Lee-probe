@@ -72,7 +72,7 @@ const DEMO_SPECS: DemoSpec[] = [
   {
     id: 1, name: "US-LAX · CN2 GIA Pro", country: "US", group: "北美优化",
     cpu: 18.4, cores: 4, memG: 6, memPct: 0.34, diskG: 80, diskPct: 0.28,
-    rxM: 42.6, txM: 38.2, monthG: 612, limitG: 2000, price: 49.9, cur: "USD", cycle: "yearly", days: 248,
+    rxM: 42.6, txM: 38.2, monthG: 612, limitG: 2000, price: 199.0, cur: "USD", cycle: "yearly", days: 292,
     os: "Debian 12.8", cpuName: "AMD EPYC 9654", sla: 99.98, dip: -1,
     homeMs: 134, relayMs: 116, openaiMs: 24, cfMs: 8,
     routes: [
@@ -84,7 +84,7 @@ const DEMO_SPECS: DemoSpec[] = [
   {
     id: 2, name: "JP-TYO · IIJ Edge", country: "JP", group: "亚太精品",
     cpu: 24.1, cores: 2, memG: 4, memPct: 0.46, diskG: 60, diskPct: 0.35,
-    rxM: 28.4, txM: 25.9, monthG: 428, limitG: 1500, price: 88, cur: "CNY", cycle: "monthly", days: 21,
+    rxM: 28.4, txM: 25.9, monthG: 428, limitG: 1500, price: 1180, cur: "CNY", cycle: "yearly", days: 268,
     os: "Ubuntu 24.04", cpuName: "Intel Xeon Gold 6338", sla: 99.96, dip: 12,
     homeMs: 58, relayMs: 39, openaiMs: 96, cfMs: 6,
     routes: [
@@ -96,7 +96,7 @@ const DEMO_SPECS: DemoSpec[] = [
   {
     id: 3, name: "HK-HKG · CMI Direct", country: "HK", group: "亚太精品",
     cpu: 31.8, cores: 2, memG: 2, memPct: 0.58, diskG: 40, diskPct: 0.41,
-    rxM: 64.2, txM: 59.1, monthG: 790, limitG: 1000, price: 6.9, cur: "USD", cycle: "monthly", days: 18,
+    rxM: 64.2, txM: 59.1, monthG: 790, limitG: 1000, price: 168.0, cur: "USD", cycle: "yearly", days: 245,
     os: "Alpine 3.21", cpuName: "AMD EPYC 7763", sla: 99.99, dip: -1,
     homeMs: 32, relayMs: 11, openaiMs: 148, cfMs: 5,
     routes: [
@@ -108,7 +108,7 @@ const DEMO_SPECS: DemoSpec[] = [
   {
     id: 4, name: "SG-SIN · BGP Native", country: "SG", group: "亚太精品",
     cpu: 14.2, cores: 2, memG: 4, memPct: 0.29, diskG: 50, diskPct: 0.22,
-    rxM: 19.8, txM: 17.5, monthG: 310, limitG: 2000, price: 36, cur: "USD", cycle: "yearly", days: 312,
+    rxM: 19.8, txM: 17.5, monthG: 310, limitG: 2000, price: 188.0, cur: "USD", cycle: "yearly", days: 312,
     os: "Debian 12.8", cpuName: "AMD EPYC 7443P", sla: 99.95, dip: 7,
     homeMs: 76, relayMs: 34, openaiMs: 112, cfMs: 7,
     routes: [
@@ -120,7 +120,7 @@ const DEMO_SPECS: DemoSpec[] = [
   {
     id: 5, name: "DE-FRA · 9929 Core", country: "DE", group: "欧洲骨干",
     cpu: 11.6, cores: 4, memG: 8, memPct: 0.31, diskG: 120, diskPct: 0.39,
-    rxM: 22.1, txM: 18.4, monthG: 540, limitG: 4000, price: 5.5, cur: "EUR", cycle: "monthly", days: 26,
+    rxM: 22.1, txM: 18.4, monthG: 540, limitG: 4000, price: 149.0, cur: "EUR", cycle: "yearly", days: 284,
     os: "Ubuntu 24.04", cpuName: "AMD EPYC 7543", sla: 99.97, dip: -1,
     homeMs: 162, relayMs: 149, openaiMs: 78, cfMs: 9,
     routes: [
@@ -132,7 +132,7 @@ const DEMO_SPECS: DemoSpec[] = [
   {
     id: 6, name: "US-SJC · 4837 Storage", country: "US", group: "北美优化",
     cpu: 9.3, cores: 2, memG: 2, memPct: 0.42, diskG: 200, diskPct: 0.54,
-    rxM: 15.2, txM: 12.8, monthG: 268, limitG: 3000, price: 24.9, cur: "USD", cycle: "yearly", days: 194,
+    rxM: 15.2, txM: 12.8, monthG: 268, limitG: 3000, price: 119.0, cur: "USD", cycle: "yearly", days: 226,
     os: "Debian 12.8", cpuName: "Intel Xeon E5-2699", sla: 99.92, dip: 19,
     homeMs: 146, relayMs: 124, openaiMs: 19, cfMs: 6,
     routes: [
@@ -144,7 +144,7 @@ const DEMO_SPECS: DemoSpec[] = [
   {
     id: 7, name: "UK-LON · Tier-1 Edge", country: "GB", group: "欧洲骨干",
     cpu: 16.9, cores: 2, memG: 4, memPct: 0.38, diskG: 60, diskPct: 0.27,
-    rxM: 12.4, txM: 10.9, monthG: 195, limitG: 2000, price: 4.9, cur: "GBP", cycle: "monthly", days: 14,
+    rxM: 12.4, txM: 10.9, monthG: 195, limitG: 2000, price: 128.0, cur: "GBP", cycle: "yearly", days: 254,
     os: "Rocky 9.5", cpuName: "AMD EPYC 7713", sla: 99.99, dip: -1,
     homeMs: 178, relayMs: 16, openaiMs: 72, cfMs: 8,
     routes: [
@@ -156,7 +156,7 @@ const DEMO_SPECS: DemoSpec[] = [
   {
     id: 8, name: "KR-SEL · KT Direct", country: "KR", group: "亚太精品",
     cpu: 22.5, cores: 2, memG: 4, memPct: 0.49, diskG: 50, diskPct: 0.33,
-    rxM: 31.5, txM: 29.0, monthG: 472, limitG: 1500, price: 7.5, cur: "USD", cycle: "monthly", days: 23,
+    rxM: 31.5, txM: 29.0, monthG: 472, limitG: 1500, price: 156.0, cur: "USD", cycle: "yearly", days: 276,
     os: "Ubuntu 24.04", cpuName: "AMD EPYC 7313", sla: 99.94, dip: 4,
     homeMs: 49, relayMs: 29, openaiMs: 104, cfMs: 11,
     routes: [
@@ -168,7 +168,7 @@ const DEMO_SPECS: DemoSpec[] = [
   {
     id: 9, name: "NL-AMS · NVMe Hub", country: "NL", group: "欧洲骨干",
     cpu: 13.7, cores: 4, memG: 8, memPct: 0.36, diskG: 160, diskPct: 0.44,
-    rxM: 27.3, txM: 24.1, monthG: 685, limitG: 5000, price: 39.9, cur: "EUR", cycle: "yearly", days: 281,
+    rxM: 27.3, txM: 24.1, monthG: 685, limitG: 5000, price: 168.0, cur: "EUR", cycle: "yearly", days: 305,
     os: "Debian 12.8", cpuName: "AMD EPYC 9354P", sla: 99.98, dip: -1,
     homeMs: 169, relayMs: 9, openaiMs: 74, cfMs: 7,
     routes: [
@@ -180,7 +180,7 @@ const DEMO_SPECS: DemoSpec[] = [
   {
     id: 10, name: "TW-TPE · HiNet Native", country: "TW", group: "亚太精品",
     cpu: 19.6, cores: 2, memG: 4, memPct: 0.41, diskG: 50, diskPct: 0.31,
-    rxM: 35.8, txM: 33.4, monthG: 518, limitG: 2000, price: 9.9, cur: "USD", cycle: "monthly", days: 19,
+    rxM: 35.8, txM: 33.4, monthG: 518, limitG: 2000, price: 240.0, cur: "USD", cycle: "yearly", days: 318,
     os: "Debian 12.8", cpuName: "AMD EPYC 7R13", sla: 99.97, dip: -1,
     homeMs: 46, relayMs: 18, openaiMs: 108, cfMs: 6,
     routes: [
@@ -192,7 +192,7 @@ const DEMO_SPECS: DemoSpec[] = [
   {
     id: 11, name: "US-NYC · 9929 East", country: "US", group: "北美优化",
     cpu: 15.1, cores: 4, memG: 4, memPct: 0.37, diskG: 80, diskPct: 0.29,
-    rxM: 21.6, txM: 19.2, monthG: 392, limitG: 2500, price: 32.0, cur: "USD", cycle: "yearly", days: 163,
+    rxM: 21.6, txM: 19.2, monthG: 392, limitG: 2500, price: 158.0, cur: "USD", cycle: "yearly", days: 262,
     os: "Ubuntu 24.04", cpuName: "AMD EPYC 9654", sla: 99.96, dip: 15,
     homeMs: 184, relayMs: 64, openaiMs: 14, cfMs: 5,
     routes: [
@@ -204,7 +204,7 @@ const DEMO_SPECS: DemoSpec[] = [
   {
     id: 12, name: "JP-OSA · SoftBank BBTEC", country: "JP", group: "亚太精品",
     cpu: 20.8, cores: 2, memG: 4, memPct: 0.44, diskG: 60, diskPct: 0.36,
-    rxM: 29.5, txM: 27.1, monthG: 446, limitG: 1500, price: 78, cur: "CNY", cycle: "monthly", days: 25,
+    rxM: 29.5, txM: 27.1, monthG: 446, limitG: 1500, price: 1480, cur: "CNY", cycle: "yearly", days: 295,
     os: "Alpine 3.21", cpuName: "Intel Xeon Platinum 8358", sla: 99.98, dip: -1,
     homeMs: 52, relayMs: 38, openaiMs: 92, cfMs: 7,
     routes: [
