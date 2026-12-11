@@ -5,6 +5,8 @@
 # Frontend packages
 **/node_modules/
 **/dist/
+!community-themes/*/dist/
+!community-themes/*/dist/**
 **/.vite/
 
 # Runtime & local databases
