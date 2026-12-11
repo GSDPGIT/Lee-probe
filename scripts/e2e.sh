@@ -152,8 +152,11 @@ API_KEY=$(panel -H "Cookie: $COOKIE" \
 	jq -r '.key // empty')
 [ -n "$API_KEY" ] || fail "creating a scoped API key returned no key"
 METRICS_TXT=$(curl -fsS -H "Authorization: Bearer $API_KEY" "$URL/api/metrics")
-printf '%s\n' "$METRICS_TXT" | grep -q 'leeprobe_node_online' ||
-	fail "/api/metrics missing leeprobe_node_online: $METRICS_TXT"
+printf '%s\n' "$METRICS_TXT" | grep -q 'rustprobe_node_online' ||
+	fail "/api/metrics missing rustprobe_node_online: $METRICS_TXT"
+METRICS_ALIAS=$(curl -fsS -H "Authorization: Bearer $API_KEY" "$URL/metrics")
+printf '%s\n' "$METRICS_ALIAS" | grep -q 'rustprobe_hub_info' ||
+	fail "/metrics alias missing rustprobe_hub_info: $METRICS_ALIAS"
 FLEET_JSON=$(curl -fsS -H "Authorization: Bearer $API_KEY" "$URL/api/v1/fleet")
 echo "$FLEET_JSON" | jq -e '.summary.total == 1 and .summary.online == 1' >/dev/null ||
 	fail "/api/v1/fleet summary mismatch: $FLEET_JSON"
@@ -163,8 +166,8 @@ panel -o /dev/null -H "Cookie: $COOKIE" \
 	-d "{\"slug\":\"e2e-status\",\"title\":\"E2E Cloud\",\"node_ids\":[$ID],\"show_hardware\":false,\"show_matrix\":true}" \
 	"$URL/api/admin/status-pages" || fail "creating status page failed"
 SP_JSON=$(curl -fsS "$URL/api/status-pages/e2e-status")
-echo "$SP_JSON" | jq -e '.page.title == "E2E Cloud" and (.nodes[0].cpu_name // "") == ""' >/dev/null ||
-	fail "status page failed to strip hardware fields: $SP_JSON"
+echo "$SP_JSON" | jq -e '.page.title == "E2E Cloud" and (.nodes[0].cpu_name // "") == "" and (.domain_watches | type == "array")' >/dev/null ||
+	fail "status page failed to strip hardware fields or include domain_watches: $SP_JSON"
 curl -fsS "$URL/api/status-pages/e2e-status/rss.xml" | grep -q '<rss' ||
 	fail "status page RSS feed invalid"
 
