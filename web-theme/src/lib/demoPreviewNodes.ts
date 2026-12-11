@@ -348,19 +348,18 @@ function makePushSamples(baseMs: number, seed: number, count = 24, stepSec = 180
   })
 }
 
-/** Realistic direct + relay-to-landing monitors:
- *  - 6 top-bar key-link monitors (`active` + `exit:*`) covering direct home exits and IEPL/HK relay chains
- *  - 6 card-only (`group_name: "card"`) relay-to-landing hop monitors so EVERY one of the 12 cards shows
- *    real E2E / Relay→Landing telemetry on Row 1 + OpenAI API on Row 2 (zero red offline placeholder bars). */
+/** Realistic direct + selective relay-to-landing monitors:
+ *  - 4 concise top-bar key-link pills (never truncated on desktop)
+ *  - 8 card-only (`group_name: "card"`) monitors (2 more relay hops + 6 direct links) so all 12 cards show Row 1 telemetry. */
 export function buildDemoPublicPushMonitors(): PublicPushMonitor[] {
   const en = isEnglishDemo()
   const now = NOW()
   const defs = [
-    // --- Top bar key links (also bound to nodes 3, 1, 2, 4, 10, 5) ---
+    // --- Top bar key links (4 concise pills so every label renders in full with zero ellipsis) ---
     {
       id: 901,
-      nameZh: "家里→当前出口(HK-CMI)",
-      nameEn: "Home→Active Exit (HK-CMI)",
+      nameZh: "家里→香港",
+      nameEn: "Home→HK",
       group: "active",
       nodeId: 3,
       chainZh: "家里宽带 → 深港直连 → HK-CMI",
@@ -369,8 +368,18 @@ export function buildDemoPublicPushMonitors(): PublicPushMonitor[] {
     },
     {
       id: 902,
-      nameZh: "家里→港中转→美西落地",
-      nameEn: "Home→HK Relay→US-LAX",
+      nameZh: "家里→东京",
+      nameEn: "Home→JP",
+      group: "exit:jp-tyo",
+      nodeId: 2,
+      chainZh: "家里宽带 → IIJ 直连 → JP-TYO",
+      chainEn: "Home → IIJ Direct → JP-TYO",
+      baseMs: 54,
+    },
+    {
+      id: 903,
+      nameZh: "家里→港→美西",
+      nameEn: "Home→HK→LAX",
       group: "exit:us-lax",
       nodeId: 1,
       chainZh: "家里宽带 → HK-CMI 中转 → US-LAX CN2 落地",
@@ -378,51 +387,31 @@ export function buildDemoPublicPushMonitors(): PublicPushMonitor[] {
       baseMs: 148,
     },
     {
-      id: 903,
-      nameZh: "家里→沪日IEPL→东京落地",
-      nameEn: "Home→SH IEPL→JP-TYO",
-      group: "exit:jp-tyo",
-      nodeId: 2,
-      chainZh: "家里宽带 → 沪日 IEPL 中转 → JP-TYO IIJ 落地",
-      chainEn: "Home → SH-JP IEPL Relay → JP-TYO Landing",
-      baseMs: 42,
-    },
-    {
       id: 904,
-      nameZh: "家里→深港IEPL→新加落地",
-      nameEn: "Home→SZ IEPL→SG-SIN",
+      nameZh: "家里→新加坡",
+      nameEn: "Home→SG",
       group: "exit:sg-sin",
       nodeId: 4,
-      chainZh: "家里宽带 → 深港 IEPL 中转 → SG-SIN BGP 落地",
-      chainEn: "Home → SZ-HK IEPL Relay → SG-SIN Landing",
-      baseMs: 54,
+      chainZh: "家里宽带 → CMI 直连 → SG-SIN",
+      chainEn: "Home → CMI Direct → SG-SIN",
+      baseMs: 74,
     },
+
+    // --- Card-only monitors (2 clear relay examples + 6 clean direct links) ---
     {
       id: 905,
-      nameZh: "家里→台湾 HiNet",
-      nameEn: "Home→Taipei HiNet",
-      group: "exit:tw-hinet",
-      nodeId: 10,
-      chainZh: "家里宽带 → 厦门海缆直连 → TW-HiNet 落地",
-      chainEn: "Home → Subsea Direct → TW-HiNet",
-      baseMs: 46,
+      nameZh: "家里→法兰克福",
+      nameEn: "Home→DE-FRA",
+      group: "card",
+      nodeId: 5,
+      chainZh: "家里宽带 → AS9929 直连 → DE-FRA",
+      chainEn: "Home → AS9929 Direct → DE-FRA",
+      baseMs: 158,
     },
     {
       id: 906,
-      nameZh: "家里→德中转→欧洲落地",
-      nameEn: "Home→DE 9929→EU Core",
-      group: "exit:de-fra",
-      nodeId: 5,
-      chainZh: "家里宽带 → 联通 9929 中转 → DE-FRA 落地",
-      chainEn: "Home → AS9929 Relay → DE-FRA Landing",
-      baseMs: 166,
-    },
-
-    // --- Card-only Relay → Landing monitors (bound to remaining nodes 6, 7, 8, 9, 11, 12) ---
-    {
-      id: 911,
-      nameZh: "港中转→圣何塞落地",
-      nameEn: "HK Relay→US-SJC",
+      nameZh: "港中转→圣何塞",
+      nameEn: "HK Relay→SJC",
       group: "card",
       nodeId: 6,
       chainZh: "HK-CMI 中转 → 跨洋海缆 → US-SJC 落地",
@@ -430,52 +419,62 @@ export function buildDemoPublicPushMonitors(): PublicPushMonitor[] {
       baseMs: 124,
     },
     {
-      id: 912,
-      nameZh: "德9929中转→伦敦落地",
-      nameEn: "DE 9929 Relay→UK-LON",
+      id: 907,
+      nameZh: "家里→伦敦",
+      nameEn: "Home→UK-LON",
       group: "card",
       nodeId: 7,
-      chainZh: "DE-FRA 9929 中转 → 欧陆内网 → UK-LON 落地",
-      chainEn: "DE-FRA 9929 Relay → EU Backbone → UK-LON",
-      baseMs: 16,
+      chainZh: "家里宽带 → AS9929 直连 → UK-LON",
+      chainEn: "Home → AS9929 Direct → UK-LON",
+      baseMs: 169,
     },
     {
-      id: 913,
-      nameZh: "鲁韩CN2中转→首尔落地",
-      nameEn: "CN2 Relay→KR-SEL",
+      id: 908,
+      nameZh: "家里→首尔",
+      nameEn: "Home→KR-SEL",
       group: "card",
       nodeId: 8,
-      chainZh: "青岛 CN2 中转 → 中韩海缆 → KR-SEL 落地",
-      chainEn: "Qingdao CN2 Relay → Subsea → KR-SEL",
-      baseMs: 29,
+      chainZh: "家里宽带 → CN2 直连 → KR-SEL",
+      chainEn: "Home → CN2 Direct → KR-SEL",
+      baseMs: 46,
     },
     {
-      id: 914,
-      nameZh: "德9929中转→阿姆落地",
-      nameEn: "DE 9929 Relay→NL-AMS",
+      id: 909,
+      nameZh: "家里→阿姆斯特丹",
+      nameEn: "Home→NL-AMS",
       group: "card",
       nodeId: 9,
-      chainZh: "DE-FRA 9929 中转 → 德荷骨干 → NL-AMS 落地",
-      chainEn: "DE-FRA 9929 Relay → DE-NL Core → NL-AMS",
-      baseMs: 9,
+      chainZh: "家里宽带 → AS9929 直连 → NL-AMS",
+      chainEn: "Home → AS9929 Direct → NL-AMS",
+      baseMs: 163,
     },
     {
-      id: 915,
-      nameZh: "美西GIA中转→纽约落地",
-      nameEn: "LAX GIA Relay→US-NYC",
+      id: 910,
+      nameZh: "家里→台北",
+      nameEn: "Home→TW-TPE",
+      group: "card",
+      nodeId: 10,
+      chainZh: "家里宽带 → 厦门海缆直连 → TW-HiNet",
+      chainEn: "Home → Subsea Direct → TW-HiNet",
+      baseMs: 42,
+    },
+    {
+      id: 911,
+      nameZh: "家里→纽约",
+      nameEn: "Home→US-NYC",
       group: "card",
       nodeId: 11,
-      chainZh: "US-LAX CN2 GIA 中转 → 美东骨干 → US-NYC 落地",
-      chainEn: "US-LAX CN2 GIA Relay → US Core → US-NYC",
-      baseMs: 64,
+      chainZh: "家里宽带 → AS9929 直连 → US-NYC",
+      chainEn: "Home → AS9929 Direct → US-NYC",
+      baseMs: 179,
     },
     {
-      id: 916,
-      nameZh: "沪日IEPL中转→大阪落地",
-      nameEn: "SH IEPL Relay→JP-OSA",
+      id: 912,
+      nameZh: "沪日IEPL→大阪",
+      nameEn: "SH IEPL→OSA",
       group: "card",
       nodeId: 12,
-      chainZh: "沪日 IEPL 专线中转 → 软银 BBTEC → JP-OSA 落地",
+      chainZh: "沪日 IEPL 中转 → 软银 BBTEC → JP-OSA 落地",
       chainEn: "SH-JP IEPL Relay → SoftBank → JP-OSA",
       baseMs: 38,
     },
@@ -508,8 +507,8 @@ export function buildDemoPublicPushMonitors(): PublicPushMonitor[] {
 
 export function buildDemoPushMonitorHistory(id: number, hours: number): PushMonitorSample[] {
   const baseMap: Record<number, number> = {
-    901: 32, 902: 148, 903: 42, 904: 54, 905: 46, 906: 166,
-    911: 124, 912: 16, 913: 29, 914: 9, 915: 64, 916: 38,
+    901: 32, 902: 54, 903: 148, 904: 74, 905: 158, 906: 124,
+    907: 169, 908: 46, 909: 163, 910: 42, 911: 179, 912: 38,
   }
   const base = baseMap[id] ?? 65
   const count = Math.min(60, Math.max(24, hours * 2))
@@ -517,7 +516,8 @@ export function buildDemoPushMonitorHistory(id: number, hours: number): PushMoni
   return makePushSamples(base, id % 11, count, step)
 }
 
-/** Per-node OpenAI API focus strip (Row 2 on every card, paired with Row 1 Home/Relay→Landing push monitor) */
+/** Per-node OpenAI API focus strip (Row 2).
+ *  Intentionally omits Hong Kong (id=3) so visitors can see the built-in "OpenAI 响应 · 关闭" indicator feature realistically. */
 export function buildDemoFocusProbes(limit = 24): FocusProbesMap {
   const en = isEnglishDemo()
   const now = NOW()
@@ -525,6 +525,7 @@ export function buildDemoFocusProbes(limit = 24): FocusProbesMap {
   const out: FocusProbesMap = {}
 
   for (const s of DEMO_SPECS) {
+    if (s.country === "HK") continue
     const bars = Array.from({ length: count }, (_, i) => {
       const wave = Math.sin((i + s.id * 2) * 0.55) * Math.max(2, s.openaiMs * 0.08)
       const ms = Number(Math.max(8, s.openaiMs + wave).toFixed(1))
