@@ -184,6 +184,54 @@ mod tests {
         assert_eq!(err_line.matches("127.0.0.1").count(), 1);
     }
 
+    #[tokio::test]
+    async fn dual_stack_dial_prefers_ipv4_without_rewriting_ipv6_literals() {
+        let v4 = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = v4.local_addr().unwrap().port();
+        let Ok(_v6) = std::net::TcpListener::bind(("::1", port)) else {
+            return eprintln!("skipped: no IPv6 loopback on the same port");
+        };
+        assert!(dial_hub("::1", port, true).await.unwrap().peer_addr().unwrap().is_ipv6());
+        let addresses: Vec<_> = tokio::net::lookup_host(("localhost", port)).await.unwrap().collect();
+        if !addresses.iter().any(SocketAddr::is_ipv4) || !addresses.iter().any(SocketAddr::is_ipv6) {
+            return eprintln!("skipped: localhost is not dual-stack");
+        }
+        let native = dial_hub("localhost", port, false).await.unwrap();
+        assert_eq!(native.peer_addr().unwrap(), addresses[0]);
+        assert!(dial_hub("localhost", port, true).await.unwrap().peer_addr().unwrap().is_ipv4());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn zero_interval_worker_ticks_at_floor_and_stops_on_removal() {
+        let (tx, mut rx) = mpsc::channel(4);
+        let ctx = ProbeRunnerCtx {
+            tx, reply_method: "ping", allow_private: false, use_cbor: false, tls_cfg: shared_tls_config(),
+        };
+        // A filtered literal produces a result without DNS or a network connection.
+        let task = PingTask {
+            id: 1, target: "127.0.0.1:1".into(), interval: 0, kind: "tcp".into(),
+            expect_code: 0, expect_keyword: String::new(),
+        };
+        let mut workers = Vec::new();
+        sync_ping_workers(&mut workers, vec![task.clone()], &ctx);
+        let original = workers[0].2.abort_handle();
+        let timeout = Duration::from_secs(6);
+        tokio::time::timeout(timeout, rx.recv()).await.unwrap().unwrap();
+        let start = Instant::now();
+        tokio::time::timeout(timeout, rx.recv()).await.unwrap().unwrap();
+        assert_eq!(start.elapsed(), Duration::from_secs(5));
+        assert!(!original.is_finished());
+
+        let changed = PingTask { interval: 60, ..task };
+        sync_ping_workers(&mut workers, vec![changed], &ctx);
+        tokio::time::timeout(timeout, rx.recv()).await.unwrap().unwrap();
+        assert!(original.is_finished());
+        assert!(!workers[0].2.is_finished());
+        sync_ping_workers(&mut workers, Vec::new(), &ctx);
+        drop(ctx);
+        assert!(tokio::time::timeout(timeout, rx.recv()).await.unwrap().is_none());
+    }
+
     #[tokio::test(start_paused = true)]
     async fn dial_fallback_and_write_silence_budget() {
         #[cfg(target_os = "linux")]
@@ -273,6 +321,20 @@ mod tests {
         let mut plain = StickyEncoder::default();
         assert_eq!(decode(plain.encode_report(&sample(5), &mut buf, false).unwrap()), decode(plain.encode_report(&sample(5), &mut buf, true).unwrap()));
 
+        let full = serde_json::to_value(sample(5)).unwrap();
+        for key in ["boot_id", "iface", "mem_total", "swap_total", "disk_total", "smart"] {
+            let mut one = StickyEncoder::from_keys(vec![key.into(), key.into()]);
+            let first = decode(one.encode_report(&sample(5), &mut buf, true).unwrap());
+            assert_eq!(first, full, "first report for {key}");
+            let mut expected = full.clone();
+            assert!(expected.as_object_mut().unwrap().remove(key).is_some());
+            for cbor in [false, true] {
+                let delta = decode(one.encode_report(&sample(5), &mut buf, cbor).unwrap());
+                assert_eq!(delta["cpu"], 1.0);
+                assert_eq!(delta, expected, "only {key} should be omitted, cbor={cbor}");
+            }
+        }
+
         let mut enc = StickyEncoder::from_keys(vec!["boot_id".into(), "disk_total".into(), "smart".into()]);
         let f1 = decode(enc.encode_report(&sample(5), &mut buf, true).unwrap());
         assert_eq!(f1["boot_id"], "b");
@@ -284,6 +346,8 @@ mod tests {
 
         let ws = ws_buffer_config();
         assert_eq!((ws.read_buffer_size, ws.write_buffer_size, ws.max_write_buffer_size), (4096, 4096, 16384));
+        assert_eq!(ws.max_frame_size, Some(MAX_MESSAGE));
+        assert_eq!(ws.max_message_size, Some(MAX_MESSAGE));
         let mut store = rustls::RootCertStore::empty();
         assert_eq!(append_pem_roots(&mut store, b"-----BEGIN CERTIFICATE-----\nMIIBZjCCAQygAwIBAgICEAAwCgYIKoZIzj0EAwIwFDESMBAGA1UEAwwJbG9jYWxo\nb3N0MB4XDTIwMDEwMTAwMDAwMFoXDTM2MTEyODEzMDgyNFowFDESMBAGA1UEAwwJ\nbG9jYWxob3N0MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEErExdzk9VRjo17wk\ne8deCd6Qa57iivH9E1dWVAnrjoDuAHJ+0ayndVr0iBdOdVm6esRQYjfK8TCnpDVh\noeTSi6NOMEwwGgYDVR0RBBMwEYIJbG9jYWxob3N0hwR/AAABMA8GA1UdEwEB/wQF\nMAMBAf8wHQYDVR0OBBYEFLPe+iRqpHoC0dkTtEsulhgf7YCJMAoGCCqGSM49BAMC\nA0gAMEUCIQCK9pnEXWptF9G/qRe3nE2rcmYgIyoz6c0AmS+LkvlO5gIgD5yVHG9H\nFk9sS1L7C1aB+7gCp6LaXlvduDcPi+u+tdA=\n-----END CERTIFICATE-----\n"), 1);
         append_webpki_roots(&mut store);

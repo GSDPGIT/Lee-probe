@@ -125,6 +125,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Check release public keys before signing
+        run: python3 scripts/check-release-pins.py
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: bin
@@ -182,14 +185,6 @@ jobs:
           expected='MCowBQYDK2VwAyEAXAlwfRSPPOCakPe7Bf0ty/Usd4RwVf4veSz+FFfrG6U='
           actual="$(openssl pkey -pubin -in "$pub" -outform DER | openssl base64 -A)"
           [[ "$actual" == "$expected" ]] || { echo 'Release signer does not match the embedded public key' >&2; exit 1; }
-          for pin_file in README.md install.sh install.ps1 install-hub.sh scripts/install.sh web-admin/src/lib/commands.ts; do
-            grep -Fq -- "$expected" "$pin_file" || { echo "Release public key mismatch in $pin_file" >&2; exit 1; }
-          done
-          rust_pin="$(sed -n '/^const AGENT_SIGNING_KEY:/,/^];/p' hub/src/main.rs | sed -n 's/0x\([0-9a-f][0-9a-f]\)/\1/gp' | tr -d ' ,\n')"
-          agent_pin="$(sed -n '/^const RELEASE_SIGNING_KEY:/,/^];/p' agent/src/ops.rs | sed -n 's/0x\([0-9a-f][0-9a-f]\)/\1/gp' | tr -d ' ,\n')"
-          read_pin="$(openssl pkey -pubin -in "$pub" -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n')"
-          [[ "$rust_pin" == "$read_pin" ]] || { echo 'Hub binary relay key mismatch' >&2; exit 1; }
-          [[ "$agent_pin" == "$read_pin" ]] || { echo 'Agent self-upgrade signing key mismatch' >&2; exit 1; }
           [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Tag must be a stable release version' >&2; exit 1; }
           for manifest in hub/Cargo.toml agent/Cargo.toml; do
             grep -Fx "version = \"${GITHUB_REF_NAME#v}\"" "$manifest" >/dev/null ||

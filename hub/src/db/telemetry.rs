@@ -74,6 +74,16 @@ fn map_chart_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
     }))
 }
 
+fn raw_hour(conn: &Connection, node: i64, hour: i64) -> rusqlite::Result<Vec<MetricSample>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT ts, cpu, cpu_max, mem_used, swap_used, disk_used, net_rx, net_tx,
+                net_rx_max, net_tx_max, tcp, udp, procs, disk_read, disk_write, temp, cpu_steal
+         FROM metric WHERE node_id = ?1 AND ts >= ?2 AND ts < ?2 + 3600 ORDER BY ts",
+    )?;
+    let rows = stmt.query_map(params![node, hour], decode_metric_sample_row)?;
+    rows.collect()
+}
+
 #[derive(Default)]
 struct ChunkBucket {
     min_ts: i64, count: i64, sum_cpu: f64, max_cpu: f64, sum_mem: i128, sum_swap: i128,
@@ -338,14 +348,7 @@ impl Db {
 
         for node_id in node_ids {
             {
-                let mut stmt = tx.prepare_cached(
-                    "SELECT ts, cpu, cpu_max, mem_used, swap_used, disk_used, net_rx, net_tx,
-                            net_rx_max, net_tx_max, tcp, udp, procs, disk_read, disk_write, temp, cpu_steal
-                     FROM metric WHERE node_id = ?1 AND ts >= ?2 AND ts < ?2 + 3600 ORDER BY ts",
-                )?;
-                let samples: Vec<MetricSample> = stmt
-                    .query_map(params![node_id, hour], decode_metric_sample_row)?
-                    .collect::<rusqlite::Result<_>>()?;
+                let samples = raw_hour(&tx, node_id, hour)?;
                 if !samples.is_empty() {
                     let encoded = encode_chunk(&samples)?;
                     tx.prepare_cached(
@@ -503,8 +506,9 @@ impl Db {
                 if halted() {
                     return Ok(compacted);
                 }
-                let conn = self.conn();
-                let chunk: Option<(i64, Vec<u8>)> = conn
+                let mut conn = self.conn();
+                let tx = conn.transaction()?;
+                let chunk: Option<(i64, Vec<u8>)> = tx
                     .query_row(
                         "SELECT samples, data FROM metric_chunk WHERE node_id = ?1 AND hour_ts = ?2",
                         params![id, hour_ts],
@@ -516,18 +520,16 @@ impl Db {
                     warn!("retaining raw metrics for corrupt chunk: node={id} hour={hour_ts}");
                     continue;
                 };
-                let raw_count: i64 = conn.query_row(
-                    "SELECT COUNT(*) FROM metric WHERE node_id = ?1 AND ts >= ?2 AND ts < ?2 + 3600",
-                    params![id, hour_ts],
-                    |r| r.get(0),
-                )?;
-                if raw_count != samples.len() as i64 {
+                // A late replacement can leave the count unchanged. Never discard a
+                // correction, or overwrite a complete chunk with a partial hour.
+                if raw_hour(&tx, id, hour_ts)? != samples {
                     continue;
                 }
-                let deleted = conn.execute(
+                let deleted = tx.execute(
                     "DELETE FROM metric WHERE node_id = ?1 AND ts >= ?2 AND ts < ?2 + 3600",
                     params![id, hour_ts],
                 )?;
+                tx.commit()?;
                 drop(conn);
                 compacted += deleted;
                 if deleted > 0 {
@@ -761,23 +763,58 @@ mod tests {
         let after = db.metrics(node, Span::minutes(hour, 60)).unwrap();
         assert_eq!(before.len(), after.len());
         assert_eq!(before[0]["cpu"], after[0]["cpu"]);
+        assert_eq!(before, after);
+        assert_eq!(db.compact_chunks(later + 3_600, 3_600).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_late_correction_survives_compaction_even_when_the_row_count_is_unchanged() {
+        let db = Db::open(":memory:").unwrap();
+        let id = db.create_node(&Node { name: "corrected".into(), ..Default::default() }, "late").unwrap();
+        let hour = 490_000 * 3600;
+        for minute in 0..5 {
+            db.insert_metric(id, hour + minute * 60, &json!({"cpu": 12.0, "mem_used": 1000})).unwrap();
+        }
+        let later = hour + 3 * 3600;
+        db.insert_metric(id, later, &json!({"cpu": 20.0})).unwrap();
+        assert!(db.roll_up(later + 3600, 30).unwrap() > 0);
+        db.insert_metric(id, hour + 120, &json!({"cpu": 88.0, "mem_used": 2000})).unwrap();
+
+        let read = || db.metrics(id, Span::minutes(hour, 60)).unwrap();
+        let corrected = read();
+        assert_eq!(corrected[2]["cpu"], 88.0);
+        db.roll_up(later + 7200, 30).unwrap();
+        db.compact_chunks(later + 7200, 7200).unwrap();
+        assert_eq!(read(), corrected);
     }
 
     #[test]
     fn hub_restart_window_exempts_brief_upgrade_downtime_from_sla() {
+        for (hour, minute, expected_today) in [(6, 0, 100), (0, 2, 255)] {
+            let now = "2026-12-12T00:00:00Z".parse::<DateTime<Utc>>().unwrap()
+                + chrono::Duration::minutes(hour * 60 + minute);
+            check_restart_window(now, expected_today);
+        }
+    }
+
+    fn check_restart_window(now: DateTime<Utc>, expected_today: u8) {
         let db = Db::open(":memory:").unwrap();
         let node = db.create_node(&Node { name: "sla".into(), ..Default::default() }, "tok-sla").unwrap();
-        let now = Utc::now();
+        let outage = db.create_node(&Node { name: "down".into(), ..Default::default() }, "down").unwrap();
         let base = now.timestamp() - 600;
-        db.execute_for_test(&format!("UPDATE node SET created_at = {base} WHERE id = {node}"));
+        db.execute_for_test(&format!("UPDATE node SET created_at = {base}"));
         for i in 0..5 {
             db.insert_metric(node, base + i * 60, &json!({"cpu": 5.0})).unwrap();
+            if i < 2 {
+                db.insert_metric(outage, base + i * 60, &json!({"cpu": 5.0})).unwrap();
+            }
         }
         db.record_hub_stop(base + 300).unwrap();
         db.record_hub_restart(base + 420).unwrap();
         let sla = db.sla_summary(now, &Zone::hub(Some("UTC"))).unwrap();
         let (pct, bars) = sla.get(&node).copied().unwrap();
         assert_eq!(pct, Some(100.0));
-        assert_eq!(bars.unwrap()[29], 100);
+        assert_eq!(bars.unwrap()[29], expected_today);
+        assert!(sla[&outage].0.unwrap() < 100.0, "real downtime outside the grace period counts");
     }
 }

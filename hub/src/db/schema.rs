@@ -802,6 +802,34 @@ mod tests {
     use crate::db::Db;
 
     #[test]
+    fn interrupted_v1_upgrade_preserves_schema_and_node_data() {
+        let dir = crate::TempDir::new("schema-rollback");
+        let path = dir.0.join("legacy.db");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(include_str!("../testdata/schema-v1.0.0.sql")).unwrap();
+        db.execute_batch(
+            "INSERT INTO node (name, token, country, created_at) VALUES ('legacy', 'test-token', 'US', 1);
+             PRAGMA user_version = 3;
+             CREATE TRIGGER stop_upgrade BEFORE UPDATE ON node
+             BEGIN SELECT RAISE(ABORT, 'simulated write failure'); END;",
+        )
+        .unwrap();
+        let snapshot = |conn: &Connection| {
+            let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+            let token: String = conn.query_row("SELECT token FROM node WHERE name='legacy'", [], |r| r.get(0)).unwrap();
+            (version, columns_of(conn, "node").unwrap(), token)
+        };
+        let original = snapshot(&db);
+        drop(db);
+        assert!(Db::open(path.to_str().unwrap()).is_err());
+        let restored = Connection::open(&path).unwrap();
+        assert_eq!(snapshot(&restored), original);
+        restored.execute_batch("DROP TRIGGER stop_upgrade").unwrap();
+        drop(restored);
+        Db::open(path.to_str().unwrap()).unwrap();
+    }
+
+    #[test]
     fn upgraded_v1_database_matches_fresh_schema_and_is_idempotent() {
         let dir = crate::TempDir::new("schema-upgrade");
         let path = dir.0.join("v1.db");
