@@ -278,7 +278,7 @@ async fn latency(host: &str) -> Result<u64, ExitError> {
 async fn sample_download(url: &DownloadUrl, output: &mut Reply<'_>) -> Result<()> {
     let addresses = public_addresses(&url.host, url.port).await?;
     let server_name = ServerName::try_from(url.host.clone()).map_err(|_| ExitError::Target)?;
-    let connector = TlsConnector::from(crate::tls_config());
+    let connector = TlsConnector::from(crate::cli::shared_tls_config());
     let mut connected = None;
     for address in addresses {
         if let Ok(Ok(stream)) = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(address)).await {

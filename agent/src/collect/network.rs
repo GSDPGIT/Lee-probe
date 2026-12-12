@@ -150,6 +150,29 @@ pub(in crate::collect) struct NetRateTracker {
 }
 
 impl NetRateTracker {
+    /// A failed OS read isn't an empty NIC set. Keep the last cumulative
+    /// counters and epoch, and measure the next rate over the entire gap.
+    pub(in crate::collect) fn report(
+        &mut self,
+        boot: &str,
+        sample: Option<&[(&str, u64, u64)]>,
+        now: Instant,
+    ) -> (String, u64, u64, u64, u64) {
+        let previous;
+        let (rows, rates) = match sample {
+            Some(rows) => (rows, self.update(rows, now)),
+            None => {
+                previous = self.history.iter()
+                    .map(|(name, last)| (name.as_str(), last.rx, last.tx))
+                    .collect::<Vec<_>>();
+                (previous.as_slice(), (0, 0))
+            }
+        };
+        let (rx, tx) = totals(rows);
+        let id = epoch(boot, rows.iter().map(|&(name, _, _)| name));
+        (id, rx, tx, rates.0, rates.1)
+    }
+
     pub(in crate::collect) fn update(
         &mut self,
         samples: &[(&str, u64, u64)],

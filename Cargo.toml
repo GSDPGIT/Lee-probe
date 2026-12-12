@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["hub", "agent", "net-policy"]
+members = ["hub", "agent", "net-policy", "wire-codec"]
 
 [workspace.lints.clippy]
 unwrap_used = "warn"

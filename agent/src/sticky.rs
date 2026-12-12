@@ -99,10 +99,30 @@ impl StickyBit<'_> {
     }
 }
 
+// Each policy describes how a metric is projected before comparing it
+// with its cache. The registry below owns the wire name, order and bit.
+macro_rules! field_value {
+    (copy, $s:ident, $b:expr, $c:expr, $v:expr) => { $s.copy($b, $c, $v) };
+    (text, $s:ident, $b:expr, $c:expr, $v:expr) => { $s.text($b, $c, &$v) };
+    (slice, $s:ident, $b:expr, $c:expr, $v:expr) => { $s.slice($b, $c, &$v) };
+    (reference, $s:ident, $b:expr, $c:expr, $v:expr) => { $s.opt_ref($b, $c, $v.as_ref()) };
+    (rounded, $s:ident, $b:expr, $c:expr, $v:expr) => { $s.copy($b, $c, collect::round2($v)) };
+    (load, $s:ident, $b:expr, $c:expr, $v:expr) => { $s.copy($b, $c, $v.map(collect::round2)) };
+    (optional, $s:ident, $b:expr, $c:expr, $v:expr) => {
+        $v.and_then(|n| $s.copy($b, $c, n))
+    };
+    (optional_round, $s:ident, $b:expr, $c:expr, $v:expr) => {
+        $v.and_then(|n| $s.copy($b, $c, collect::round2(n)))
+    };
+    (positive, $s:ident, $b:expr, $c:expr, $v:expr) => {
+        $v.filter(|&n| n > 0).and_then(|n| $s.copy($b, $c, n))
+    };
+}
+
 macro_rules! define_sticky_codec {
     (
         sticky: [
-            $( ($bit:expr, $field:ident, $store:ty, $view:ty) ),+ $(,)?
+            $( ($bit:expr, $field:ident, $store:ty, $view:ty, $kind:ident) ),+ $(,)?
         ],
         passthrough: [
             $( ($pfield:ident, $pview:ty) ),* $(,)?
@@ -131,49 +151,59 @@ macro_rules! define_sticky_codec {
                 $pfield: Option<$pview>,
             )*
         }
+
+        impl StickyEncoder {
+            fn delta<'a>(&mut self, m: &'a Metrics) -> DeltaReport<'a> {
+                let mut s = StickyBit { mask: self.mask, sent: &mut self.sent };
+                DeltaReport {
+                    $( $field: field_value!($kind, s, 1u64 << $bit, &mut self.cache.$field, m.$field), )+
+                    $( $pfield: m.$pfield, )*
+                }
+            }
+        }
     };
 }
 
 define_sticky_codec! {
     sticky: [
-        (0,  boot_id,            String,             &'a str),
-        (1,  iface,              String,             &'a str),
-        (2,  uptime,             u64,                u64),
-        (3,  cpu,                f64,                f64),
-        (4,  cpu_steal,          f64,                f64),
-        (5,  cpu_iowait,         f64,                f64),
-        (6,  load,               [f64; 3],           [f64; 3]),
-        (7,  mem_total,          u64,                u64),
-        (8,  mem_used,           u64,                u64),
-        (9,  mem_cached,         u64,                u64),
-        (10, swap_total,         u64,                u64),
-        (11, swap_used,          u64,                u64),
-        (12, disk_total,         u64,                u64),
-        (13, disk_used,          u64,                u64),
-        (14, disk_read,          u64,                u64),
-        (15, disk_write,         u64,                u64),
-        (16, disks,              Vec<DiskMount>,     &'a [DiskMount]),
-        (17, net_rx_total,       u64,                u64),
-        (18, net_tx_total,       u64,                u64),
-        (19, net_rx,             u64,                u64),
-        (20, net_tx,             u64,                u64),
-        (21, tcp,                u32,                u32),
-        (22, udp,                u32,                u32),
-        (23, procs,              u32,                u32),
-        (24, temp,               f64,                f64),
-        (25, containers_running, u64,                u64),
-        (26, containers_total,   u64,                u64),
-        (27, containers,         Vec<ContainerInfo>, &'a [ContainerInfo]),
-        (28, gpus,               Vec<GpuInfo>,       &'a [GpuInfo]),
-        (29, smart,              Vec<SmartInfo>,     &'a [SmartInfo]),
-        (30, oom_kills,          u64,                u64),
-        (31, routes,             Vec<RouteInfo>,     &'a [RouteInfo]),
-        (32, services,           Vec<ServiceStatus>, &'a [ServiceStatus]),
-        (33, unlocks,            Vec<UnlockInfo>,    &'a [UnlockInfo]),
-        (34, pve,                Option<PveInfo>,    &'a PveInfo),
-        (35, ssh_failed,         u64,                u64),
-        (36, ups,                Option<UpsInfo>,    &'a UpsInfo),
-        (37, zfs,                Vec<ZfsPool>,       &'a [ZfsPool]),
+        (0, boot_id, String, &'a str, text),
+        (1, iface, String, &'a str, text),
+        (2, uptime, u64, u64, copy),
+        (3, cpu, f64, f64, rounded),
+        (4, cpu_steal, f64, f64, optional_round),
+        (5, cpu_iowait, f64, f64, optional_round),
+        (6, load, [f64; 3], [f64; 3], load),
+        (7, mem_total, u64, u64, copy),
+        (8, mem_used, u64, u64, copy),
+        (9, mem_cached, u64, u64, optional),
+        (10, swap_total, u64, u64, copy),
+        (11, swap_used, u64, u64, copy),
+        (12, disk_total, u64, u64, copy),
+        (13, disk_used, u64, u64, copy),
+        (14, disk_read, u64, u64, optional),
+        (15, disk_write, u64, u64, optional),
+        (16, disks, Vec<DiskMount>, &'a [DiskMount], slice),
+        (17, net_rx_total, u64, u64, copy),
+        (18, net_tx_total, u64, u64, copy),
+        (19, net_rx, u64, u64, copy),
+        (20, net_tx, u64, u64, copy),
+        (21, tcp, u32, u32, copy),
+        (22, udp, u32, u32, copy),
+        (23, procs, u32, u32, copy),
+        (24, temp, f64, f64, optional_round),
+        (25, containers_running, u64, u64, optional),
+        (26, containers_total, u64, u64, optional),
+        (27, containers, Vec<ContainerInfo>, &'a [ContainerInfo], slice),
+        (28, gpus, Vec<GpuInfo>, &'a [GpuInfo], slice),
+        (29, smart, Vec<SmartInfo>, &'a [SmartInfo], slice),
+        (30, oom_kills, u64, u64, optional),
+        (31, routes, Vec<RouteInfo>, &'a [RouteInfo], slice),
+        (32, services, Vec<ServiceStatus>, &'a [ServiceStatus], slice),
+        (33, unlocks, Vec<UnlockInfo>, &'a [UnlockInfo], slice),
+        (34, pve, Option<PveInfo>, &'a PveInfo, reference),
+        (35, ssh_failed, u64, u64, positive),
+        (36, ups, Option<UpsInfo>, &'a UpsInfo, reference),
+        (37, zfs, Vec<ZfsPool>, &'a [ZfsPool], slice),
     ],
     passthrough: [
         (ssh_status, &'a str),
@@ -194,59 +224,7 @@ impl StickyEncoder {
     }
 
     pub fn encode_report(&mut self, m: &Metrics, scratch: &mut Vec<u8>, use_cbor: bool) -> Result<Message> {
-        let mut s = StickyBit { mask: self.mask, sent: &mut self.sent };
-        let c = &mut self.cache;
-
-        let delta = DeltaReport {
-            boot_id: s.text(1 << 0, &mut c.boot_id, &m.boot_id),
-            iface: s.text(1 << 1, &mut c.iface, &m.iface),
-            uptime: s.copy(1 << 2, &mut c.uptime, m.uptime),
-            cpu: s.copy(1 << 3, &mut c.cpu, collect::round2(m.cpu)),
-            cpu_steal: m.cpu_steal.and_then(|v| s.copy(1 << 4, &mut c.cpu_steal, collect::round2(v))),
-            cpu_iowait: m.cpu_iowait.and_then(|v| s.copy(1 << 5, &mut c.cpu_iowait, collect::round2(v))),
-            load: s.copy(1 << 6, &mut c.load, m.load.map(collect::round2)),
-            mem_total: s.copy(1 << 7, &mut c.mem_total, m.mem_total),
-            mem_used: s.copy(1 << 8, &mut c.mem_used, m.mem_used),
-            mem_cached: m.mem_cached.and_then(|v| s.copy(1 << 9, &mut c.mem_cached, v)),
-            swap_total: s.copy(1 << 10, &mut c.swap_total, m.swap_total),
-            swap_used: s.copy(1 << 11, &mut c.swap_used, m.swap_used),
-            disk_total: s.copy(1 << 12, &mut c.disk_total, m.disk_total),
-            disk_used: s.copy(1 << 13, &mut c.disk_used, m.disk_used),
-            disk_read: m.disk_read.and_then(|v| s.copy(1 << 14, &mut c.disk_read, v)),
-            disk_write: m.disk_write.and_then(|v| s.copy(1 << 15, &mut c.disk_write, v)),
-            disks: s.slice(1 << 16, &mut c.disks, &m.disks),
-            net_rx_total: s.copy(1 << 17, &mut c.net_rx_total, m.net_rx_total),
-            net_tx_total: s.copy(1 << 18, &mut c.net_tx_total, m.net_tx_total),
-            net_rx: s.copy(1 << 19, &mut c.net_rx, m.net_rx),
-            net_tx: s.copy(1 << 20, &mut c.net_tx, m.net_tx),
-            tcp: s.copy(1 << 21, &mut c.tcp, m.tcp),
-            udp: s.copy(1 << 22, &mut c.udp, m.udp),
-            procs: s.copy(1 << 23, &mut c.procs, m.procs),
-            temp: m.temp.and_then(|v| s.copy(1 << 24, &mut c.temp, collect::round2(v))),
-            containers_running: m
-                .containers_running
-                .and_then(|v| s.copy(1 << 25, &mut c.containers_running, v)),
-            containers_total: m
-                .containers_total
-                .and_then(|v| s.copy(1 << 26, &mut c.containers_total, v)),
-            containers: s.slice(1 << 27, &mut c.containers, &m.containers),
-            gpus: s.slice(1 << 28, &mut c.gpus, &m.gpus),
-            smart: s.slice(1 << 29, &mut c.smart, &m.smart),
-            oom_kills: m.oom_kills.and_then(|v| s.copy(1 << 30, &mut c.oom_kills, v)),
-            routes: s.slice(1 << 31, &mut c.routes, &m.routes),
-            services: s.slice(1 << 32, &mut c.services, &m.services),
-            unlocks: s.slice(1 << 33, &mut c.unlocks, &m.unlocks),
-            pve: s.opt_ref(1 << 34, &mut c.pve, m.pve.as_ref()),
-            ssh_failed: m
-                .ssh_failed
-                .filter(|&n| n > 0)
-                .and_then(|v| s.copy(1 << 35, &mut c.ssh_failed, v)),
-            ups: s.opt_ref(1 << 36, &mut c.ups, m.ups.as_ref()),
-            zfs: s.slice(1 << 37, &mut c.zfs, &m.zfs),
-            ssh_status: m.ssh_status,
-        };
-
-        let frame = RpcEnvelope { method: "report", params: delta };
+        let frame = RpcEnvelope { method: "report", params: self.delta(m) };
         if use_cbor {
             if let Ok(val) = serde_json::to_value(&frame) {
                 scratch.clear();

@@ -4,43 +4,8 @@
 use anyhow::{bail, Result};
 use serde_json::{Map, Number, Value};
 
-/// Standard RFC 8949 Self-Described CBOR Tag `55799` (`0xd9f7`) 3-byte prefix.
-pub const SELF_DESCRIBED_CBOR_PREFIX: [u8; 3] = [0xD9, 0xD9, 0xF7];
-
-/// Maximum container nesting depth accepted during CBOR encoding and decoding.
-const MAX_DEPTH: usize = 32;
-
-/// Shared compact key dictionary (`0..48`). Map keys matching an entry encode as
-/// CBOR unsigned integer `idx` (`0..=47`); all other keys encode as UTF-8 text strings.
-pub const CBOR_KEY_DICT: &[&str] = &[
-    "jsonrpc", "method", "params", "report", "hello", "ping_result", "ops_result",
-    "boot_id", "iface", "uptime", "cpu", "cpu_steal", "cpu_iowait", "load",
-    "mem_total", "mem_used", "mem_cached", "swap_total", "swap_used",
-    "disk_total", "disk_used", "disk_read", "disk_write", "disks",
-    "net_rx_total", "net_tx_total", "net_rx", "net_tx",
-    "tcp", "udp", "procs", "temp", "oom_kills",
-    "containers_running", "containers_total", "containers",
-    "gpus", "smart", "routes", "services", "unlocks",
-    "pve", "ssh_failed", "ssh_alert_ip", "ups", "zfs",
-    "task_id", "latency",
-];
-
-fn key_to_index(key: &str) -> Option<usize> {
-    CBOR_KEY_DICT.iter().position(|&k| k == key)
-}
-
-/// Encodes `val` as Self-Described CBOR (`0xD9, 0xD9, 0xF7` + item) into `out`.
-pub fn encode_into(val: &Value, out: &mut Vec<u8>) -> Result<()> {
-    out.extend_from_slice(&SELF_DESCRIBED_CBOR_PREFIX);
-    encode_item(val, out, 0)
-}
-
-/// Encodes `val` as a newly allocated Self-Described CBOR byte vector.
-pub fn encode(val: &Value) -> Result<Vec<u8>> {
-    let mut out = Vec::with_capacity(256);
-    encode_into(val, &mut out)?;
-    Ok(out)
-}
+pub use wire_codec::{encode, encode_into};
+use wire_codec::{decode_f16, CBOR_KEY_DICT, MAX_DEPTH, SELF_DESCRIBED_CBOR_PREFIX};
 
 /// Decodes a CBOR byte slice (with or without leading Tag `55799`) into a `serde_json::Value`.
 pub fn decode(bytes: &[u8]) -> Result<Value> {
@@ -57,80 +22,6 @@ pub fn decode(bytes: &[u8]) -> Result<Value> {
         bail!("trailing {} byte(s) after CBOR root item", body.len() - cursor);
     }
     Ok(val)
-}
-
-fn write_type_len(out: &mut Vec<u8>, major: u8, val: u64) {
-    let mt = major << 5;
-    if val < 24 {
-        out.push(mt | (val as u8));
-    } else if val <= u64::from(u8::MAX) {
-        out.push(mt | 24);
-        out.push(val as u8);
-    } else if val <= u64::from(u16::MAX) {
-        out.push(mt | 25);
-        out.extend_from_slice(&(val as u16).to_be_bytes());
-    } else if val <= u64::from(u32::MAX) {
-        out.push(mt | 26);
-        out.extend_from_slice(&(val as u32).to_be_bytes());
-    } else {
-        out.push(mt | 27);
-        out.extend_from_slice(&val.to_be_bytes());
-    }
-}
-
-fn encode_str(s: &str, out: &mut Vec<u8>) {
-    write_type_len(out, 3, s.len() as u64);
-    out.extend_from_slice(s.as_bytes());
-}
-
-fn encode_item(val: &Value, out: &mut Vec<u8>, depth: usize) -> Result<()> {
-    if depth > MAX_DEPTH {
-        bail!("CBOR nesting depth exceeded {MAX_DEPTH}");
-    }
-    match val {
-        Value::Null => out.push(0xf6),
-        Value::Bool(false) => out.push(0xf4),
-        Value::Bool(true) => out.push(0xf5),
-        Value::Number(n) => {
-            if let Some(u) = n.as_u64() {
-                write_type_len(out, 0, u);
-            } else if let Some(i) = n.as_i64() {
-                if i >= 0 {
-                    write_type_len(out, 0, i as u64);
-                } else {
-                    // RFC 8949 major type 1 encodes `-1 - n`, which equals `!i` in two's complement.
-                    write_type_len(out, 1, (!i) as u64);
-                }
-            } else if let Some(f) = n.as_f64() {
-                if !f.is_finite() {
-                    bail!("non-finite float cannot be encoded in JSON-compatible CBOR");
-                }
-                out.push(0xfb);
-                out.extend_from_slice(&f.to_bits().to_be_bytes());
-            } else {
-                bail!("unsupported JSON number representation");
-            }
-        }
-        Value::String(s) => encode_str(s, out),
-        Value::Array(arr) => {
-            write_type_len(out, 4, arr.len() as u64);
-            for elem in arr {
-                encode_item(elem, out, depth + 1)?;
-            }
-        }
-        Value::Object(map) => {
-            write_type_len(out, 5, map.len() as u64);
-            for (k, v) in map {
-                if let Some(idx) = key_to_index(k) {
-                    write_type_len(out, 0, idx as u64);
-                } else {
-                    encode_str(k, out);
-                }
-                encode_item(v, out, depth + 1)?;
-            }
-        }
-    }
-    Ok(())
 }
 
 fn read_byte(input: &[u8], cursor: &mut usize) -> Result<u8> {
@@ -170,30 +61,6 @@ fn read_argument(input: &[u8], cursor: &mut usize, ai: u8) -> Result<u64> {
         }
         31 => bail!("indefinite-length CBOR items are not supported"),
         _ => bail!("reserved CBOR additional information {ai}"),
-    }
-}
-
-fn decode_f16(bits: u16) -> f64 {
-    let sign_bit = u64::from(bits & 0x8000) << 48;
-    let exp = (bits >> 10) & 0x1f;
-    let mant = bits & 0x03ff;
-    if exp == 0 {
-        if mant == 0 {
-            f64::from_bits(sign_bit)
-        } else {
-            let sign = if sign_bit != 0 { -1.0 } else { 1.0 };
-            sign * f64::from(mant) * (1.0 / 16_777_216.0)
-        }
-    } else if exp == 31 {
-        if mant == 0 {
-            if sign_bit != 0 { f64::NEG_INFINITY } else { f64::INFINITY }
-        } else {
-            f64::NAN
-        }
-    } else {
-        let exp64 = (u64::from(exp) + 1023 - 15) << 52;
-        let mant64 = u64::from(mant) << 42;
-        f64::from_bits(sign_bit | exp64 | mant64)
     }
 }
 
