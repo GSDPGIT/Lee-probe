@@ -160,7 +160,7 @@ pub(crate) fn disk_usage(file: &str) -> i64 {
     file_bytes(file) + file_bytes(&format!("{file}-wal"))
 }
 
-struct CachedState {
+pub(crate) struct CachedState {
     settings: HashMap<String, String>,
     has_passkeys: bool,
 }
@@ -251,7 +251,7 @@ impl Db {
         restrict_db_files(path);
         schema::migrate(&conn, if is_fresh { schema::SCHEMA_VERSION } else { version }, &keyring)?;
 
-        for table in ID_TABLES {
+        for table in schema::ID_TABLES {
             let mark = schema::issued(&conn, table)?;
             schema::put_setting(&conn, &format!("{table}_id_issued"), &mark.to_string())?;
         }
