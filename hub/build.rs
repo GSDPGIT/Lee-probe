@@ -1,95 +1,113 @@
-//! Embeds the monorepo frontends (`../web-admin/dist` and `../web-theme/dist`),
-//! and in a release build compresses their hashed assets ahead of time.
+//! Build script: watches monorepo frontend artifacts and precompresses hashed
+//! release assets into `OUT_DIR/packed.rs` (Brotli q11 + Gzip level 9).
 
 use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
-fn main() {
-    println!("cargo:rerun-if-changed=../web-admin/dist");
-    println!("cargo:rerun-if-changed=../web-theme/dist");
-    println!("cargo:rerun-if-changed=../web-theme/theme.json");
-    println!("cargo:rerun-if-changed=../web-theme/preview.png");
+const WATCH_PATHS: [&str; 4] = [
+    "../web-admin/dist",
+    "../web-theme/dist",
+    "../web-theme/theme.json",
+    "../web-theme/preview.png",
+];
 
-    // A debug build leaves both tables empty: rust-embed then reads every file
-    // from disk, so a rebuilt panel or theme is served without recompiling the
-    // hub. The `packed_assets` cfg carries the same decision to `frontend.rs`,
-    // which then leaves `assets/` out of rust-embed.
-    let release = env::var_os("CARGO_CFG_DEBUG_ASSERTIONS").is_none();
+const ASSET_TABLES: [(&str, &str); 2] = [
+    ("ADMIN", "../web-admin/dist"),
+    ("THEME", "../web-theme/dist"),
+];
+
+fn main() {
+    for rel in WATCH_PATHS {
+        println!("cargo:rerun-if-changed={rel}");
+    }
     println!("cargo:rustc-check-cfg=cfg(packed_assets)");
-    if release {
+
+    let is_release = env::var_os("CARGO_CFG_DEBUG_ASSERTIONS").is_none();
+    if is_release {
         println!("cargo:rustc-cfg=packed_assets");
     }
-    let out = PathBuf::from(env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
-    let mut code = String::new();
-    for (table, dist) in [("ADMIN", "../web-admin/dist"), ("THEME", "../web-theme/dist")] {
-        let mut files = Vec::new();
-        if release {
-            list(Path::new(dist), "assets", &mut files);
+
+    let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("missing OUT_DIR"));
+    let mut generated = String::new();
+
+    for (symbol, dist_dir) in ASSET_TABLES {
+        let mut rel_paths = Vec::new();
+        if is_release {
+            walk_assets(Path::new(dist_dir), "assets", &mut rel_paths);
         }
-        // Sorted as strings, the order `frontend::packed` searches in; paths
-        // compare by component, which puts `x/a.js` before `x-1.js`.
-        files.sort();
-        // The previous build's files carry other hashes and would accumulate.
-        let _ = fs::remove_dir_all(out.join(table));
-        writeln!(code, "pub static {table}: &[(&str, Body)] = &[").expect("String");
-        for name in files {
-            let source = Path::new(dist).join(&name).canonicalize().expect("listed file");
-            let body = pack(&source, &out.join(table).join(&name));
-            writeln!(code, "    ({name:?}, {body}),").expect("String");
+        rel_paths.sort();
+
+        let table_dir = out_dir.join(symbol);
+        let _ = fs::remove_dir_all(&table_dir);
+
+        let _ = writeln!(generated, "pub static {symbol}: &[(&str, Body)] = &[");
+        for rel in rel_paths {
+            let abs_src = Path::new(dist_dir)
+                .join(&rel)
+                .canonicalize()
+                .expect("canonicalize asset path");
+            let entry_expr = compress_asset(&abs_src, &table_dir.join(&rel));
+            let _ = writeln!(generated, "    ({rel:?}, {entry_expr}),");
         }
-        writeln!(code, "];").expect("String");
+        let _ = writeln!(generated, "];");
     }
-    fs::write(out.join("packed.rs"), code).expect("write packed.rs");
+
+    fs::write(out_dir.join("packed.rs"), generated).expect("write packed.rs");
 }
 
-/// Every file below `dir`/`relative`, named as a request names it: the path
-/// from `dir` with `/` between components. A frontend that has not been built
-/// has no directory and contributes nothing.
-fn list(dir: &Path, relative: &str, files: &mut Vec<String>) {
-    let Ok(entries) = fs::read_dir(dir.join(relative)) else { return };
-    for entry in entries {
-        let entry = entry.expect("read_dir entry");
-        let name = entry.file_name().into_string().expect("asset names are UTF-8");
-        let path = format!("{relative}/{name}");
-        if entry.file_type().expect("file type").is_dir() {
-            list(dir, &path, files);
+fn walk_assets(root: &Path, prefix: &str, out: &mut Vec<String>) {
+    let Ok(entries) = fs::read_dir(root.join(prefix)) else {
+        return;
+    };
+    for item in entries {
+        let item = item.expect("dir entry");
+        let file_name = item.file_name().into_string().expect("utf-8 asset filename");
+        let rel = format!("{prefix}/{file_name}");
+        if item.file_type().expect("entry file type").is_dir() {
+            walk_assets(root, &rel, out);
         } else {
-            files.push(path);
+            out.push(rel);
         }
     }
 }
 
-/// The table entry for one asset: its brotli and gzip forms written beside
-/// `dest`, or the file as it is when gzip does not shrink it (small icons,
-/// images already compressed). Each form is decompressed again and compared,
-/// so an encoder fault fails the build rather than a visitor's page.
-fn pack(source: &Path, dest: &Path) -> String {
-    let data = fs::read(source).expect("read asset");
-    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
-    gz.write_all(&data).expect("gzip into memory");
-    let gz = gz.finish().expect("gzip into memory");
-    if gz.len() >= data.len() {
-        return format!("Body::Plain(include_bytes!({source:?}))");
+fn verify_roundtrip(original: &[u8], gz_bytes: &[u8], br_bytes: &[u8], src: &Path) {
+    let mut decoded = Vec::with_capacity(original.len());
+    flate2::read::GzDecoder::new(gz_bytes)
+        .read_to_end(&mut decoded)
+        .expect("verify gzip decode");
+    assert_eq!(decoded, original, "gzip mismatch for {}", src.display());
+
+    decoded.clear();
+    brotli::Decompressor::new(br_bytes, 4096)
+        .read_to_end(&mut decoded)
+        .expect("verify brotli decode");
+    assert_eq!(decoded, original, "brotli mismatch for {}", src.display());
+}
+
+fn compress_asset(src: &Path, dest_base: &Path) -> String {
+    let raw = fs::read(src).expect("read frontend asset");
+
+    let mut gz_enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    gz_enc.write_all(&raw).expect("encode gzip");
+    let gz_bytes = gz_enc.finish().expect("finish gzip");
+    if gz_bytes.len() >= raw.len() {
+        return format!("Body::Plain(include_bytes!({src:?}))");
     }
-    // Quality 11 with a 4 MiB window, the encoder's maximum without the
-    // large-window extension browsers do not accept.
-    let mut br = brotli::CompressorWriter::new(Vec::new(), 4096, 11, 22);
-    br.write_all(&data).expect("brotli into memory");
-    let br = br.into_inner();
 
-    let mut back = Vec::new();
-    flate2::read::GzDecoder::new(&gz[..]).read_to_end(&mut back).expect("gunzip");
-    assert!(back == data, "gzip of {} does not decompress to the original", source.display());
-    back.clear();
-    brotli::Decompressor::new(&br[..], 4096).read_to_end(&mut back).expect("unbrotli");
-    assert!(back == data, "brotli of {} does not decompress to the original", source.display());
+    let mut br_enc = brotli::CompressorWriter::new(Vec::new(), 4096, 11, 22);
+    br_enc.write_all(&raw).expect("encode brotli");
+    let br_bytes = br_enc.into_inner();
 
-    let (br_path, gz_path) =
-        (PathBuf::from(format!("{}.br", dest.display())), PathBuf::from(format!("{}.gz", dest.display())));
-    fs::create_dir_all(dest.parent().expect("dest has a parent")).expect("create out dir");
-    fs::write(&br_path, br).expect("write .br");
-    fs::write(&gz_path, gz).expect("write .gz");
-    format!("Body::Packed {{ br: include_bytes!({br_path:?}), gzip: include_bytes!({gz_path:?}) }}")
+    verify_roundtrip(&raw, &gz_bytes, &br_bytes, src);
+
+    let br_file = PathBuf::from(format!("{}.br", dest_base.display()));
+    let gz_file = PathBuf::from(format!("{}.gz", dest_base.display()));
+    fs::create_dir_all(dest_base.parent().expect("asset parent dir")).expect("mkdir asset dir");
+    fs::write(&br_file, br_bytes).expect("write brotli file");
+    fs::write(&gz_file, gz_bytes).expect("write gzip file");
+
+    format!("Body::Packed {{ br: include_bytes!({br_file:?}), gzip: include_bytes!({gz_file:?}) }}")
 }
