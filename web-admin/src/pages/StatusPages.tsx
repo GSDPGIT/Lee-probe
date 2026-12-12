@@ -5,7 +5,7 @@ import { ConfirmDialog, copy, Segments } from "@/components/common"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
-import { api, type IncidentItem, type StatusPageItem, useStaticNodes } from "@/lib/api"
+import { incidents as incidentApi, saveIncident, statusPages, type IncidentItem, type StatusPageItem, useStaticNodes } from "@/lib/api"
 import { formatTs, StatusTag } from "@/pages/shared/PagePrimitives"
 import { extractPageNodeIds, IncidentModal, SEVERITY_INFO, STATUS_INFO, StatusPageModal, StatusSubscribersFold } from "@/pages/status/StatusDialogs"
 
@@ -21,11 +21,9 @@ export function StatusPages({ site }: { site: string }) {
   const [busy, setBusy] = useState(false)
 
   const refresh = useCallback(() => {
-    api<{ pages?: StatusPageItem[]; status_pages?: StatusPageItem[] } | StatusPageItem[]>("/admin/status-pages")
-      .then((r) => setPages(Array.isArray(r) ? r : r.pages ?? r.status_pages ?? []))
+    statusPages.list().then(setPages)
       .catch((e: Error) => { toast.error(e.message); setPages((p) => p ?? []) })
-    api<{ incidents?: IncidentItem[] } | IncidentItem[]>("/admin/incidents")
-      .then((r) => setIncidents(Array.isArray(r) ? r : r.incidents ?? []))
+    incidentApi.list().then(setIncidents)
       .catch((e: Error) => { toast.error(e.message); setIncidents((p) => p ?? []) })
   }, [])
   useEffect(() => { refresh() }, [refresh])
@@ -105,7 +103,7 @@ export function StatusPages({ site }: { site: string }) {
                   </div>
                   <div className="flex shrink-0 items-center gap-1">
                     {item.status !== "resolved" && (
-                      <Button size="xs" variant="outline" disabled={busy} onClick={() => void runAction(() => api(`/admin/incidents/${item.id}`, { method: "PUT", body: JSON.stringify({ page_slug: item.page_slug, title: item.title, severity: item.severity, status: "resolved", body: item.body }) }).then(() => {}), `已将「${item.title}」标记为已恢复`)}>
+                      <Button size="xs" variant="outline" disabled={busy} onClick={() => void runAction(() => saveIncident(item, { ...item, status: "resolved" }), `已将「${item.title}」标记为已恢复`)}>
                         <CheckCircle2 className="size-3.5 text-emerald-600 dark:text-emerald-400" /> 标记已恢复
                       </Button>
                     )}
@@ -123,9 +121,9 @@ export function StatusPages({ site }: { site: string }) {
 
       <StatusSubscribersFold />
       {pageDraft && <StatusPageModal initial={pageDraft} nodes={nodes} onClose={() => setPageDraft(null)} onSaved={refresh} />}
-      {pageToDelete && <ConfirmDialog title={`删除分身状态页「${pageToDelete.title}」？`} description={`删除后公开路径 /s/${pageToDelete.slug} 与对应的 RSS 订阅源将立即失效（不影响节点本身）。`} confirmLabel="删除状态页" busy={busy} onClose={() => setPageToDelete(null)} onConfirm={() => void runAction(async () => { await api(`/admin/status-pages/${pageToDelete.id}`, { method: "DELETE" }); setPageToDelete(null) }, `已删除状态页 /s/${pageToDelete.slug}`)} />}
+      {pageToDelete && <ConfirmDialog title={`删除分身状态页「${pageToDelete.title}」？`} description={`删除后公开路径 /s/${pageToDelete.slug} 与对应的 RSS 订阅源将立即失效（不影响节点本身）。`} confirmLabel="删除状态页" busy={busy} onClose={() => setPageToDelete(null)} onConfirm={() => void runAction(async () => { await statusPages.remove(pageToDelete.id); setPageToDelete(null) }, `已删除状态页 /s/${pageToDelete.slug}`)} />}
       {incidentDraft && <IncidentModal initial={incidentDraft} pages={pages ?? []} onClose={() => setIncidentDraft(null)} onSaved={refresh} />}
-      {incidentToDelete && <ConfirmDialog title={`删除公告「${incidentToDelete.title}」？`} description="该条故障/维护时间轴记录将从状态页与 RSS 中永久移除。" confirmLabel="确认删除" busy={busy} onClose={() => setIncidentToDelete(null)} onConfirm={() => void runAction(async () => { await api(`/admin/incidents/${incidentToDelete.id}`, { method: "DELETE" }); setIncidentToDelete(null) }, "已删除公告记录")} />}
+      {incidentToDelete && <ConfirmDialog title={`删除公告「${incidentToDelete.title}」？`} description="该条故障/维护时间轴记录将从状态页与 RSS 中永久移除。" confirmLabel="确认删除" busy={busy} onClose={() => setIncidentToDelete(null)} onConfirm={() => void runAction(async () => { await incidentApi.remove(incidentToDelete.id); setIncidentToDelete(null) }, "已删除公告记录")} />}
     </div>
   )
 }

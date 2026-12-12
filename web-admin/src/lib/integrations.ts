@@ -9,6 +9,7 @@ import type {
   FxRates,
   GitopsFormat,
   GitopsImportResult,
+  IncidentItem,
   LatencyMatrixResponse,
   PanelUser,
   PanelUserPayload,
@@ -20,6 +21,7 @@ import type {
   PushMonitorUpdatePayload,
   RemoteBackupResult,
   ReprobeNodeResponse,
+  StatusPageItem,
   StatusSubscriber,
   UserRole,
 } from "./types.ts"
@@ -49,7 +51,33 @@ function crudApi<T, C, U = C>(base: string, ...listKeys: string[]) {
   }
 }
 
-export const fetchLatencyMatrix = (hours = 24) => api<LatencyMatrixResponse>(`/ping/matrix?hours=${hours}`)
+export const fetchLatencyMatrix = (hours = 24) => api<LatencyMatrixResponse>(`/latency-matrix?hours=${hours}`)
+
+type PageFields = Pick<StatusPageItem, "slug" | "title" | "subtitle" | "logo_url" | "custom_domain" | "show_matrix" | "show_hardware"> & {
+  node_ids: number[]
+}
+type Announcement = Pick<IncidentItem, "page_slug" | "title" | "severity" | "status" | "body">
+
+export const statusPages = crudApi<StatusPageItem, PageFields & Pick<StatusPageItem, "groups" | "nodes">>(
+  "/admin/status-pages", "pages", "status_pages",
+)
+export const incidents = crudApi<IncidentItem, Announcement & Pick<IncidentItem, "node_ids">>(
+  "/admin/incidents", "incidents",
+)
+
+// Both endpoints replace the record. Retain targeting not exposed by the form.
+export async function saveStatusPage({ id, groups }: Partial<StatusPageItem>, fields: PageFields) {
+  const payload = { ...fields, groups, nodes: fields.node_ids }
+  if (id === undefined) await statusPages.create(payload)
+  else await statusPages.update(id, payload)
+}
+
+export async function saveIncident({ id, node_ids }: Partial<IncidentItem>, fields: Announcement) {
+  const { page_slug, title, severity, status, body } = fields
+  const payload = { page_slug, title, severity, status, body, node_ids }
+  if (id === undefined) await incidents.create(payload)
+  else await incidents.update(id, payload)
+}
 
 export async function fetchFxRates(): Promise<FxRates | null> {
   try {

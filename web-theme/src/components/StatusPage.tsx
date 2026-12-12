@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from "preact/hooks"
+import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks"
 import type { ComponentType } from "preact"
-import { api, incidentBody, isIncidentActive, safeNodes, type Incident, type MatrixCell, type Node, type StatusPageData } from "@/lib/api"
+import { api, bucketBy, incidentBody, isIncidentActive, safeNodes, type Incident, type MatrixCell, type Node, type StatusPageData } from "@/lib/api"
 import { CountryFlag, EdgeTelemetryPills, LangSwitcher, RemarkPills, RouteUnlockPills, StatusBadge } from "@/components/Badges"
 import {
   IconAlert, IconArrowDown, IconArrowUp, IconBell, IconCheck, IconDownload, IconLock,
@@ -161,17 +161,30 @@ export function StatusPage({ slug, themePref, onThemeChange }: { slug: string; t
   const [data, setData] = useState<StatusPageData | null>(null)
   const [loading, setLoading] = useState(true)
   const [err, setErr] = useState("")
+  const [lastSuccess, setLastSuccess] = useState<Date | null>(null)
+  const inFlight = useRef(false)
   const [logoFailed, setLogoFailed] = useState(false)
   const [exportedKind, setExportedKind] = useState<"png" | "csv" | "">("")
   const [subOpen, setSubOpen] = useState(false)
   const [SubModal, setSubModal] = useState<ComponentType<StatusSubscribeModalProps> | null>(null)
 
   const openSubscribe = useCallback(() => { setSubOpen(true); void fetchSubModal().then((Comp) => setSubModal(() => Comp)) }, [])
-  const fetchStatus = useCallback((quiet = false) => {
+  const fetchStatus = useCallback(async (quiet = false) => {
+    if (inFlight.current) return
+    inFlight.current = true
     if (!quiet) setLoading(true)
-    api<StatusPageData>(`/status-pages/${encodeURIComponent(slug)}`)
-      .then((res) => { setData({ ...res, nodes: safeNodes(res.nodes ?? []) }); setErr(""); setLoading(false) })
-      .catch((e: Error) => { setErr(e.message); setLoading(false) })
+    try {
+      // Polling supplies the retry; do not hide six consecutive timeouts.
+      const res = await api<StatusPageData>(`/status-pages/${encodeURIComponent(slug)}`, 0)
+      setData({ ...res, nodes: safeNodes(res.nodes ?? []) })
+      setLastSuccess(new Date())
+      setErr("")
+    } catch (e) {
+      setErr(e instanceof Error && e.message ? e.message : "刷新失败")
+    } finally {
+      inFlight.current = false
+      setLoading(false)
+    }
   }, [slug])
 
   useEffect(() => {
@@ -210,11 +223,10 @@ export function StatusPage({ slug, themePref, onThemeChange }: { slug: string; t
     return { tone: "ok" as const, en: "All Systems Operational", zh: t("spAllOk"), hex: "#10b981", border: "border-online/30 bg-gradient-to-r from-online/[0.08] via-card to-card", dot: "bg-online dot-pulse", badge: "bg-online/12 text-online ring-online/25" }
   }, [nodes, activeIncidents, t])
 
-  const groupedNodes = useMemo(() => {
-    const map = new Map<string, Node[]>()
-    for (const n of nodes) { const g = n.group?.trim() || "核心服务节点"; const list = map.get(g) ?? []; list.push(n); map.set(g, list) }
-    return [...map.entries()]
-  }, [nodes])
+  const groupedNodes = useMemo(
+    () => [...bucketBy(nodes, (n) => n.group?.trim() || "核心服务节点")],
+    [nodes],
+  )
 
   const matrixCellMap = useMemo(() => new Map((data?.matrix?.nodes ?? []).map((row) => [row.node_id, row.cells])), [data?.matrix])
   const matrixNodes = useMemo(() => nodes.filter((n) => Object.keys(matrixCellMap.get(n.id) ?? {}).length > 0), [nodes, matrixCellMap])
@@ -224,7 +236,7 @@ export function StatusPage({ slug, themePref, onThemeChange }: { slug: string; t
   }, [data?.matrix, matrixNodes, matrixCellMap])
 
   const triggerExport = (kind: "png" | "csv") => {
-    if (!data) return
+    if (!data || err) return
     if (kind === "png") exportSlaPng(data, nodes, fleetSla, `${hero.en} · ${hero.zh}`, hero.hex)
     else exportSlaCsv(data, nodes, fleetSla)
     setExportedKind(kind)
@@ -253,7 +265,7 @@ export function StatusPage({ slug, themePref, onThemeChange }: { slug: string; t
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {data && (
+            {data && !err && (
               <div className="inline-flex items-center rounded-lg border bg-card p-0.5 shadow-2xs">
                 <button type="button" onClick={() => triggerExport("png")} title="生成并下载 2x Retina 超清月度 SLA 可用性报告长图 (PNG)"
                   className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent">
@@ -301,6 +313,14 @@ export function StatusPage({ slug, themePref, onThemeChange }: { slug: string; t
           <div className="space-y-4"><div className="surface h-28 animate-pulse bg-muted/40" /><div className="surface h-72 animate-pulse bg-muted/40" /></div>
         ) : (
           <>
+            {err ? (
+              <section role="alert" className="surface space-y-2 border-warn/35 p-5 sm:p-6">
+                <h2 className="font-semibold text-warn">{t("spStale")}</h2>
+                <p className="tnum text-xs text-muted-foreground">
+                  {t("spLastSuccess")} {lastSuccess?.toLocaleString()} · {err}
+                </p>
+              </section>
+            ) : (
             <section className={cn("surface relative overflow-hidden p-5 sm:p-6", hero.border)}>
               <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
                 <div className="space-y-1.5">
@@ -324,13 +344,14 @@ export function StatusPage({ slug, themePref, onThemeChange }: { slug: string; t
                 </div>
               </div>
             </section>
+            )}
 
             <section className="surface space-y-3.5 p-5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2"><IconAlert className="size-4 text-brand" /><h2 className="text-sm font-semibold text-foreground">{t("spTimeline")}</h2></div>
-                <span className="tnum text-xs text-muted-foreground">{activeIncidents.length > 0 ? `${activeIncidents.length}` : t("spNoActive")}</span>
+                {!err && <span className="tnum text-xs text-muted-foreground">{activeIncidents.length > 0 ? `${activeIncidents.length}` : t("spNoActive")}</span>}
               </div>
-              {incidents.length === 0 ? (
+              {incidents.length === 0 ? !err && (
                 <div className="flex items-center gap-2.5 rounded-xl border border-online/20 bg-online/[0.04] px-4 py-3 text-xs text-foreground/90">
                   <IconShield className="size-4 shrink-0 text-online" /><span>{t("spNoIncidents")}</span>
                 </div>

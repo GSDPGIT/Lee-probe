@@ -29,7 +29,11 @@ export function useVersions(enabled = true) {
 
 function bucketByVer(nodes: Node[]): [string, Node[]][] {
   const map = new Map<string, Node[]>()
-  for (const n of nodes) map.set(n.agent_version, [...(map.get(n.agent_version) ?? []), n])
+  for (const node of nodes) {
+    const bucket = map.get(node.agent_version)
+    if (bucket) bucket.push(node)
+    else map.set(node.agent_version, [node])
+  }
   return [...map.entries()].sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }))
 }
 

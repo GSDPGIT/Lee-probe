@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks"
 import type { ComponentType, CSSProperties } from "preact"
-import { api, fetchFocusProbes, fetchPublicPushMonitors, groupsOf, isIncidentActive, useNodes, type FocusProbesMap, type MeResponse, type Node, type PublicPushMonitor } from "@/lib/api"
+import { api, bucketBy, fetchFocusProbes, fetchPublicPushMonitors, groupsOf, isIncidentActive, useNodes, type FocusProbesMap, type MeResponse, type Node, type PublicPushMonitor } from "@/lib/api"
 import { getStudioSkin, hasAnyHoverSection, isValidWallpaperUrl, loadConfig, sanitizeCustomCss, type LayoutId, type TargetCurrency, type ThemeConfig, type ViewMode } from "@/lib/config"
 import { CountryFlag } from "@/components/Badges"
 import { LinkHealthStrip } from "@/components/LinkHealthStrip"
@@ -53,8 +53,16 @@ function useDetailRoute() {
   return [id, nav] as const
 }
 
-const readPref = (s: Storage, k: string) => { try { return s.getItem(k) ?? "" } catch { return "" } }
-const savePref = (s: Storage, k: string, v: string) => { try { s.setItem(k, v) } catch {} }
+type PreferenceStore = "localStorage" | "sessionStorage"
+
+// Accessing the storage property itself may throw, before getItem is called.
+export function readPref(store: PreferenceStore, key: string) {
+  try { return globalThis[store].getItem(key) ?? "" } catch { return "" }
+}
+
+export function savePref(store: PreferenceStore, key: string, value: string) {
+  try { globalThis[store].setItem(key, value) } catch { /* preferences are optional */ }
+}
 
 function gridSpec(layout: LayoutId) {
   const skin = getStudioSkin(layout)
@@ -123,11 +131,10 @@ export function App() {
   const warmExtra = useCallback(() => { void fetchViews().then((C) => setSecondaryView(() => C)); void fetchMap().then((C) => setMapView(() => C)) }, [])
   const openShare = useCallback((target: Node | null) => { setShareNode(target); void fetchShare().then((C) => setShareView(() => C)) }, [])
 
-  const pushByNode = useMemo(() => {
-    const m = new Map<number, PublicPushMonitor[]>()
-    for (const pm of pushes) if (pm.node_id && pm.node_id > 0) m.set(pm.node_id, [...(m.get(pm.node_id) ?? []), pm])
-    return m
-  }, [pushes])
+  const pushByNode = useMemo(
+    () => bucketBy(pushes, (pm) => pm.node_id && pm.node_id > 0 ? pm.node_id : null),
+    [pushes],
+  )
 
   const stripBars = cfg?.probe_strip_bars ?? 24
   useEffect(() => {
@@ -149,12 +156,12 @@ export function App() {
   useEffect(() => { if (nodeId !== null) warmDetail() }, [nodeId, warmDetail])
 
   const [savedView, setSavedView] = useState<ViewMode | null>(() => {
-    const v = readPref(localStorage, "view_mode")
+    const v = readPref("localStorage", "view_mode")
     return v === "grid" || v === "compact" || v === "table" || v === "matrix" || v === "map" ? v : null
   })
   const view: ViewMode = savedView ?? cfg?.default_view ?? "grid"
   useEffect(() => { if (view === "map") void fetchMap().then((C) => setMapView(() => C)); else if (view !== "grid") void fetchViews().then((C) => setSecondaryView(() => C)) }, [view])
-  const pickView = (next: ViewMode) => { setSavedView(next); savePref(localStorage, "view_mode", next) }
+  const pickView = (next: ViewMode) => { setSavedView(next); savePref("localStorage", "view_mode", next) }
 
   const hoverOn = cfg ? hasAnyHoverSection(cfg) : false
   const hover = useHoverController({
@@ -165,15 +172,15 @@ export function App() {
   })
 
   const [q, setQ] = useState("")
-  const [grpMode, setGrpMode] = useState<"group" | "region">(() => (readPref(localStorage, "lp_group_mode") === "region" ? "region" : "group"))
+  const [grpMode, setGrpMode] = useState<"group" | "region">(() => (readPref("localStorage", "lp_group_mode") === "region" ? "region" : "group"))
   const [grp, setGrp] = useState<string | null>(null)
   const [reg, setReg] = useState<string | null>(null)
   const [stFilter, setStFilter] = useState<StatusFilter>("all")
   const [sortBy, setSortBy] = useState<SortOption>("default")
   const [asc, setAsc] = useState(false)
   const searchEl = useRef<HTMLInputElement>(null)
-  const [mutedNotice, setMutedNotice] = useState(() => readPref(sessionStorage, "dismissed_notice"))
-  const [mutedInc, setMutedInc] = useState(() => readPref(sessionStorage, "dismissed_incidents"))
+  const [mutedNotice, setMutedNotice] = useState(() => readPref("sessionStorage", "dismissed_notice"))
+  const [mutedInc, setMutedInc] = useState(() => readPref("sessionStorage", "dismissed_incidents"))
 
   useEffect(() => {
     if (slug) return
@@ -230,7 +237,7 @@ export function App() {
   const incKey = useMemo(() => liveInc.map((i) => `${i.id}:${i.status}:${i.updated_at ?? ""}`).join("|"), [liveInc])
 
   if (slug) {
-    return StatusView ? <StatusView slug={slug} themePref={themePref} onThemeChange={setThemePref} /> : <div className="grid min-h-svh place-items-center p-6 text-sm text-muted-foreground"><div className="flex items-center gap-2.5"><span className="size-2 rounded-full bg-brand dot-pulse" /><span>{t("spLoading")}</span></div></div>
+    return StatusView ? <StatusView key={slug} slug={slug} themePref={themePref} onThemeChange={setThemePref} /> : <div className="grid min-h-svh place-items-center p-6 text-sm text-muted-foreground"><div className="flex items-center gap-2.5"><span className="size-2 rounded-full bg-brand dot-pulse" /><span>{t("spLoading")}</span></div></div>
   }
   if (!me) {
     return (
@@ -257,8 +264,7 @@ export function App() {
 
   const gridBody = () => {
     if (grpMode === "region" && okReg === null) {
-      const byReg = new Map<string, Node[]>()
-      for (const n of visibleNodes) { const c = normalizeRegionCode(n.country); byReg.set(c, [...(byReg.get(c) ?? []), n]) }
+      const byReg = bucketBy(visibleNodes, (n) => normalizeRegionCode(n.country))
       const secs = [...byReg.entries()].sort((a, b) => (a[0] === "" && b[0] !== "" ? 1 : b[0] === "" && a[0] !== "" ? -1 : b[1].length - a[1].length || a[0].localeCompare(b[0])))
       if (secs.length >= 2) {
         return (
@@ -294,7 +300,7 @@ export function App() {
       <div className="rp-scale-shell flex flex-1 flex-col">
         <AppHeader brandSiteName={siteBrand} selectedNodeName={current?.name} inDetail={nodeId !== null} activeView={view} activeLayout={activeLayout} themePref={themePref} isDarkTheme={isDark} skinDrawerOpen={drawerOpen} me={me} onHome={() => openNode(null)} onSelectView={pickView} onWarmViews={warmExtra} onOpenShare={() => openShare(null)} onToggleSkinDrawer={() => setDrawerOpen((v) => !v)} onThemeToggle={setThemePref} />
         <main className="relative z-10 mx-auto w-full max-w-[1440px] flex-1 space-y-4 px-4 pt-4 sm:px-6">
-          <SystemBanners hasNodes={nodes !== null} syncDegraded={syncDegraded} error={error} lastSyncedAt={lastSyncedAt} onRetry={retryNow} activeIncidents={liveInc} activeIncKey={incKey} dismissedIncKey={mutedInc} onDismissIncidents={() => { setMutedInc(incKey); savePref(sessionStorage, "dismissed_incidents", incKey) }} notice={cfg?.notice} showNotice={Boolean(cfg?.notice && cfg.notice !== mutedNotice)} onDismissNotice={() => { if (cfg) { setMutedNotice(cfg.notice); savePref(sessionStorage, "dismissed_notice", cfg.notice) } }} />
+          <SystemBanners hasNodes={nodes !== null} syncDegraded={syncDegraded} error={error} lastSyncedAt={lastSyncedAt} onRetry={retryNow} activeIncidents={liveInc} activeIncKey={incKey} dismissedIncKey={mutedInc} onDismissIncidents={() => { setMutedInc(incKey); savePref("sessionStorage", "dismissed_incidents", incKey) }} notice={cfg?.notice} showNotice={Boolean(cfg?.notice && cfg.notice !== mutedNotice)} onDismissNotice={() => { if (cfg) { setMutedNotice(cfg.notice); savePref("sessionStorage", "dismissed_notice", cfg.notice) } }} />
           {nodeId !== null ? (
             !nodes || !cfg ? <div className="space-y-4"><div className="surface h-20 animate-pulse bg-muted/40" /><div className="surface h-80 animate-pulse bg-muted/40" /></div>
               : current ? (DetailView ? <DetailView node={current} historyDays={me.history_days ?? 30} showBilling={cfg.show_billing} targetCurrency={cfg.target_currency} publicPushMonitors={pushes} initialTab={tab} onBack={() => openNode(null)} onShare={openShare} /> : <div className="space-y-4"><div className="surface h-24 animate-pulse bg-muted/40" /><div className="grid gap-4 lg:grid-cols-2"><div className="surface h-52 animate-pulse bg-muted/40" /><div className="surface h-52 animate-pulse bg-muted/40" /></div></div>)
@@ -305,7 +311,7 @@ export function App() {
             <>
               <LinkHealthStrip monitors={pushes} onOpenNode={(id, t) => openNode(id, t ?? "e2e")} />
               {cfg.show_summary && <FleetOverview nodes={scopedNodes} group={grpMode === "region" ? (okReg === null ? null : `__region:${okReg}`) : okGrp} layout={activeLayout} showBilling={cfg.show_billing} targetCurrency={cfg.target_currency} />}
-              <FleetToolbar totalCount={ordered.length} groupMode={grpMode} onGroupModeChange={(m) => { setGrpMode(m); savePref(localStorage, "lp_group_mode", m) }} groups={groups} groupCounts={groupCounts} ungroupedCount={ungroupedCount} validGroup={okGrp} onSelectGroup={setGrp} regionEntries={regionEntries} validRegion={okReg} onSelectRegion={setReg} query={q} onQueryChange={setQ} searchInputRef={searchEl} statusFilter={stFilter} onStatusFilterChange={setStFilter} activeView={view} sortBy={sortBy} onSortByChange={setSortBy} sortAsc={asc} onToggleSortAsc={() => setAsc((v) => !v)} showBilling={cfg.show_billing} />
+              <FleetToolbar totalCount={ordered.length} groupMode={grpMode} onGroupModeChange={(m) => { setGrpMode(m); savePref("localStorage", "lp_group_mode", m) }} groups={groups} groupCounts={groupCounts} ungroupedCount={ungroupedCount} validGroup={okGrp} onSelectGroup={setGrp} regionEntries={regionEntries} validRegion={okReg} onSelectRegion={setReg} query={q} onQueryChange={setQ} searchInputRef={searchEl} statusFilter={stFilter} onStatusFilterChange={setStFilter} activeView={view} sortBy={sortBy} onSortByChange={setSortBy} sortAsc={asc} onToggleSortAsc={() => setAsc((v) => !v)} showBilling={cfg.show_billing} />
               {!ordered.length ? <div className="surface py-16 text-center text-sm text-muted-foreground">{t("noNodes")}</div>
                 : !visibleNodes.length ? <div className="surface py-14 text-center text-sm text-muted-foreground">{t("noMatch")}<button type="button" onClick={() => { setQ(""); setStFilter("all"); setGrp(null); setReg(null) }} className="ml-2 text-brand underline">{t("resetFilter")}</button></div>
                 : view === "grid" ? gridBody()

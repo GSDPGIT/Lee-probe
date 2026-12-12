@@ -104,6 +104,8 @@ export const ZH_DICT = {
   // StatusPage & Subscribe Modal
   spLoading: "正在加载公开状态页…",
   spAllOk: "所有核心服务运行正常",
+  spStale: "刷新失败，当前状态未知。下方为上次成功获取的数据。",
+  spLastSuccess: "上次更新",
   spDegraded: "部分可用区性能降级或排查中",
   spMaint: "计划维护进行中 · 核心业务受控运行",
   spOutage: "核心服务中断抢修中",

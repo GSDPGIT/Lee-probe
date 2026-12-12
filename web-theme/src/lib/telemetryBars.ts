@@ -71,6 +71,11 @@ export function latencyGradientFor(
   return { topRgb: "239,68,68", botRgb: "245,158,11", hex: dark ? "#fb7185" : "#e11d48" }
 }
 
+/** A short strip shows the most recent days; a wider one subdivides the same history. */
+export function slaDayIndex(days: number, slots: number, index: number): number {
+  return slots <= days ? days - slots + index : Math.floor(index * days / slots)
+}
+
 /**
  * Builds 30d SLA bar samples where 100% days render full-height gradient bars,
  * partial-outage (<99.9%) or offline (0%) days drop in height and shift to amber/red,
@@ -94,7 +99,7 @@ export function buildSlaSamples(
     : Array.from({ length: slots }, () => fallbackPct)
   const out: TelemetryBarSample[] = []
   for (let i = 0; i < slots; i++) {
-    const idx = Math.min(src.length - 1, Math.floor((i / Math.max(1, slots)) * src.length))
+    const idx = slaDayIndex(src.length, slots, i)
     const val = src[idx]
     // `255` is the hub sentinel for days before a node had recorded uptime history.
     const isNoData =

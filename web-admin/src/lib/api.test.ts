@@ -6,7 +6,7 @@ import {
   byName, changes, checkDomainWatch, checkNodeRbl, CHUNK, computeAdminNodeHealth, configFields,
   configForm, configOverrides, configSections, configValues, createDdnsRule, createDomainWatch,
   createPushMonitor, createUser, currentIface, deleteDdnsRule, deleteDomainWatch, deletePushMonitor,
-  deleteStatusSubscriber, deleteUser, exportGitops, fetchFxRates, fits, gbOf, getVapidPublicKey, GIB,
+  deleteStatusSubscriber, deleteUser, exportGitops, fetchFxRates, fetchLatencyMatrix, fits, gbOf, getVapidPublicKey, GIB,
   groupsOf, ifaceChoice, ifaceSpec, importGitops, inGroup, isDomesticOrHkNode, keepOrder,
   LEGACY_SKIN_MAP, listDdnsRules, listDomainWatches, listPushMonitors, listStatusSubscribers,
   listUsers, login, loopbackOrigin, moveIdToRank, normalizeGroupsCsv, normalizePingSeries,
@@ -14,6 +14,7 @@ import {
   pushMonitorE2EScript, scriptableEndpoint, shortAddress, staticNodeKey, subscribeWebPush,
   summarizeLatencyHealth, syncDdnsRule, testWebPush, trafficCorrection, triggerRemoteBackup,
   updateDdnsRule, updateDomainWatch, updatePushMonitor, updateUser, upload,
+  statusPages, incidents, saveIncident, saveStatusPage,
 } from "./api.ts"
 import { addMonths, bytes, clockSeconds, clockTime, cycleLabel, cycleMonths, estimateMonthlySpend, hubZoneName, rate, utcOffset, zoneOffset } from "./format.ts"
 import { encodeQr, qrSvgPath } from "./qr.ts"
@@ -466,6 +467,48 @@ await import("./ed25519.test.ts")
       { node_id: 20, cells: { "1": { latest: 220, avg: 230, loss: 12, jitter: 35 }, "2": { latest: -1, avg: null, loss: 100, jitter: null } } },
     ],
   }
+  const matrixUrls: string[] = []
+  globalThis.fetch = async (input: RequestInfo | URL) => {
+    matrixUrls.push(String(input))
+    return jsonRes(mat)
+  }
+  deq(await fetchLatencyMatrix(), mat)
+  await fetchLatencyMatrix(6)
+  deq(matrixUrls, ["/api/latency-matrix?hours=24", "/api/latency-matrix?hours=6"])
+
+  const writes: { url: string; method: string; body: Record<string, unknown> }[] = []
+  const captureStatusWrite: typeof fetch = async (url, init) => {
+    if (!init?.method) return jsonRes({ status_pages: [{ id: 7, groups: "one,two" }] })
+    writes.push({ url: String(url), method: init.method, body: JSON.parse(String(init.body)) })
+    return new Response(null, { status: 204 })
+  }
+  globalThis.fetch = captureStatusWrite
+  const page = (await statusPages.list())[0]
+  const fields = {
+    slug: "vip", title: "Renamed", subtitle: "", logo_url: "", custom_domain: "",
+    show_hardware: false, show_matrix: true, node_ids: [5, 9],
+  }
+  await saveStatusPage(page, fields)
+  await saveStatusPage({}, { ...fields, node_ids: [] })
+  deq(writes[0], {
+    url: "/api/admin/status-pages/7", method: "PUT",
+    body: { ...fields, groups: "one,two", nodes: [5, 9] },
+  })
+  eq(writes[1].method, "POST")
+  deq(writes[1].body.node_ids, [])
+  const incident = {
+    id: 42, page_slug: "vip", severity: "warning", status: "investigating",
+    node_ids: [5], title: "Incident", body: "Monitoring", created_at: 12,
+  } as const
+  globalThis.fetch = async () => jsonRes({ incidents: [incident] })
+  const event = (await incidents.list())[0]
+  globalThis.fetch = captureStatusWrite
+  await saveIncident(event, { ...event, status: "resolved" })
+  eq(writes[2].url, "/api/admin/incidents/42")
+  eq(writes[2].body.status, "resolved")
+  deq(writes[2].body.node_ids, [5])
+  ok(!("created_at" in writes[2].body))
+
   eq(computeAdminNodeHealth(mat.nodes[0].cells, [1, 2])!.score, 100)
   ok(computeAdminNodeHealth(mat.nodes[1].cells, [1, 2])!.score < 30)
   const hSum = summarizeLatencyHealth([{ id: 10, name: "HK-Good" } as never, { id: 20, name: "US-Degraded" } as never], mat)
@@ -496,4 +539,5 @@ await import("./ed25519.test.ts")
 }
 
 await import("./path-probes.test.ts")
+await import("./rollout.test.ts")
 await import("./guideData.test.ts")

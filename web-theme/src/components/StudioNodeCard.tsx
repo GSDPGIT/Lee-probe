@@ -177,7 +177,7 @@ export const StudioNodeCard = memo(function StudioNodeCard(p: {
   const r2Lat = r2Bound ? latencyGradientFor(probe1!.latest_ms, r2Ok, skin.barTopRgb, skin.barBotRgb, ERR_RGB, skin.dark) : null
   const r2Rgb = r2Lat ? r2Lat.topRgb : phTone.rgb, r2Hex = r2Lat ? r2Lat.hex : phTone.hex
   const slaVal = node.sla_30d ?? null
-  const slaBars = buildSlaSamples(node.uptime_bars ?? undefined, Math.max(12, Math.min(36, slaStripBars)), slaVal, lang)
+  const slaBars = buildSlaSamples(node.uptime_bars ?? undefined, slaStripBars, slaVal, lang)
 
   const telemetryBlock = () => {
     const md = skin.telMode

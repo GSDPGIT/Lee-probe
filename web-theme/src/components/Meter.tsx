@@ -2,6 +2,7 @@ import type { ComponentChildren } from "preact"
 import { useState } from "preact/hooks"
 import type { SlaStyle } from "@/lib/config"
 import { cn } from "@/lib/cn"
+import { slaDayIndex } from "@/lib/telemetryBars"
 
 export type MeterTone = "cpu" | "mem" | "disk" | "traffic"
 export interface MeterProps { label: string; badge?: string | null; pct: number | null; secondaryPct?: number | null; foot: string; empty?: string; tooltip?: string; tone?: MeterTone }
@@ -52,7 +53,7 @@ interface SlotPoint { val: number; ago: number }
 function pickSlots(src: number[], req: number): SlotPoint[] {
   const n = clamp(Math.round(Number.isFinite(req) ? req : DAYS), 7, 60)
   return Array.from({ length: n }, (_, i) => {
-    const idx = n <= DAYS ? DAYS - n + i : Math.min(DAYS - 1, Math.floor((i * DAYS) / n))
+    const idx = slaDayIndex(DAYS, n, i)
     return { val: src[idx], ago: DAYS - 1 - idx }
   })
 }

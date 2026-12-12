@@ -96,6 +96,8 @@ export const JA_DICT: I18nDict = {
 
   spLoading: "公開ステータスページを読み込み中…",
   spAllOk: "すべての主要サービスは正常稼働中",
+  spStale: "更新に失敗しました。現在の状態は不明です。前回のデータを表示しています。",
+  spLastSuccess: "最終更新",
   spDegraded: "一部ゾーンで性能低下・調査中",
   spMaint: "計画メンテナンス実施中",
   spOutage: "主要サービス障害・復旧中",

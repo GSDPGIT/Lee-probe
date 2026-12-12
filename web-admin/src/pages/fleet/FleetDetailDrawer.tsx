@@ -8,7 +8,7 @@ import { nameText } from "@/components/pickers"
 import { TrendChart } from "@/components/TrendChart"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { api, normalizePingSeries, reprobeNode, type LatencyMatrixResponse, type MetricPoint, type Node, type NodeMetricsResponse, type PingSeries } from "@/lib/api"
+import { api, fetchLatencyMatrix, normalizePingSeries, reprobeNode, type LatencyMatrixResponse, type MetricPoint, type Node, type NodeMetricsResponse, type PingSeries } from "@/lib/api"
 import { bytes, rate, uptime } from "@/lib/format"
 import { ContainersSection, DiskList, GpuSection, HomelabSection, NodeBadgeSection, RoutesAndUnlocksSection, SecurityPostureSection, ServicesSection, SmartSection, UptimeStrip } from "./DrawerSections"
 import { levelTextClass, StatusPill, UsageBar } from "./fleetUi"
@@ -61,7 +61,7 @@ export function FleetDetailDrawer(p: { nodeId: number; initialNode: Node; nodes:
     let gone = false
     Promise.all([
       api<NodeMetricsResponse>(`/nodes/${p.nodeId}/metrics?hours=${span.hours}&points=${span.points}`),
-      api<LatencyMatrixResponse>(`/latency-matrix?hours=${span.hours}`).catch(() => null),
+      fetchLatencyMatrix(span.hours).catch(() => null),
     ]).then(([h, l]) => {
       if (gone) return
       setRows(Array.isArray(h.metrics) ? h.metrics : []); setPings(normalizePingSeries(h)); setMat(l); setErr("")

@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
-import { api, deleteStatusSubscriber, listStatusSubscribers, type IncidentItem, type IncidentSeverity, type IncidentStatus, type Node, type StatusPageItem, type StatusSubscriber } from "@/lib/api"
+import { deleteStatusSubscriber, listStatusSubscribers, saveIncident, saveStatusPage, type IncidentItem, type IncidentSeverity, type IncidentStatus, type Node, type StatusPageItem, type StatusSubscriber } from "@/lib/api"
 import { EmptyBox, FormModal, formatTs, type StatusTone } from "@/pages/shared/PagePrimitives"
 
 const GLOBAL_KEY = "__all__", SLUG_RE = /^[a-z0-9][a-z0-9-]{0,47}$/, RESERVED = new Set(["api", "admin"])
@@ -31,7 +31,7 @@ export function StatusPageModal({ initial, nodes, onClose, onSaved }: { initial:
   const [pickedSet, setPickedSet] = useState<Set<number>>(() => new Set(extractPageNodeIds(initial)))
   const [showHardware, setShowHardware] = useState(initial.show_hardware ?? false), [showMatrix, setShowMatrix] = useState(initial.show_matrix ?? true)
   const [saving, setSaving] = useState(false)
-  const selectedIds = nodes.filter((n) => pickedSet.has(n.id)).map((n) => n.id)
+  const selectedIds = [...pickedSet]
 
   const toggleNodes = (batch: Node[], on: boolean) => setPickedSet((prev) => {
     const next = new Set(prev)
@@ -48,11 +48,11 @@ export function StatusPageModal({ initial, nodes, onClose, onSaved }: { initial:
     const payload = {
       slug: cleanSlug, title: title.trim(), subtitle: subtitle.trim(), logo_url: logoUrl.trim(),
       custom_domain: domain.trim().toLowerCase().replace(/^https?:\/\//i, "").replace(/\/.*$/, ""),
-      node_ids: selectedIds, nodes: selectedIds, show_hardware: showHardware, show_matrix: showMatrix,
+      node_ids: selectedIds, show_hardware: showHardware, show_matrix: showMatrix,
     }
     setSaving(true)
     try {
-      await api(editing ? `/admin/status-pages/${initial.id}` : "/admin/status-pages", { method: editing ? "PUT" : "POST", body: JSON.stringify(payload) })
+      await saveStatusPage(initial, payload)
       toast.success(editing ? `分身状态页「${payload.title}」已保存` : `分身状态页 /s/${cleanSlug} 已创建`)
       onClose(); onSaved()
     } catch (err) { toast.error((err as Error).message) } finally { setSaving(false) }
@@ -104,7 +104,7 @@ export function IncidentModal({ initial, pages, onClose, onSaved }: { initial: P
     const payload = { page_slug: scope === GLOBAL_KEY ? "" : scope, title: title.trim(), severity, status, body: body.trim() }
     setSaving(true)
     try {
-      await api(editing ? `/admin/incidents/${initial.id}` : "/admin/incidents", { method: editing ? "PUT" : "POST", body: JSON.stringify(payload) })
+      await saveIncident(initial, payload)
       toast.success(editing ? "公告时间轴已更新" : "公告已发布"); onClose(); onSaved()
     } catch (err) { toast.error((err as Error).message) } finally { setSaving(false) }
   }

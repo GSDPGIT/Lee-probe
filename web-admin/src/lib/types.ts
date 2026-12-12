@@ -31,6 +31,7 @@ export interface Metrics {
 }
 
 export interface Node {
+  last_seen?: number
   id: number; name: string; public: boolean; online: boolean; last_seen_ago: number | null; metrics: Metrics | null
   mute_until?: number; sla_30d?: number | null; uptime_bars?: number[] | null
   os: string; kernel: string; arch: string; virt: string; cpu_name: string; cpu_cores: number
@@ -104,9 +105,9 @@ export interface OpsPort { proto: string; local: string; pid: number; name: stri
 export interface OpsExecResponse { req_id?: string; ok: boolean; status?: "not_dispatched" | "unknown" | "finished" | "rejected"; error: string; data?: { processes?: OpsProcess[]; ports?: OpsPort[]; message?: string } }
 export interface OpsBatchItemResult { node_id: number; ok: boolean; error?: string; data?: { message?: string } }
 
-export interface StatusPageItem { id: number; slug: string; title: string; subtitle: string; logo_url: string; custom_domain?: string; node_ids?: number[]; nodes?: number[]; show_hardware: boolean; show_matrix: boolean; created_at?: number }
+export interface StatusPageItem { id: number; slug: string; title: string; subtitle: string; logo_url: string; custom_domain?: string; groups?: string; node_ids?: number[]; nodes?: number[]; show_hardware: boolean; show_matrix: boolean; created_at?: number }
 export interface StatusSubscriber { id: number; page_slug: string; kind: string; target_mask: string; created_at: number }
-export interface IncidentItem { id: number; page_slug: string; title: string; severity: IncidentSeverity; status: IncidentStatus; body: string; created_at: number; updated_at?: number; resolved_at?: number | null }
+export interface IncidentItem { id: number; node_ids?: number[]; page_slug: string; title: string; severity: IncidentSeverity; status: IncidentStatus; body: string; created_at: number; updated_at?: number; resolved_at?: number | null }
 export interface AlertLogItem { id: number; created_at: number; event: string; node_name: string; channel_id: number | null; channel_name: string; channel_kind: string; title: string; message: string; status: string; http_code: number | null; error_msg: string }
 export interface ApiKeyItem { id: number; name: string; prefix: string; scopes: string; created_at: number; last_used_at?: number | null }
 export interface PanelUser { id: number; username: string; role: UserRole; allowed_groups: string | string[]; created_at: number; last_login_at?: number }
