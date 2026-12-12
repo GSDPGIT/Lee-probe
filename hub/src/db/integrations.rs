@@ -695,12 +695,12 @@ mod tests {
         assert!(alert2 && r2.fail_streak == 2 && r2.down_since == t0 + 60);
 
         let (r3, prev_down, _) = db
-            .record_push_ping_with_options(&tok, "ok", Some(50), "ok", Some("po0-jp"), Some("Home->JP"), t0 + 120)
+            .record_push_ping_with_options(&tok, "ok", Some(50), "ok", Some("po0-jp"), Some("Home→JP"), t0 + 120)
             .unwrap()
             .unwrap();
         assert_eq!(prev_down, t0 + 60);
         assert_eq!(r3.node_id, Some(b));
-        assert_eq!(r3.name, "Home->JP");
+        assert_eq!(r3.name, "Home→JP");
 
         let hist = db.push_monitor_history(pm_id, 24, t0 + 180, false).unwrap().unwrap();
         assert_eq!(hist["stats"]["count"], 3);
