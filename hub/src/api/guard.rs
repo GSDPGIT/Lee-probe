@@ -78,19 +78,6 @@ impl FromRequestParts<Shared> for Admin {
 #[derive(Debug, Clone)]
 pub struct OperatorUser(pub SessionMeta);
 
-impl OperatorUser {
-    #[cfg(test)]
-    pub fn admin() -> Self {
-        Self(SessionMeta {
-            expires_at: i64::MAX,
-            user_id: 0,
-            username: "admin".to_owned(),
-            role: "admin".to_owned(),
-            allowed_groups: String::new(),
-        })
-    }
-}
-
 impl FromRequestParts<Shared> for OperatorUser {
     type Rejection = Response;
 
