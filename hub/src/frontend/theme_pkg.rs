@@ -521,7 +521,7 @@ mod tests {
     fn install_replace_reject_corrupt_and_remove_lifecycle() {
         let tmp = crate::TempDir::new("theme-lifecycle");
         let base = tmp.0.clone();
-        let manifest = br#"{"name":"极光","short":"aurora","description":"","version":"1","author":"a","url":""}"#;
+        let manifest = r#"{"name":"极光","short":"aurora","description":"","version":"1","author":"a","url":""}"#.as_bytes();
 
         let ok = install(&base, &build_tar_gz(&[("theme.json", manifest), ("dist/index.html", b"v1")], None)[..], None).unwrap();
         assert_eq!(ok.short, "aurora");
@@ -561,7 +561,7 @@ mod tests {
         install(&base, &build_tar_gz(&[("theme.json", manifest), ("dist/index.html", b"v3"), ("preview.png", b"PNG")], None)[..], None).unwrap();
         assert_eq!(preview(&base, "aurora").unwrap(), b"PNG");
 
-        let def_m = br#"{"name":"默认主题","short":"default","description":"","version":"9","author":"a","url":""}"#;
+        let def_m = r#"{"name":"默认主题","short":"default","description":"","version":"9","author":"a","url":""}"#.as_bytes();
         install(&base, &build_tar_gz(&[("theme.json", def_m), ("dist/index.html", b"d1"), ("preview.png", b"DISK")], None)[..], None).unwrap();
         let mut app = App::for_test(crate::db::Db::open(":memory:").unwrap());
         app.themes = base.clone();
