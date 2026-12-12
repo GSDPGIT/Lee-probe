@@ -180,13 +180,21 @@ pub(super) fn scan_disks_with(
     let mut sum_used = 0u64;
     let mut breakdown: Vec<DiskMount> = Vec::new();
 
-    let mut add_volume = |mount: String, fs: &str, total: u64, used: u64| {
-        sum_total = sum_total.saturating_add(total);
-        sum_used = sum_used.saturating_add(used);
+    fn push_volume(
+        sum_total: &mut u64,
+        sum_used: &mut u64,
+        breakdown: &mut Vec<DiskMount>,
+        mount: String,
+        fs: &str,
+        total: u64,
+        used: u64,
+    ) {
+        *sum_total = sum_total.saturating_add(total);
+        *sum_used = sum_used.saturating_add(used);
         if total > MIN_DISK_MOUNT_BYTES {
             breakdown.push(DiskMount { mount, fs: fs.to_string(), total, used });
         }
-    };
+    }
 
     for (idx, &(dev, raw_mp, fs)) in entries.iter().enumerate() {
         if topmost.get(raw_mp) != Some(&idx) || !is_eligible_mount(dev, fs) {
@@ -225,17 +233,33 @@ pub(super) fn scan_disks_with(
             continue;
         }
         seen_devs.insert(dev_key.to_string());
-        add_volume(mount, fs, vol.total, vol.used);
+        push_volume(&mut sum_total, &mut sum_used, &mut breakdown, mount, fs, vol.total, vol.used);
     }
 
     for pool in zfs_acc {
-        add_volume(pool.shortest_mount, "zfs", pool.used.saturating_add(pool.max_avail), pool.used);
+        push_volume(
+            &mut sum_total,
+            &mut sum_used,
+            &mut breakdown,
+            pool.shortest_mount,
+            "zfs",
+            pool.used.saturating_add(pool.max_avail),
+            pool.used,
+        );
     }
 
     if seen_devs.is_empty() && sum_total == 0 {
         if let Some(ov_fs) = overlay_root_fstype(&entries, &topmost) {
             if let Some(vol) = stat_volume("/") {
-                add_volume("/".to_string(), ov_fs, vol.total, vol.used);
+                push_volume(
+                    &mut sum_total,
+                    &mut sum_used,
+                    &mut breakdown,
+                    "/".to_string(),
+                    ov_fs,
+                    vol.total,
+                    vol.used,
+                );
             }
         }
     }

@@ -35,7 +35,7 @@ pub use schema::{
 };
 
 use network::{epoch, lends_address, pick, totals, NetRateTracker};
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 use network::skip_iface;
 
 /// Disk mount size threshold for inclusion in per-mount `disks` payloads (64 MiB).

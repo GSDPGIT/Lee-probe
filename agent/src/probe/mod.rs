@@ -15,10 +15,7 @@ use tokio::net::TcpStream;
 use crate::collect;
 
 pub use http::parse_http_status;
-#[cfg(any(target_os = "linux", test))]
-pub use icmp::{build_icmp_echo_request, icmp_checksum, parse_icmp_echo_reply};
-pub use icmp::{extract_icmp_host, icmp_ping, parse_ping_output};
-pub use x509::{cert_days_at, cert_is_self_issued, cert_not_after_unix, peer_chain_complete};
+pub use icmp::icmp_ping;
 
 pub const MAX_PING_TASKS: usize = 64;
 pub const HANDSHAKE_DEADLINE: Duration = Duration::from_millis(900);
@@ -147,8 +144,13 @@ mod tests {
     use tokio_rustls::TlsAcceptor;
 
     use super::http::{body_contains_keyword, parse_target_url};
-    use super::icmp::ICMP_ECHO_MAGIC;
-    use super::x509::parse_asn1_utc;
+    use super::icmp::{
+        build_icmp_echo_request, extract_icmp_host, icmp_checksum, parse_icmp_echo_reply,
+        parse_ping_output, ICMP_ECHO_MAGIC,
+    };
+    use super::x509::{
+        cert_days_at, cert_is_self_issued, cert_not_after_unix, parse_asn1_utc, peer_chain_complete,
+    };
     use super::*;
 
     const UTC_CERT_PEM: &[u8] = b"\

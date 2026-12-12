@@ -15,6 +15,8 @@ mod service_win;
 mod session;
 mod sticky;
 
+pub(crate) use cli::shared_tls_config as tls_config;
+
 use std::path::Path;
 
 use anyhow::{ensure, Context, Result};
