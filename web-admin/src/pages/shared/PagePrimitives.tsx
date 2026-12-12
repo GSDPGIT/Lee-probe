@@ -1,6 +1,5 @@
 import type { FormEvent, ReactNode } from "react"
-import { Copy } from "lucide-react"
-import { Command, copy, Segments } from "@/components/common"
+import { Command, Segments } from "@/components/common"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -33,13 +32,6 @@ export const SectionHeader = ({ icon, title, badge, description, action }: { ico
 
 export const EmptyBox = ({ children, className = "" }: { children: ReactNode; className?: string }) => (
   <div className={`rounded-xl border border-dashed py-6 text-center text-xs text-muted-foreground ${className}`}>{children}</div>
-)
-
-export const CopyInline = ({ value, done }: { value: string; done?: string }) => (
-  <>
-    <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-foreground wrap-anywhere">{value}</code>
-    <button type="button" onClick={() => copy(value, done)} className="inline-flex items-center gap-0.5 text-foreground hover:underline"><Copy className="size-3" /> 复制</button>
-  </>
 )
 
 export const FormModal = ({ title, description, submitLabel, saving = false, maxWidth = "sm:max-w-lg", scrollable = false, onClose, onSubmit, children }: {
@@ -75,16 +67,6 @@ export const CommandPanel = ({ title, platform, onPlatformChange, platformLabel 
   </div>
 )
 
-export const PillButton = ({ active, disabled, title, rounded = "md", onClick, children }: {
-  active?: boolean; disabled?: boolean; title?: string; rounded?: "md" | "full"; onClick: () => void; children: ReactNode
-}) => {
-  const shape = rounded === "full" ? "rounded-full px-2.5 py-1 text-xs" : "rounded-md px-2 py-1 text-[11px]"
-  const state = active
-    ? (rounded === "full" ? "border-primary bg-primary font-medium text-primary-foreground" : "border-primary bg-primary/10 font-medium text-primary")
-    : "border-border bg-muted/35 text-muted-foreground hover:bg-muted hover:text-foreground"
-  return <button type="button" disabled={disabled} title={title} onClick={onClick} className={`border transition-colors disabled:pointer-events-none disabled:opacity-50 ${shape} ${state}`}>{children}</button>
-}
-
 export function downloadBlobFile(filename: string, content: string, mime: string) {
   const href = URL.createObjectURL(new Blob([content], { type: mime })), link = document.createElement("a")
   link.href = href; link.download = filename; document.body.append(link); link.click(); link.remove()
@@ -92,4 +74,3 @@ export function downloadBlobFile(filename: string, content: string, mime: string
 }
 
 export const formatTs = (unixSec: number): string => new Date(unixSec * 1000).toLocaleString("zh-CN")
-export const splitCsv = (raw: string): string[] => raw.split(",").map((s) => s.trim()).filter(Boolean)

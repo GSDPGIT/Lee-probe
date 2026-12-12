@@ -133,8 +133,13 @@ export function applyWsFrame(prevNodes: Node[] | null, raw: unknown): { nodes: N
   }
 
   const dropped = new Set<number>(Array.isArray(pkt.removed) ? (pkt.removed as number[]) : [])
-  const nextList = (prevNodes ?? []).filter((n) => !dropped.has(n.id))
-  const posById = new Map<number, number>(nextList.map((n, idx) => [n.id, idx]))
+  const nextList: Node[] = []
+  const posById = new Map<number, number>()
+  for (const node of prevNodes ?? []) {
+    if (dropped.has(node.id)) continue
+    posById.set(node.id, nextList.length)
+    nextList.push(node)
+  }
 
   const patches = Array.isArray(pkt.upserts) ? (pkt.upserts as NodeDelta[]) : []
   for (const patch of patches) {
@@ -170,5 +175,15 @@ export function applyWsFrame(prevNodes: Node[] | null, raw: unknown): { nodes: N
     })
   }
 
+  // Even an empty delta advances hub time. Never compare a remote timestamp
+  // against the visitor's clock or invent an age for an unprovisioned node.
+  const now = pkt.ts
+  if (typeof now === "number" && Number.isFinite(now) && now > 0) {
+    for (const [index, node] of nextList.entries()) {
+      if (node.online || !(node.last_seen > 0)) continue
+      const age = Math.max(0, now - node.last_seen)
+      if (age !== node.last_seen_ago) nextList[index] = { ...node, last_seen_ago: age }
+    }
+  }
   return { nodes: nextList, incidents }
 }

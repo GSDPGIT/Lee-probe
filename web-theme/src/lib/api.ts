@@ -102,6 +102,19 @@ export function groupsOf(nodes: Pick<Node, "group">[]): string[] {
   return [...seen]
 }
 
+/** Group a fresh result without repeatedly copying large buckets. Null keys opt out. */
+export function bucketBy<T, K>(items: readonly T[], keyOf: (item: T) => K | null): Map<K, T[]> {
+  const buckets = new Map<K, T[]>()
+  for (const item of items) {
+    const key = keyOf(item)
+    if (key === null) continue
+    const list = buckets.get(key)
+    if (list) list.push(item)
+    else buckets.set(key, [item])
+  }
+  return buckets
+}
+
 export class ApiError extends Error {
   readonly status: number
   constructor(status: number, message: string) {
@@ -129,7 +142,7 @@ async function buildApiError(res: Response): Promise<ApiError> {
   return new ApiError(res.status, detail || fallback)
 }
 
-export async function api<T>(path: string): Promise<T> {
+export async function api<T>(path: string, timeoutRetries = MAX_TIMEOUT_RETRIES): Promise<T> {
   for (let tries = 0; ; tries++) {
     try {
       const res = await fetch(`/api${path}`, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) })
@@ -143,7 +156,7 @@ export async function api<T>(path: string): Promise<T> {
     } catch (err) {
       if (err instanceof ApiError) throw err
       const isTimeout = err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError")
-      if (!isTimeout || tries >= MAX_TIMEOUT_RETRIES) {
+      if (!isTimeout || tries >= timeoutRetries) {
         throw new ApiError(0, "网络连接失败，稍后再试")
       }
     }

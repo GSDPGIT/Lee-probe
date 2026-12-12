@@ -39,7 +39,15 @@ export function Ping({ nodes, site = "", role = "admin", initialTab = "probe", o
 
   const reload = useCallback(() => {
     const rev = ++revRef.current
-    void fetchLatencyMatrix(24).then((r) => rev === revRef.current && setMatrix(r)).catch(() => {})
+    void fetchLatencyMatrix(24)
+      .then((result) => {
+        if (rev === revRef.current) setMatrix(result)
+      })
+      .catch((err: Error) => {
+        if (rev !== revRef.current) return
+        setMatrix(null)
+        toast.error(`延迟排行加载失败：${err.message}`)
+      })
     return api<{ tasks: PingTask[] }>("/ping-tasks")
       .then((r) => rev === revRef.current && setTasks(r.tasks))
       .catch((e: Error) => { if (rev === revRef.current) { toast.error(e.message); setTasks((p) => p ?? []) } })

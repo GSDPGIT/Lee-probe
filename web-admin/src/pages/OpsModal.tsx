@@ -13,6 +13,7 @@ import { api, type Node, type OpsExecResponse, type OpsPort, type OpsProcess } f
 import { verifyOpsEnvelope, type OpsAction, type OpsIdentity, type SignedOpsEnvelope } from "@/lib/ed25519"
 import { bytes } from "@/lib/format"
 import { StatusPill } from "./fleet/fleetUi"
+import { runRollout, type UpgradeJob, type UpgradeStatus } from "@/lib/rollout"
 
 type ActionTab = "inspect" | "restart" | "upgrade"
 type SortCol = "cpu" | "mem" | "pid" | "name"
@@ -191,8 +192,6 @@ export function OpsModal({ node, onClose }: { node: Node; onClose: () => void })
   )
 }
 
-interface UpgradeStatus { status: "idle" | "queued" | "running" | "ok" | "error"; message: string }
-
 function parseBatchEnvelopes(raw: string): SignedOpsEnvelope[] | null {
   try { const v = JSON.parse(raw) as SignedOpsEnvelope | SignedOpsEnvelope[]; return Array.isArray(v) ? v : [v] }
   catch { try { return raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((l) => JSON.parse(l) as SignedOpsEnvelope) } catch { return null } }
@@ -220,34 +219,23 @@ export function BatchOpsUpgradeModal({ nodes, onClose, onDone }: { nodes: Node[]
     if (!raw) return void toast.error("请粘贴每台节点对应的本地 Ed25519 签名 JSON（支持 JSON 数组、单对象或每行一条 JSON）")
     const envelopes = parseBatchEnvelopes(raw)
     if (!envelopes) return void toast.error("签名 JSON 解析失败：请粘贴 JSON 数组、单个签名对象或每行一条完整签名对象")
-    const matched = new Map<number, { node: Node; env: SignedOpsEnvelope }>()
+    const matched = new Map<number, UpgradeJob>()
     for (const env of envelopes) {
       try {
         const body = await verifyOpsEnvelope(env)
         if (body.v !== 2 || body.action !== "upgrade_agent") continue
         const hit = readyNodes.find((n) => identities[n.id]?.node === body.node && identities[n.id]?.deployment === body.deployment)
-        if (hit) matched.set(hit.id, { node: hit, env })
+        if (hit) matched.set(hit.id, { id: hit.id, env, target: body.target, exp: body.exp })
       } catch { /* ignore invalid entries */ }
     }
     const jobs = [...matched.values()]
     if (!jobs.length) return void toast.error("未找到与已选节点匹配的 upgrade_agent 有效 Ed25519 签名请求")
 
     setExecuting(true)
-    setRowStates(Object.fromEntries(jobs.map((j) => [j.node.id, { status: "queued", message: "等待灰度批次…" }])))
-    let cursor = 0, succeeded = 0
-    const worker = async () => {
-      while (cursor < jobs.length) {
-        const job = jobs[cursor++]
-        setRowStates((p) => ({ ...p, [job.node.id]: { status: "running", message: "校验签名并下载中…" } }))
-        try {
-          const resp = await api<OpsExecResponse>(`/nodes/${job.node.id}/ops`, { method: "POST", body: JSON.stringify(job.env) })
-          if (resp.ok) { succeeded++; setRowStates((p) => ({ ...p, [job.node.id]: { status: "ok", message: resp.data?.message || "升级指令已生效" } })) }
-          else setRowStates((p) => ({ ...p, [job.node.id]: { status: "error", message: resp.status === "unknown" ? "执行结果未知，请保留原签名稍后重试查询" : resp.error || "节点拒绝升级" } }))
-        } catch (err) { setRowStates((p) => ({ ...p, [job.node.id]: { status: "error", message: (err as Error).message } })) }
-      }
-    }
-    await Promise.all(Array.from({ length: Math.min(2, jobs.length) }, worker))
-    setExecuting(false)
+    setRowStates(Object.fromEntries(jobs.map(({ id }) => [id, { status: "queued", message: "等待灰度批次…" }])))
+    const succeeded = await runRollout(jobs, (id, state) => {
+      setRowStates(previous => ({ ...previous, [id]: state }))
+    }).finally(() => setExecuting(false))
     if (succeeded === 0) toast.error(`灰度滚动升级失败：0 / ${jobs.length} 台成功`)
     else if (succeeded < jobs.length) toast.warning(`灰度滚动升级部分完成：成功 ${succeeded} / ${jobs.length} 台`)
     else toast.success(`灰度滚动升级完成：成功 ${succeeded} / ${jobs.length} 台`)

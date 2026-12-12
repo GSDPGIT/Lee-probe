@@ -96,6 +96,8 @@ export const EN_DICT: I18nDict = {
 
   spLoading: "Loading public status page…",
   spAllOk: "All Core Services Operational",
+  spStale: "Refresh failed. Current status is unknown. Showing the last successful snapshot.",
+  spLastSuccess: "Last updated",
   spDegraded: "Partial Zone Degradation",
   spMaint: "Scheduled Maintenance in Progress",
   spOutage: "Major Service Outage",
