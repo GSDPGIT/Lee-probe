@@ -24,17 +24,14 @@ use crate::crypto::Keyring;
 use crate::recurring::Recurring;
 use crate::zone::Zone;
 
-pub use fleet::{billing_date, next_reset, period_start};
 pub use models::{
-    AlertLogInput, AlertLogRow, ApiKeyInfo, CreatedApiKey, DdnsRuleInput, DdnsRuleRow,
-    DomainWatchCheckResult, DomainWatchInput, DomainWatchRow, IncidentInput, IncidentRow, Node,
-    NodePatch, NodeSla, NotifyChannelInput, NotifyChannelRow, PanelUserInput, PanelUserRecord,
-    PanelUserRow, PasskeyInfo, PasskeyRecord, PingTask, ProbeDiagSummary, PushMonitorInput,
-    PushMonitorRow, Registration, SessionMeta, Span, StatusPageInput, StatusPageRow,
-    StatusSubscriberRow, Traffic, TrafficPatch, WebPushSubRow,
+    AlertLogInput, DdnsRuleInput, DdnsRuleRow, DomainWatchCheckResult, DomainWatchInput,
+    DomainWatchRow, IncidentInput, IncidentRow, Node, NodePatch, NodeSla, NotifyChannelInput,
+    NotifyChannelRow, PanelUserInput, PasskeyRecord, PingTask, ProbeDiagSummary, PushMonitorInput,
+    Registration, SessionMeta, Span, StatusPageInput, Traffic, TrafficPatch, WebPushSubRow,
 };
+#[cfg(test)]
 pub(crate) use schema::ID_TABLES;
-pub use schema::ENCRYPTED_SETTINGS;
 
 /// Maximum duration agent report writes stay buffered in the open batch transaction.
 pub const BATCH: Duration = Duration::from_secs(1);
@@ -320,7 +317,9 @@ impl Db {
             return;
         }
         match conn.execute_batch("COMMIT") {
-            Ok(()) => self.failing.succeeded(),
+            Ok(()) => {
+                self.failing.succeeded();
+            }
             Err(err) => {
                 self.failing.failed(err.sqlite_error_code(), &err);
                 let _ = conn.execute_batch("ROLLBACK");

@@ -365,9 +365,11 @@ impl Db {
         let node_ids: Vec<i64> = {
             let conn = self.conn();
             conn.execute("DELETE FROM ping_task WHERE id = ?1", [id])?;
-            conn.prepare_cached("SELECT id FROM node")?
+            let ids = conn
+                .prepare_cached("SELECT id FROM node")?
                 .query_map([], |r| r.get(0))?
-                .collect::<rusqlite::Result<_>>()?
+                .collect::<rusqlite::Result<Vec<i64>>>()?;
+            ids
         };
         for (idx, nid) in node_ids.iter().enumerate() {
             {
