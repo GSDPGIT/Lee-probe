@@ -19,10 +19,12 @@ use windows_sys::Win32::System::Services::{
     SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS,
 };
 
+type ServiceWork = Box<dyn FnOnce(watch::Receiver<bool>) + Send>;
+
 struct SvcContext {
     stop_tx: watch::Sender<bool>,
     status_handle: AtomicIsize,
-    work: std::sync::Mutex<Option<Box<dyn FnOnce(watch::Receiver<bool>) + Send>>>,
+    work: std::sync::Mutex<Option<ServiceWork>>,
 }
 
 static SVC_CTX: OnceLock<SvcContext> = OnceLock::new();

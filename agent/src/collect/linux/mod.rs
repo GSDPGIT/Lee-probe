@@ -648,7 +648,8 @@ tank@snap /tank/.zfs/snapshot/snap zfs ro 0 0\n";
         assert!(root_used.abs_diff(df_cols.next().unwrap().parse::<u64>().unwrap()) < (64 << 20));
 
         let virt_out = std::process::Command::new("systemd-detect-virt").output().unwrap();
-        let expected = match String::from_utf8_lossy(&virt_out.stdout).trim() {
+        let virt_raw = String::from_utf8_lossy(&virt_out.stdout);
+        let expected = match virt_raw.trim() {
             "microsoft" => "hyper-v",
             "oracle" => "virtualbox",
             "amazon" | "google" => "kvm",

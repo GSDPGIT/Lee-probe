@@ -198,7 +198,8 @@ mod tests {
         #[cfg(not(target_os = "linux"))]
         let dead: SocketAddr = "127.0.0.1:1".parse().unwrap();
 
-        let live = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap();
+        let _live_srv = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let live = _live_srv.local_addr().unwrap();
         let t0 = Instant::now();
         let stream = connect_any(&[dead, live]).await.unwrap();
         assert_eq!(stream.peer_addr().unwrap(), live);
