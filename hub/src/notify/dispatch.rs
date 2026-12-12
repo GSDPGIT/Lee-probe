@@ -299,9 +299,8 @@ pub fn emit(
     title: String,
     message: String,
 ) {
-    let groups = (!group.trim().is_empty())
-        .then(|| vec![group.trim().to_owned()])
-        .unwrap_or_default();
+    let trimmed = group.trim();
+    let groups = if trimmed.is_empty() { Vec::new() } else { vec![trimmed.to_owned()] };
     send(
         app,
         Note {
