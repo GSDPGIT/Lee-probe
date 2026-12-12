@@ -4,17 +4,17 @@ mod channels;
 mod dispatch;
 mod sweep;
 
-pub use channels::{
+pub(crate) use channels::{
     create_channel, delete_channel, list_channels, setting_error, settings, stored,
     unpin_default_text, update_channel,
 };
-pub use dispatch::{
+pub(crate) use dispatch::{
     clear_logs, deliver, digest_test, emit, fanout_incident, list_logs, retry_log, send,
     signed_in, test, test_channel, Note, QUEUE,
 };
-pub use sweep::{expiry_digest, fleet_digest, group_allowed, renewed, watch};
+pub(crate) use sweep::{expiry_digest, fleet_digest, group_allowed, renewed, watch};
 
 #[cfg(test)]
-pub use channels::{DEFAULT_BODY, DEFAULT_TEXT};
+pub(crate) use channels::{DEFAULT_BODY, DEFAULT_TEXT};
 #[cfg(test)]
-pub use sweep::{DIGEST_SENT, TRAFFIC_ALERTED};
+pub(crate) use sweep::{DIGEST_SENT, TRAFFIC_ALERTED};

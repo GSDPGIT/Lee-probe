@@ -32,7 +32,7 @@ const ERR_NOT_GZIP: &str = "选的不是主题包：到主题仓库的 Releases 
 #[include = "preview.png"]
 struct EmbeddedPreview;
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Theme {
     pub name: String,
     pub short: String,

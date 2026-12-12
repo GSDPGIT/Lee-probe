@@ -3,7 +3,7 @@
 mod static_host;
 mod theme_pkg;
 
-pub use static_host::{serve, site_icon};
-pub use theme_pkg::{
+pub(crate) use static_host::{serve, site_icon};
+pub(crate) use theme_pkg::{
     install, preview, remove, selectable, themes, valid_short, Theme, GZIP_MAGIC,
 };
