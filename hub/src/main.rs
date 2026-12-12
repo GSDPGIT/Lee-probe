@@ -55,6 +55,8 @@ use db::Db;
 
 pub use relay::{agent_repo, hub_repo, proxied};
 pub use runtime::{cycle_months, cycle_name};
+#[cfg(test)]
+pub(crate) use runtime::router;
 
 pub type Shared = Arc<App>;
 

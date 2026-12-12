@@ -13,8 +13,3 @@ pub(crate) use dispatch::{
     signed_in, test, test_channel, Note, QUEUE,
 };
 pub(crate) use sweep::{expiry_digest, fleet_digest, group_allowed, renewed, watch};
-
-#[cfg(test)]
-pub(crate) use channels::{DEFAULT_BODY, DEFAULT_TEXT};
-#[cfg(test)]
-pub(crate) use sweep::{DIGEST_SENT, TRAFFIC_ALERTED};

@@ -110,9 +110,7 @@ fn clean_probe_settings(watch_targets: Option<&mut String>, probe_extra: Option<
     if probe_extra.is_some_and(|v| !(0..=15).contains(&v)) {
         return Some("扩展探测开关取值只能在 0 到 15 之间");
     }
-    let Some(targets) = watch_targets else {
-        return None;
-    };
+    let targets = watch_targets?;
     if targets.len() > 1024 || targets.chars().any(char::is_control) {
         return Some("服务监控目标总长度最多 1024 字节，不能含控制字符");
     }

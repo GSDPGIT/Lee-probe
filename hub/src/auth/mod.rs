@@ -26,5 +26,3 @@ pub(crate) use users::{create_user, delete_user, list_users, update_user};
 
 #[cfg(test)]
 pub(crate) use session::COOKIE;
-#[cfg(test)]
-pub(crate) use totp::{TOTP_LAST_STEP, TOTP_RECOVERY, TOTP_SECRET};

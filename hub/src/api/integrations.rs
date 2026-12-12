@@ -227,7 +227,7 @@ pub async fn badge_node(
                     let total = r
                         .figure("mem_total")
                         .and_then(serde_json::Number::as_f64)
-                        .or_else(|| if node.mem_total > 0 { Some(node.mem_total as f64) } else { None })?;
+                        .or(if node.mem_total > 0 { Some(node.mem_total as f64) } else { None })?;
                     if total > 0.0 { Some(used * 100.0 / total) } else { None }
                 });
                 (true, cpu_pct, mem_pct)

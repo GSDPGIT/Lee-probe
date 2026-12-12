@@ -30,8 +30,6 @@ pub use models::{
     NotifyChannelRow, PanelUserInput, PasskeyRecord, PingTask, ProbeDiagSummary, PushMonitorInput,
     Registration, SessionMeta, Span, StatusPageInput, Traffic, TrafficPatch, WebPushSubRow,
 };
-#[cfg(test)]
-pub(crate) use schema::ID_TABLES;
 
 /// Maximum duration agent report writes stay buffered in the open batch transaction.
 pub const BATCH: Duration = Duration::from_secs(1);
