@@ -34,20 +34,12 @@ struct EmbeddedPreview;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Theme {
-    pub name: String,
-    pub short: String,
-    pub description: String,
-    pub version: String,
-    pub author: String,
-    pub url: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub config: Option<serde_json::Value>,
-    #[serde(default)]
-    pub selected: bool,
-    #[serde(skip_deserializing)]
-    pub builtin: bool,
-    #[serde(skip_deserializing)]
-    pub preview: bool,
+    pub name: String, pub short: String, pub description: String,
+    pub version: String, pub author: String, pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub config: Option<serde_json::Value>,
+    #[serde(default)] pub selected: bool,
+    #[serde(skip_deserializing)] pub builtin: bool,
+    #[serde(skip_deserializing)] pub preview: bool,
 }
 
 pub fn valid_short(short: &str) -> bool {
@@ -111,57 +103,26 @@ fn load_manifest(pkg_dir: &Path, short: &str) -> Option<Theme> {
 }
 
 pub fn themes(app: &App) -> std::io::Result<Vec<Theme>> {
-    let fallback = || Theme {
-        name: "Default".into(),
-        short: "default".into(),
-        description: String::new(),
-        version: "1.0.0".into(),
-        author: String::new(),
-        url: String::new(),
-        config: None,
-        selected: false,
-        builtin: true,
-        preview: false,
-    };
-    let embedded = serde_json::from_str::<Theme>(include_str!("../../../web-theme/theme.json"))
-        .unwrap_or_else(|_| fallback());
-    let mut catalog = vec![Theme {
-        builtin: true,
-        ..embedded
-    }];
-
+    let embedded = serde_json::from_str::<Theme>(include_str!("../../../web-theme/theme.json")).unwrap_or_else(|_| Theme {
+        name: "Default".into(), short: "default".into(), description: String::new(), version: "1.0.0".into(),
+        author: String::new(), url: String::new(), config: None, selected: false, builtin: true, preview: false,
+    });
+    let mut catalog = vec![Theme { builtin: true, ..embedded }];
     if let Ok(base) = app.themes.canonicalize() {
         for entry in fs::read_dir(&base)? {
             let Ok(entry) = entry else { continue };
             let Ok(ft) = entry.file_type() else { continue };
-            let Some(short) = entry.file_name().to_str().map(str::to_owned) else {
-                continue;
-            };
-            if !ft.is_dir() || !valid_short(&short) || external_theme_dist(&base, &short).is_none() {
-                continue;
-            }
-            let Ok(pkg_root) = entry.path().canonicalize() else {
-                continue;
-            };
+            let Some(short) = entry.file_name().to_str().map(str::to_owned) else { continue };
+            if !ft.is_dir() || !valid_short(&short) || external_theme_dist(&base, &short).is_none() { continue; }
+            let Ok(pkg_root) = entry.path().canonicalize() else { continue };
             if let Some(meta) = load_manifest(&pkg_root, &short) {
-                if meta.short == "default" {
-                    catalog[0] = meta;
-                } else {
-                    catalog.push(meta);
-                }
+                if meta.short == "default" { catalog[0] = meta; } else { catalog.push(meta); }
             }
         }
     }
-
     let wanted = app.db.get("theme").unwrap_or_default();
-    let active = if catalog.iter().any(|t| t.short == wanted) {
-        wanted
-    } else {
-        "default".to_owned()
-    };
-    for item in &mut catalog {
-        item.selected = item.short == active;
-    }
+    let active = if catalog.iter().any(|t| t.short == wanted) { wanted } else { "default".to_owned() };
+    for item in &mut catalog { item.selected = item.short == active; }
     catalog[1..].sort_by(|a, b| a.name.cmp(&b.name));
     Ok(catalog)
 }

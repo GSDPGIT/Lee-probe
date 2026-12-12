@@ -1,43 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks"
 import type { ComponentType, CSSProperties } from "preact"
-import {
-  api,
-  fetchFocusProbes,
-  fetchPublicPushMonitors,
-  groupsOf,
-  isIncidentActive,
-  useNodes,
-  type FocusProbesMap,
-  type MeResponse,
-  type Node,
-  type PublicPushMonitor,
-} from "@/lib/api"
-import {
-  getStudioSkin,
-  hasAnyHoverSection,
-  isValidWallpaperUrl,
-  loadConfig,
-  sanitizeCustomCss,
-  type LayoutId,
-  type TargetCurrency,
-  type ThemeConfig,
-  type ViewMode,
-} from "@/lib/config"
+import { api, fetchFocusProbes, fetchPublicPushMonitors, groupsOf, isIncidentActive, useNodes, type FocusProbesMap, type MeResponse, type Node, type PublicPushMonitor } from "@/lib/api"
+import { getStudioSkin, hasAnyHoverSection, isValidWallpaperUrl, loadConfig, sanitizeCustomCss, type LayoutId, type TargetCurrency, type ThemeConfig, type ViewMode } from "@/lib/config"
 import { CountryFlag } from "@/components/Badges"
 import { LinkHealthStrip } from "@/components/LinkHealthStrip"
 import { TelemetryCard } from "@/components/TelemetryCard"
 import { FleetOverview } from "@/components/FleetOverview"
 import { cn } from "@/lib/cn"
-import {
-  countryDisplayName,
-  expiresIn,
-  fetchLiveRates,
-  monthUsage,
-  normalizeRegionCode,
-  percent,
-  remainingValue,
-  useLiveRates,
-} from "@/lib/format"
+import { countryDisplayName, expiresIn, fetchLiveRates, monthUsage, normalizeRegionCode, percent, remainingValue, useLiveRates } from "@/lib/format"
 import { isDemoShowcaseHost, localizeDemoNodes } from "@/lib/demoPreviewNodes"
 import { useI18n } from "@/lib/i18n"
 import { useAppearanceState, useThemePreference, type ThemePref } from "@/components/shell/appearance"
@@ -47,61 +17,22 @@ import { AppHeader, DemoBannerPill, SiteFooter, SystemBanners } from "@/componen
 import { FleetToolbar, type SortOption, type StatusFilter } from "@/components/shell/FleetToolbar"
 
 type DetailTab = "all" | "system" | "ping" | "e2e"
+type DetailProps = { node: Node; historyDays: number; showBilling: boolean; targetCurrency: TargetCurrency; publicPushMonitors?: PublicPushMonitor[]; initialTab?: DetailTab; onBack: () => void; onShare: (node: Node) => void }
+type ViewsProps = { mode: "compact" | "table" | "matrix"; nodes: Node[]; showBilling: boolean; targetCurrency: TargetCurrency; onOpen: (id: number) => void; onShare: (node: Node) => void; onWarmDetail: () => void }
+type MapProps = { nodes: Node[]; onOpen: (id: number) => void; onShare: (node: Node) => void; onWarmDetail: () => void }
+type ShareProps = { node: Node | null; siteName: string; defaultCurrency: TargetCurrency; onClose: () => void }
+type StatusProps = { slug: string; themePref: ThemePref; onThemeChange: (next: ThemePref) => void }
 
-type DetailProps = {
-  node: Node
-  historyDays: number
-  showBilling: boolean
-  targetCurrency: TargetCurrency
-  publicPushMonitors?: PublicPushMonitor[]
-  initialTab?: DetailTab
-  onBack: () => void
-  onShare: (node: Node) => void
-}
-type SecondaryViewsProps = {
-  mode: "compact" | "table" | "matrix"
-  nodes: Node[]
-  showBilling: boolean
-  targetCurrency: TargetCurrency
-  onOpen: (id: number) => void
-  onShare: (node: Node) => void
-  onWarmDetail: () => void
-}
-type WorldMapProps = {
-  nodes: Node[]
-  onOpen: (id: number) => void
-  onShare: (node: Node) => void
-  onWarmDetail: () => void
-}
-type ShareModalProps = {
-  node: Node | null
-  siteName: string
-  defaultCurrency: TargetCurrency
-  onClose: () => void
-}
-type StatusPageProps = {
-  slug: string
-  themePref: ThemePref
-  onThemeChange: (next: ThemePref) => void
-}
+const onceLoad = <T,>(fn: () => Promise<T>) => { let p: Promise<T> | null = null; return () => (p ??= fn()) }
+const fetchDetail = onceLoad(() => import("@/components/NodeDetail").then((m) => m.NodeDetail as ComponentType<DetailProps>))
+const fetchViews = onceLoad(() => import("@/components/SecondaryViews").then((m) => m.SecondaryViews as ComponentType<ViewsProps>))
+const fetchMap = onceLoad(() => import("@/components/WorldMap").then((m) => m.WorldMap as ComponentType<MapProps>))
+const fetchShare = onceLoad(() => import("@/components/ShareModal").then((m) => m.ShareModal as ComponentType<ShareProps>))
+const fetchStatus = onceLoad(() => import("@/components/StatusPage").then((m) => m.StatusPage as ComponentType<StatusProps>))
 
-function memoLoader<T>(load: () => Promise<T>): () => Promise<T> {
-  let pending: Promise<T> | null = null
-  return () => (pending ??= load())
-}
-
-const loadDetail = memoLoader(() => import("@/components/NodeDetail").then((m) => m.NodeDetail as ComponentType<DetailProps>))
-const loadViews = memoLoader(() => import("@/components/SecondaryViews").then((m) => m.SecondaryViews as ComponentType<SecondaryViewsProps>))
-const loadMap = memoLoader(() => import("@/components/WorldMap").then((m) => m.WorldMap as ComponentType<WorldMapProps>))
-const loadShare = memoLoader(() => import("@/components/ShareModal").then((m) => m.ShareModal as ComponentType<ShareModalProps>))
-const loadStatusPage = memoLoader(() => import("@/components/StatusPage").then((m) => m.StatusPage as ComponentType<StatusPageProps>))
-
-export function readStatusSlug(
-  pathname = location.pathname,
-  doc: Pick<Document, "querySelector"> | undefined = globalThis.document,
-): string | null {
-  const fromPath = pathname.match(/^\/s\/([a-z0-9-]+)\/?$/i)?.[1]
-  if (fromPath) return fromPath
+export function readStatusSlug(pathname = location.pathname, doc: Pick<Document, "querySelector"> | undefined = globalThis.document): string | null {
+  const hit = pathname.match(/^\/s\/([a-z0-9-]+)\/?$/i)?.[1]
+  if (hit) return hit
   if (pathname === "/" || pathname === "") {
     const meta = doc?.querySelector('meta[name="leeprobe-status-slug"]')?.getAttribute("content")?.trim()
     if (meta && /^[a-z0-9-]+$/i.test(meta)) return meta
@@ -109,737 +40,286 @@ export function readStatusSlug(
   return null
 }
 
-function useNodeIdRoute() {
-  const parse = () => {
-    const hit = location.pathname.match(/^\/node\/(\d+)/)
-    return hit ? Number(hit[1]) : null
-  }
+function useDetailRoute() {
+  const parse = () => { const m = location.pathname.match(/^\/node\/(\d+)/); return m ? Number(m[1]) : null }
   const [id, setId] = useState<number | null>(parse)
-  useEffect(() => {
-    const sync = () => setId(parse())
-    addEventListener("popstate", sync)
-    return () => removeEventListener("popstate", sync)
-  }, [])
-  const go = useCallback((next: number | null) => {
-    const href = next === null ? "/" : `/node/${next}`
-    if (location.pathname !== href) history.pushState({}, "", href)
+  useEffect(() => { const onPop = () => setId(parse()); addEventListener("popstate", onPop); return () => removeEventListener("popstate", onPop) }, [])
+  const nav = useCallback((next: number | null) => {
+    const url = next === null ? "/" : `/node/${next}`
+    if (location.pathname !== url) history.pushState({}, "", url)
     setId(next)
     scrollTo({ top: 0, behavior: "instant" as ScrollBehavior })
   }, [])
-  return [id, go] as const
+  return [id, nav] as const
 }
 
-function readStorage(store: Storage, key: string): string {
-  try {
-    return store.getItem(key) ?? ""
-  } catch {
-    return ""
-  }
-}
+const readPref = (s: Storage, k: string) => { try { return s.getItem(k) ?? "" } catch { return "" } }
+const savePref = (s: Storage, k: string, v: string) => { try { s.setItem(k, v) } catch {} }
 
-function writeStorage(store: Storage, key: string, value: string) {
-  try {
-    store.setItem(key, value)
-  } catch {}
-}
-
-function resolveGridClass(layout: LayoutId): { cls: string; hairline: boolean; border?: string } {
+function gridSpec(layout: LayoutId) {
   const skin = getStudioSkin(layout)
-  if (!skin) {
-    return {
-      cls: layout === "quitaview" ? "gap-4 sm:grid-cols-2 xl:grid-cols-3" : "gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4",
-      hairline: false,
-    }
-  }
-  const map: Record<string, string> = {
-    "grid-1": "grid-cols-1 gap-3",
-    "grid-2": "grid-cols-1 gap-4 lg:grid-cols-2",
-    "grid-4": "grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4",
-    "grid-hairline": "grid-cols-1 gap-px overflow-hidden rounded-xl border sm:grid-cols-2 xl:grid-cols-3",
-  }
-  return {
-    cls: map[skin.gridMode] ?? "grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-3",
-    hairline: skin.gridMode === "grid-hairline",
-    border: skin.border,
-  }
+  if (!skin) return { cls: layout === "quitaview" ? "gap-4 sm:grid-cols-2 xl:grid-cols-3" : "gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4", hairline: false, border: undefined as string | undefined }
+  const cols: Record<string, string> = { "grid-1": "grid-cols-1 gap-3", "grid-2": "grid-cols-1 gap-4 lg:grid-cols-2", "grid-4": "grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4", "grid-hairline": "grid-cols-1 gap-px overflow-hidden rounded-xl border sm:grid-cols-2 xl:grid-cols-3" }
+  return { cls: cols[skin.gridMode] ?? "grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-3", hairline: skin.gridMode === "grid-hairline", border: skin.border }
 }
 
-function sortMetricOf(node: Node, sortBy: SortOption, currency: TargetCurrency): number {
-  const m = node.online ? node.metrics : null
-  if (sortBy === "speed") return m ? m.net_rx + m.net_tx : -1
-  if (sortBy === "cpu") return m?.cpu ?? -1
-  if (sortBy === "mem") return m ? percent(m.mem_used, m.mem_total) : -1
-  if (sortBy === "traffic") return node.traffic_limit > 0 ? percent(monthUsage(node), node.traffic_limit) : monthUsage(node) / 1e12
-  if (sortBy === "expiry") return expiresIn(node) ?? 999999
-  if (sortBy === "value") return remainingValue(node, currency) ?? -1
-  return 0
+function sortScore(n: Node, key: SortOption, cur: TargetCurrency): number {
+  const m = n.online ? n.metrics : null
+  if (key === "speed") return m ? m.net_rx + m.net_tx : -1
+  if (key === "cpu") return m?.cpu ?? -1
+  if (key === "mem") return m ? percent(m.mem_used, m.mem_total) : -1
+  if (key === "traffic") return n.traffic_limit > 0 ? percent(monthUsage(n), n.traffic_limit) : monthUsage(n) / 1e12
+  if (key === "expiry") return expiresIn(n) ?? 999999
+  return key === "value" ? (remainingValue(n, cur) ?? -1) : 0
 }
 
 export function App() {
   const { lang, t } = useI18n()
-  const isDemoHost = useMemo(() => isDemoShowcaseHost(), [])
-  const [demoClosed, setDemoClosed] = useState(false)
-  const [themePref, setThemePref, isDarkTheme] = useThemePreference()
-  const [statusSlug, setStatusSlug] = useState<string | null>(() => readStatusSlug())
-  const [StatusComp, setStatusComp] = useState<ComponentType<StatusPageProps> | null>(null)
+  const demoMode = useMemo(() => isDemoShowcaseHost(), [])
+  const [hideDemoPill, setHideDemoPill] = useState(false)
+  const [themePref, setThemePref, isDark] = useThemePreference()
+  const [slug, setSlug] = useState<string | null>(() => readStatusSlug())
+  const [StatusView, setStatusView] = useState<ComponentType<StatusProps> | null>(null)
   const [me, setMe] = useState<MeResponse | null>(null)
   const [meErr, setMeErr] = useState("")
-  const [config, setConfig] = useState<ThemeConfig | null>(null)
+  const [cfg, setCfg] = useState<ThemeConfig | null>(null)
 
-  useEffect(() => {
-    const onPop = () => setStatusSlug(readStatusSlug())
-    addEventListener("popstate", onPop)
-    return () => removeEventListener("popstate", onPop)
-  }, [])
+  useEffect(() => { const onPop = () => setSlug(readStatusSlug()); addEventListener("popstate", onPop); return () => removeEventListener("popstate", onPop) }, [])
+  useEffect(() => { if (slug) void fetchStatus().then((C) => setStatusView(() => C)) }, [slug])
 
-  useEffect(() => {
-    if (statusSlug) void loadStatusPage().then((Comp) => setStatusComp(() => Comp))
-  }, [statusSlug])
+  const defaultLayout: LayoutId = cfg?.layout ?? "s317"
+  const { activeLayout, isCustom, selectLayout, resetAppearance } = useAppearanceState(defaultLayout, cfg?.palette ?? "p1", isDark)
+  const pickLayout = useCallback((next: LayoutId) => { const s = getStudioSkin(next); if (s) setThemePref(s.defaultDark ? "dark" : "light"); selectLayout(next) }, [selectLayout, setThemePref])
+  const resetStyle = useCallback(() => { const s = getStudioSkin(defaultLayout); if (s) setThemePref(s.defaultDark ? "dark" : "light"); resetAppearance() }, [resetAppearance, setThemePref, defaultLayout])
 
-  const siteLayout: LayoutId = config?.layout ?? "s317"
-  const { activeLayout, isCustom, selectLayout, resetAppearance } = useAppearanceState(
-    siteLayout,
-    config?.palette ?? "p1",
-    isDarkTheme,
-  )
-
-  const handleSelectLayout = useCallback(
-    (next: LayoutId) => {
-      const studio = getStudioSkin(next)
-      if (studio) setThemePref(studio.defaultDark ? "dark" : "light")
-      selectLayout(next)
-    },
-    [selectLayout, setThemePref],
-  )
-
-  const handleResetAppearance = useCallback(() => {
-    const studio = getStudioSkin(siteLayout)
-    if (studio) setThemePref(studio.defaultDark ? "dark" : "light")
-    resetAppearance()
-  }, [resetAppearance, setThemePref, siteLayout])
-
-  const { nodes: rawNodes, incidents, error, closed, lastSyncedAt, syncDegraded, retryNow } = useNodes(!statusSlug)
-  const nodes = useMemo(
-    () => (rawNodes && isDemoHost ? localizeDemoNodes(rawNodes, lang.startsWith("en")) : rawNodes),
-    [rawNodes, isDemoHost, lang],
-  )
+  const { nodes: rawNodes, incidents, error, closed, lastSyncedAt, syncDegraded, retryNow } = useNodes(!slug)
+  const nodes = useMemo(() => (rawNodes && demoMode ? localizeDemoNodes(rawNodes, lang.startsWith("en")) : rawNodes), [rawNodes, demoMode, lang])
 
   useEffect(() => {
     const id = "leeprobe-custom-css"
-    const css = sanitizeCustomCss(config?.custom_css ?? "")
-    let styleEl = document.getElementById(id) as HTMLStyleElement | null
-    if (!css) {
-      styleEl?.remove()
-      return
-    }
-    if (!styleEl) {
-      styleEl = document.createElement("style")
-      styleEl.id = id
-      document.head.appendChild(styleEl)
-    }
-    styleEl.textContent = css
+    const css = sanitizeCustomCss(cfg?.custom_css ?? "")
+    let el = document.getElementById(id) as HTMLStyleElement | null
+    if (!css) { el?.remove(); return }
+    if (!el) { el = document.createElement("style"); el.id = id; document.head.appendChild(el) }
+    el.textContent = css
     return () => document.getElementById(id)?.remove()
-  }, [config?.custom_css])
+  }, [cfg?.custom_css])
 
-  const ratesMeta = useLiveRates()
-  const [openId, navigate] = useNodeIdRoute()
-  const [detailTab, setDetailTab] = useState<DetailTab>("all")
-  const [focusProbes, setFocusProbes] = useState<FocusProbesMap>({})
-  const [publicPushMonitors, setPublicPushMonitors] = useState<PublicPushMonitor[]>([])
-  const [skinDrawerOpen, setSkinDrawerOpen] = useState(false)
-  const [shareTarget, setShareTarget] = useState<Node | null | undefined>(undefined)
+  const fxMeta = useLiveRates()
+  const [nodeId, navNode] = useDetailRoute()
+  const [tab, setTab] = useState<DetailTab>("all")
+  const [probes, setProbes] = useState<FocusProbesMap>({})
+  const [pushes, setPushes] = useState<PublicPushMonitor[]>([])
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  const [shareNode, setShareNode] = useState<Node | null | undefined>(undefined)
 
-  const [DetailComp, setDetailComp] = useState<ComponentType<DetailProps> | null>(null)
-  const [ViewsComp, setViewsComp] = useState<ComponentType<SecondaryViewsProps> | null>(null)
-  const [MapComp, setMapComp] = useState<ComponentType<WorldMapProps> | null>(null)
-  const [ShareComp, setShareComp] = useState<ComponentType<ShareModalProps> | null>(null)
+  const [DetailView, setDetailView] = useState<ComponentType<DetailProps> | null>(null)
+  const [SecondaryView, setSecondaryView] = useState<ComponentType<ViewsProps> | null>(null)
+  const [MapView, setMapView] = useState<ComponentType<MapProps> | null>(null)
+  const [ShareView, setShareView] = useState<ComponentType<ShareProps> | null>(null)
 
-  const openNode = useCallback(
-    (id: number | null, tab: DetailTab = "all") => {
-      setDetailTab(tab)
-      navigate(id)
-    },
-    [navigate],
-  )
+  const openNode = useCallback((id: number | null, nextTab: DetailTab = "all") => { setTab(nextTab); navNode(id) }, [navNode])
+  const warmDetail = useCallback(() => void fetchDetail().then((C) => setDetailView(() => C)), [])
+  const warmExtra = useCallback(() => { void fetchViews().then((C) => setSecondaryView(() => C)); void fetchMap().then((C) => setMapView(() => C)) }, [])
+  const openShare = useCallback((target: Node | null) => { setShareNode(target); void fetchShare().then((C) => setShareView(() => C)) }, [])
 
-  const warmDetail = useCallback(() => void loadDetail().then((C) => setDetailComp(() => C)), [])
-  const warmViews = useCallback(() => {
-    void loadViews().then((C) => setViewsComp(() => C))
-    void loadMap().then((C) => setMapComp(() => C))
-  }, [])
-  const openShare = useCallback((target: Node | null) => {
-    setShareTarget(target)
-    void loadShare().then((C) => setShareComp(() => C))
-  }, [])
+  const pushByNode = useMemo(() => {
+    const m = new Map<number, PublicPushMonitor[]>()
+    for (const pm of pushes) if (pm.node_id && pm.node_id > 0) m.set(pm.node_id, [...(m.get(pm.node_id) ?? []), pm])
+    return m
+  }, [pushes])
 
-  const pushMonitorsByNode = useMemo(() => {
-    const byNode = new Map<number, PublicPushMonitor[]>()
-    for (const pm of publicPushMonitors) {
-      if (pm.node_id && pm.node_id > 0) {
-        const arr = byNode.get(pm.node_id) ?? []
-        arr.push(pm)
-        byNode.set(pm.node_id, arr)
-      }
-    }
-    return byNode
-  }, [publicPushMonitors])
-
-  const probeStripBars = config?.probe_strip_bars ?? 24
+  const stripBars = cfg?.probe_strip_bars ?? 24
   useEffect(() => {
-    if (statusSlug || closed) return
-    let mounted = true
+    if (slug || closed) return
+    let live = true
     void fetchLiveRates()
-    const syncExtras = () => {
+    const pull = () => {
       if (typeof document !== "undefined" && document.hidden) return
-      void fetchFocusProbes(probeStripBars).then((r) => mounted && r !== null && setFocusProbes(r))
-      void fetchPublicPushMonitors().then((r) => mounted && r !== null && setPublicPushMonitors(r))
+      void fetchFocusProbes(stripBars).then((r) => live && r !== null && setProbes(r))
+      void fetchPublicPushMonitors().then((r) => live && r !== null && setPushes(r))
     }
-    syncExtras()
-    const iv = window.setInterval(syncExtras, 60_000)
-    const onVis = () => !document.hidden && syncExtras()
+    pull()
+    const iv = window.setInterval(pull, 60_000)
+    const onVis = () => !document.hidden && pull()
     document.addEventListener("visibilitychange", onVis)
-    return () => {
-      mounted = false
-      window.clearInterval(iv)
-      document.removeEventListener("visibilitychange", onVis)
-    }
-  }, [statusSlug, closed, probeStripBars, lang])
+    return () => { live = false; window.clearInterval(iv); document.removeEventListener("visibilitychange", onVis) }
+  }, [slug, closed, stripBars, lang])
 
-  useEffect(() => {
-    if (openId !== null) warmDetail()
-  }, [openId, warmDetail])
+  useEffect(() => { if (nodeId !== null) warmDetail() }, [nodeId, warmDetail])
 
-  const [userView, setUserView] = useState<ViewMode | null>(() => {
-    const saved = readStorage(localStorage, "view_mode")
-    return saved === "grid" || saved === "compact" || saved === "table" || saved === "matrix" || saved === "map"
-      ? saved
-      : null
+  const [savedView, setSavedView] = useState<ViewMode | null>(() => {
+    const v = readPref(localStorage, "view_mode")
+    return v === "grid" || v === "compact" || v === "table" || v === "matrix" || v === "map" ? v : null
   })
-  const activeView: ViewMode = userView ?? config?.default_view ?? "grid"
+  const view: ViewMode = savedView ?? cfg?.default_view ?? "grid"
+  useEffect(() => { if (view === "map") void fetchMap().then((C) => setMapView(() => C)); else if (view !== "grid") void fetchViews().then((C) => setSecondaryView(() => C)) }, [view])
+  const pickView = (next: ViewMode) => { setSavedView(next); savePref(localStorage, "view_mode", next) }
 
-  useEffect(() => {
-    if (activeView === "map") void loadMap().then((C) => setMapComp(() => C))
-    else if (activeView !== "grid") void loadViews().then((C) => setViewsComp(() => C))
-  }, [activeView])
-
-  const selectView = (next: ViewMode) => {
-    setUserView(next)
-    writeStorage(localStorage, "view_mode", next)
-  }
-
-  const hoverEnabled = config ? hasAnyHoverSection(config) : false
-  const hoverNeedsHistory = Boolean(config && (config.hover_show_latency || config.hover_show_resources))
-  const hoverSeries: "all" | "metrics" | "ping" =
-    config?.hover_show_latency && config?.hover_show_resources
-      ? "all"
-      : config?.hover_show_latency
-        ? "ping"
-        : "metrics"
-  const onlineIdsKey = useMemo(() => (nodes ?? []).filter((n) => n.online).map((n) => n.id).join(","), [nodes])
-
+  const hoverOn = cfg ? hasAnyHoverSection(cfg) : false
   const hover = useHoverController({
-    enabled: hoverEnabled,
-    needsHistory: hoverNeedsHistory,
-    series: hoverSeries,
-    onlineIdsKey,
-    suspended: Boolean(statusSlug || openId !== null || shareTarget !== undefined || skinDrawerOpen || activeView !== "grid"),
+    enabled: hoverOn, needsHistory: Boolean(cfg && (cfg.hover_show_latency || cfg.hover_show_resources)),
+    series: cfg?.hover_show_latency && cfg?.hover_show_resources ? "all" : cfg?.hover_show_latency ? "ping" : "metrics",
+    onlineIdsKey: useMemo(() => (nodes ?? []).filter((n) => n.online).map((n) => n.id).join(","), [nodes]),
+    suspended: Boolean(slug || nodeId !== null || shareNode !== undefined || drawerOpen || view !== "grid"),
   })
 
-  const [query, setQuery] = useState("")
-  const [groupMode, setGroupMode] = useState<"group" | "region">(() =>
-    readStorage(localStorage, "lp_group_mode") === "region" ? "region" : "group",
-  )
-  const [group, setGroup] = useState<string | null>(null)
-  const [region, setRegion] = useState<string | null>(null)
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all")
+  const [q, setQ] = useState("")
+  const [grpMode, setGrpMode] = useState<"group" | "region">(() => (readPref(localStorage, "lp_group_mode") === "region" ? "region" : "group"))
+  const [grp, setGrp] = useState<string | null>(null)
+  const [reg, setReg] = useState<string | null>(null)
+  const [stFilter, setStFilter] = useState<StatusFilter>("all")
   const [sortBy, setSortBy] = useState<SortOption>("default")
-  const [sortAsc, setSortAsc] = useState(false)
-  const searchInputRef = useRef<HTMLInputElement>(null)
-  const [dismissedNotice, setDismissedNotice] = useState(() => readStorage(sessionStorage, "dismissed_notice"))
-  const [dismissedIncKey, setDismissedIncKey] = useState(() => readStorage(sessionStorage, "dismissed_incidents"))
-
-  const changeGroupMode = (next: "group" | "region") => {
-    setGroupMode(next)
-    writeStorage(localStorage, "lp_group_mode", next)
-  }
+  const [asc, setAsc] = useState(false)
+  const searchEl = useRef<HTMLInputElement>(null)
+  const [mutedNotice, setMutedNotice] = useState(() => readPref(sessionStorage, "dismissed_notice"))
+  const [mutedInc, setMutedInc] = useState(() => readPref(sessionStorage, "dismissed_incidents"))
 
   useEffect(() => {
-    if (statusSlug) return
-    const onSlash = (e: KeyboardEvent) => {
-      if (e.key !== "/" || openId !== null || shareTarget !== undefined) return
+    if (slug) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "/" || nodeId !== null || shareNode !== undefined) return
       const tag = (e.target as HTMLElement | null)?.tagName
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return
-      e.preventDefault()
-      searchInputRef.current?.focus()
+      e.preventDefault(); searchEl.current?.focus()
     }
-    addEventListener("keydown", onSlash)
-    return () => removeEventListener("keydown", onSlash)
-  }, [openId, shareTarget, statusSlug])
+    addEventListener("keydown", onKey); return () => removeEventListener("keydown", onKey)
+  }, [nodeId, shareNode, slug])
 
-  const loadMe = useCallback(
-    () =>
-      api<MeResponse>("/me")
-        .then((res) => {
-          setMe(res)
-          setMeErr("")
-        })
-        .catch((e: Error) => setMeErr(e.message)),
-    [],
-  )
+  const fetchMe = useCallback(() => api<MeResponse>("/me").then((r) => { setMe(r); setMeErr("") }).catch((e: Error) => setMeErr(e.message)), [])
+  useEffect(() => { if (!slug) { void fetchMe(); void loadConfig().then(setCfg) } }, [fetchMe, slug])
+  useEffect(() => { if (!slug && closed) void fetchMe() }, [closed, fetchMe, slug])
+  useEffect(() => { if (!slug && me && !me.public_page && !me.authed) location.href = "/admin/" }, [me, slug])
 
-  useEffect(() => {
-    if (statusSlug) return
-    void loadMe()
-    void loadConfig().then(setConfig)
-  }, [loadMe, statusSlug])
+  const ordered = useMemo(() => [...(nodes ?? [])].sort((a, b) => a.sort - b.sort || a.id - b.id), [nodes])
+  const current = useMemo(() => ordered.find((n) => n.id === nodeId) ?? null, [ordered, nodeId])
+  const siteBrand = !me?.site_name?.trim() || /^(monitor|aurora monitor|lee-probe)$/i.test(me.site_name.trim()) ? "RustProbe" : me.site_name.trim()
+  useEffect(() => { if (!slug) document.title = [current?.name, siteBrand].filter(Boolean).join(" · ") }, [current?.name, siteBrand, slug])
 
-  useEffect(() => {
-    if (!statusSlug && closed) void loadMe()
-  }, [closed, loadMe, statusSlug])
-
-  useEffect(() => {
-    if (!statusSlug && me && !me.public_page && !me.authed) location.href = "/admin/"
-  }, [me, statusSlug])
-
-  const baseSorted = useMemo(() => [...(nodes ?? [])].sort((a, b) => a.sort - b.sort || a.id - b.id), [nodes])
-  const selectedNode = useMemo(() => baseSorted.find((n) => n.id === openId) ?? null, [baseSorted, openId])
-
-  const rawName = me?.site_name?.trim() || ""
-  const brandSiteName = !rawName || /^(monitor|aurora monitor|lee-probe)$/i.test(rawName) ? "RustProbe" : rawName
-
-  useEffect(() => {
-    if (!statusSlug) document.title = [selectedNode?.name, brandSiteName].filter(Boolean).join(" · ")
-  }, [selectedNode?.name, brandSiteName, statusSlug])
-
-  const groups = useMemo(() => groupsOf(baseSorted), [baseSorted])
+  const groups = useMemo(() => groupsOf(ordered), [ordered])
   const { groupCounts, ungroupedCount, regionEntries } = useMemo(() => {
-    const gMap = new Map<string, number>()
-    const rMap = new Map<string, number>()
-    let ungrouped = 0
-    for (const n of baseSorted) {
-      if (n.group) gMap.set(n.group, (gMap.get(n.group) ?? 0) + 1)
-      else ungrouped += 1
-      const rc = normalizeRegionCode(n.country)
-      rMap.set(rc, (rMap.get(rc) ?? 0) + 1)
+    const gm = new Map<string, number>(); const rm = new Map<string, number>(); let un = 0
+    for (const n of ordered) {
+      if (n.group) gm.set(n.group, (gm.get(n.group) ?? 0) + 1); else un++
+      const rc = normalizeRegionCode(n.country); rm.set(rc, (rm.get(rc) ?? 0) + 1)
     }
-    const regions = [...rMap.entries()].sort((a, b) => {
-      if (a[0] === "" && b[0] !== "") return 1
-      if (b[0] === "" && a[0] !== "") return -1
-      return b[1] - a[1] || a[0].localeCompare(b[0])
-    })
-    return { groupCounts: gMap, ungroupedCount: ungrouped, regionEntries: regions }
-  }, [baseSorted])
+    return { groupCounts: gm, ungroupedCount: un, regionEntries: [...rm.entries()].sort((a, b) => (a[0] === "" && b[0] !== "" ? 1 : b[0] === "" && a[0] !== "" ? -1 : b[1] - a[1] || a[0].localeCompare(b[0]))) }
+  }, [ordered])
 
-  const validGroup = group === null || (group === "" ? ungroupedCount > 0 : groups.includes(group)) ? group : null
-  const validRegion = region === null || regionEntries.some(([c]) => c === region) ? region : null
+  const okGrp = grp === null || (grp === "" ? ungroupedCount > 0 : groups.includes(grp)) ? grp : null
+  const okReg = reg === null || regionEntries.some(([c]) => c === reg) ? reg : null
+  const scopedNodes = useMemo(() => (grpMode === "region" ? (okReg === null ? ordered : ordered.filter((n) => normalizeRegionCode(n.country) === okReg)) : (okGrp === null ? ordered : ordered.filter((n) => (n.group ?? "") === okGrp))), [ordered, grpMode, okGrp, okReg])
+  const currency = cfg?.target_currency ?? "CNY"
 
-  const groupNodes = useMemo(() => {
-    if (groupMode === "region") {
-      return validRegion === null ? baseSorted : baseSorted.filter((n) => normalizeRegionCode(n.country) === validRegion)
-    }
-    return validGroup === null ? baseSorted : baseSorted.filter((n) => (n.group ?? "") === validGroup)
-  }, [baseSorted, groupMode, validGroup, validRegion])
-
-  const summaryGroupKey =
-    groupMode === "region" ? (validRegion === null ? null : `__region:${validRegion}`) : validGroup
-  const targetCurrency = config?.target_currency ?? "CNY"
-
-  const filteredNodes = useMemo(() => {
-    const needle = query.trim().toLowerCase()
-    const matched = groupNodes.filter((n) => {
-      if (statusFilter === "online" && !n.online) return false
-      if (statusFilter === "offline" && n.online) return false
-      if (statusFilter === "expiring") {
-        const d = expiresIn(n)
-        if (d === null || d > 7) return false
-      }
+  const visibleNodes = useMemo(() => {
+    const needle = q.trim().toLowerCase()
+    const hits = scopedNodes.filter((n) => {
+      if (stFilter === "online" && !n.online) return false
+      if (stFilter === "offline" && n.online) return false
+      if (stFilter === "expiring") { const d = expiresIn(n); if (d === null || d > 7) return false }
       if (!needle) return true
       const m = n.metrics
-      const fields = [
-        n.name,
-        n.group ?? "",
-        n.country,
-        countryDisplayName(n.country, "zh-CN"),
-        countryDisplayName(n.country, lang),
-        n.os,
-        n.virt,
-        n.cpu_name,
-        n.public_remark ?? "",
-        n.remark ?? "",
-        m?.gpus?.map((g) => g.name).join(" ") ?? "",
-        m?.containers?.map((c) => c.name).join(" ") ?? "",
-        m?.routes?.map((r) => `${r.carrier} ${r.line} ${r.detail}`).join(" ") ?? "",
-        m?.unlocks?.filter((u) => u.status === "ok" || u.status === "org").map((u) => `${u.service} ${u.region}`).join(" ") ?? "",
-        m?.services?.map((s) => s.name).join(" ") ?? "",
-      ]
-      return fields.join(" ").toLowerCase().includes(needle)
+      return [n.name, n.group ?? "", n.country, countryDisplayName(n.country, "zh-CN"), countryDisplayName(n.country, lang), n.os, n.virt, n.cpu_name, n.public_remark ?? "", n.remark ?? "", m?.gpus?.map((g) => g.name).join(" ") ?? "", m?.containers?.map((c) => c.name).join(" ") ?? "", m?.routes?.map((r) => `${r.carrier} ${r.line} ${r.detail}`).join(" ") ?? "", m?.unlocks?.filter((u) => u.status === "ok" || u.status === "org").map((u) => `${u.service} ${u.region}`).join(" ") ?? "", m?.services?.map((s) => s.name).join(" ") ?? ""].join(" ").toLowerCase().includes(needle)
     })
+    if (sortBy === "default") return hits
+    const dir = sortBy === "expiry" ? (asc ? -1 : 1) : (asc ? 1 : -1)
+    return [...hits].sort((a, b) => (sortScore(a, sortBy, currency) - sortScore(b, sortBy, currency)) * dir)
+  }, [scopedNodes, q, stFilter, sortBy, asc, currency, fxMeta.updatedAt, lang])
 
-    if (sortBy === "default") return matched
-    const sign = sortBy === "expiry" ? (sortAsc ? -1 : 1) : sortAsc ? 1 : -1
-    return [...matched].sort(
-      (a, b) => (sortMetricOf(a, sortBy, targetCurrency) - sortMetricOf(b, sortBy, targetCurrency)) * sign,
-    )
-  }, [groupNodes, query, statusFilter, sortBy, sortAsc, targetCurrency, ratesMeta.updatedAt, lang])
+  const liveInc = useMemo(() => incidents.filter(isIncidentActive), [incidents])
+  const incKey = useMemo(() => liveInc.map((i) => `${i.id}:${i.status}:${i.updated_at ?? ""}`).join("|"), [liveInc])
 
-  const activeIncidents = useMemo(() => incidents.filter(isIncidentActive), [incidents])
-  const activeIncKey = useMemo(
-    () => activeIncidents.map((i) => `${i.id}:${i.status}:${i.updated_at ?? ""}`).join("|"),
-    [activeIncidents],
-  )
-
-  if (statusSlug) {
-    return StatusComp ? (
-      <StatusComp slug={statusSlug} themePref={themePref} onThemeChange={setThemePref} />
-    ) : (
-      <div className="grid min-h-svh place-items-center p-6 text-sm text-muted-foreground">
-        <div className="flex items-center gap-2.5">
-          <span className="size-2 rounded-full bg-brand dot-pulse" />
-          <span>{t("spLoading")}</span>
-        </div>
-      </div>
-    )
+  if (slug) {
+    return StatusView ? <StatusView slug={slug} themePref={themePref} onThemeChange={setThemePref} /> : <div className="grid min-h-svh place-items-center p-6 text-sm text-muted-foreground"><div className="flex items-center gap-2.5"><span className="size-2 rounded-full bg-brand dot-pulse" /><span>{t("spLoading")}</span></div></div>
   }
-
   if (!me) {
     return (
       <div className="grid min-h-svh place-items-center p-6 text-sm text-muted-foreground">
-        {meErr ? (
-          <div className="surface space-y-3 p-6 text-center">
-            <p role="alert" className="text-danger">{meErr}</p>
-            <button type="button" onClick={loadMe} className="rounded-lg bg-primary px-4 py-1.5 text-xs font-medium text-primary-foreground">
-              {t("retry")}
-            </button>
-          </div>
-        ) : (
-          <div className="flex items-center gap-2.5">
-            <span className="size-2 rounded-full bg-brand dot-pulse" />
-            <span>{t("connecting")}</span>
-          </div>
-        )}
+        {meErr ? <div className="surface space-y-3 p-6 text-center"><p role="alert" className="text-danger">{meErr}</p><button type="button" onClick={fetchMe} className="rounded-lg bg-primary px-4 py-1.5 text-xs font-medium text-primary-foreground">{t("retry")}</button></div> : <div className="flex items-center gap-2.5"><span className="size-2 rounded-full bg-brand dot-pulse" /><span>{t("connecting")}</span></div>}
       </div>
     )
   }
-
   if (!me.public_page && !me.authed) return null
 
-  const hasWallpaper = isValidWallpaperUrl(config?.wallpaper_url)
-  const wpStyle: CSSProperties | undefined =
-    hasWallpaper && config
-      ? ({
-          "--wp-card-opacity": `${Math.round(config.card_opacity * 100)}%`,
-          "--wp-blur": `${Math.max(8, Math.round(config.wallpaper_blur * 0.85))}px`,
-        } as CSSProperties)
-      : undefined
+  const wpOn = isValidWallpaperUrl(cfg?.wallpaper_url)
+  const wpVars = wpOn && cfg ? ({ "--wp-card-opacity": `${Math.round(cfg.card_opacity * 100)}%`, "--wp-blur": `${Math.max(8, Math.round(cfg.wallpaper_blur * 0.85))}px` } as CSSProperties) : undefined
 
-  const renderGridCards = (list: Node[]) => {
-    const grid = resolveGridClass(activeLayout)
+  const cardsOf = (list: Node[]) => {
+    const g = gridSpec(activeLayout)
     return (
-      <div
-        className={cn("grid items-stretch", grid.cls)}
-        style={grid.hairline && grid.border ? { background: grid.border, borderColor: grid.border } : undefined}
-      >
-        {list.map((node) => (
-          <TelemetryCard
-            key={node.id}
-            node={node}
-            layout={activeLayout}
-            isDark={isDarkTheme}
-            showBilling={config!.show_billing}
-            showCardRoutes={config!.card_show_routes}
-            showCardUnlocks={config!.card_show_unlocks}
-            showSla={config!.show_sla}
-            slaStyle={config!.sla_style}
-            slaStripBars={config!.sla_strip_bars}
-            targetCurrency={config!.target_currency}
-            focusProbes={focusProbes[String(node.id)]}
-            pushMonitors={pushMonitorsByNode.get(node.id)}
-            probeStripBars={config!.probe_strip_bars}
-            pushStripBars={config!.push_strip_bars}
-            probePlaceholder={config!}
-            onOpen={openNode}
-            onShare={openShare}
-            onWarmDetail={warmDetail}
-            onHoverEnter={hoverEnabled ? hover.onCardEnter : undefined}
-            onHoverLeave={hoverEnabled ? hover.onCardLeave : undefined}
-          />
+      <div className={cn("grid items-stretch", g.cls)} style={g.hairline && g.border ? { background: g.border, borderColor: g.border } : undefined}>
+        {list.map((n) => (
+          <TelemetryCard key={n.id} node={n} layout={activeLayout} isDark={isDark} showBilling={cfg!.show_billing} showCardRoutes={cfg!.card_show_routes} showCardUnlocks={cfg!.card_show_unlocks} showSla={cfg!.show_sla} slaStyle={cfg!.sla_style} slaStripBars={cfg!.sla_strip_bars} targetCurrency={cfg!.target_currency} focusProbes={probes[String(n.id)]} pushMonitors={pushByNode.get(n.id)} probeStripBars={cfg!.probe_strip_bars} pushStripBars={cfg!.push_strip_bars} probePlaceholder={cfg!} onOpen={openNode} onShare={openShare} onWarmDetail={warmDetail} onHoverEnter={hoverOn ? hover.onCardEnter : undefined} onHoverLeave={hoverOn ? hover.onCardLeave : undefined} />
         ))}
       </div>
     )
   }
 
-  const renderGridView = () => {
-    if (groupMode === "region" && validRegion === null) {
-      const grouped = new Map<string, Node[]>()
-      for (const n of filteredNodes) {
-        const cc = normalizeRegionCode(n.country)
-        const list = grouped.get(cc)
-        if (list) list.push(n)
-        else grouped.set(cc, [n])
-      }
-      const sections = [...grouped.entries()].sort((a, b) => {
-        if (a[0] === "" && b[0] !== "") return 1
-        if (b[0] === "" && a[0] !== "") return -1
-        return b[1].length - a[1].length || a[0].localeCompare(b[0])
-      })
-      if (sections.length >= 2) {
+  const gridBody = () => {
+    if (grpMode === "region" && okReg === null) {
+      const byReg = new Map<string, Node[]>()
+      for (const n of visibleNodes) { const c = normalizeRegionCode(n.country); byReg.set(c, [...(byReg.get(c) ?? []), n]) }
+      const secs = [...byReg.entries()].sort((a, b) => (a[0] === "" && b[0] !== "" ? 1 : b[0] === "" && a[0] !== "" ? -1 : b[1].length - a[1].length || a[0].localeCompare(b[0])))
+      if (secs.length >= 2) {
         return (
           <div className="space-y-5">
-            {sections.map(([code, list]) => (
-              <section key={`sec=${code}`} className="space-y-2.5">
+            {secs.map(([cc, list]) => (
+              <section key={`sec=${cc}`} className="space-y-2.5">
                 <div className="flex items-center justify-between gap-2 px-1">
                   <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
-                    {code && <CountryFlag code={code} />}
-                    <span>{code ? countryDisplayName(code, lang) : t("unknownRegion")}</span>
-                    {code && <span className="font-mono text-[10px] font-normal text-muted-foreground">{code}</span>}
-                    <span className="tnum rounded-full bg-muted px-2 py-0.5 text-[10.5px] font-medium text-muted-foreground">
-                      {list.filter((n) => n.online).length}/{list.length} {t("online")}
-                    </span>
+                    {cc && <CountryFlag code={cc} />}<span>{cc ? countryDisplayName(cc, lang) : t("unknownRegion")}</span>{cc && <span className="font-mono text-[10px] font-normal text-muted-foreground">{cc}</span>}
+                    <span className="tnum rounded-full bg-muted px-2 py-0.5 text-[10.5px] font-medium text-muted-foreground">{list.filter((n) => n.online).length}/{list.length} {t("online")}</span>
                   </div>
                 </div>
-                {renderGridCards(list)}
+                {cardsOf(list)}
               </section>
             ))}
           </div>
         )
       }
     }
-    return renderGridCards(filteredNodes)
+    return cardsOf(visibleNodes)
   }
 
-  const hoverTargetNode =
-    hoverEnabled && hover.preview && hover.HoverComp && config && openId === null && activeView === "grid"
-      ? baseSorted.find((n) => n.id === hover.preview!.nodeId) ?? null
-      : null
+  const hoveredNode = hoverOn && hover.preview && hover.HoverComp && cfg && nodeId === null && view === "grid" ? ordered.find((n) => n.id === hover.preview!.nodeId) ?? null : null
 
   return (
-    <div className={cn("relative flex min-h-svh flex-col pb-4", hasWallpaper && "has-wallpaper")} style={wpStyle}>
-      {hasWallpaper && config && (
+    <div className={cn("relative flex min-h-svh flex-col pb-4", wpOn && "has-wallpaper")} style={wpVars}>
+      {wpOn && cfg && (
         <div aria-hidden="true" className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
-          <div
-            className="absolute -inset-6 bg-cover bg-center bg-no-repeat"
-            style={{
-              backgroundImage: `url("${config.wallpaper_url}")`,
-              filter: config.wallpaper_blur > 0 ? `blur(${config.wallpaper_blur}px)` : undefined,
-              transform: config.wallpaper_blur > 0 ? "scale(1.06)" : undefined,
-            }}
-          />
+          <div className="absolute -inset-6 bg-cover bg-center bg-no-repeat" style={{ backgroundImage: `url("${cfg.wallpaper_url}")`, filter: cfg.wallpaper_blur > 0 ? `blur(${cfg.wallpaper_blur}px)` : undefined, transform: cfg.wallpaper_blur > 0 ? "scale(1.06)" : undefined }} />
           <div className="absolute inset-0 bg-background/35 dark:bg-background/52" />
         </div>
       )}
-
       <div className="rp-scale-shell flex flex-1 flex-col">
-        <AppHeader
-          brandSiteName={brandSiteName}
-          selectedNodeName={selectedNode?.name}
-          inDetail={openId !== null}
-          activeView={activeView}
-          activeLayout={activeLayout}
-          themePref={themePref}
-          isDarkTheme={isDarkTheme}
-          skinDrawerOpen={skinDrawerOpen}
-          me={me}
-          onHome={() => openNode(null)}
-          onSelectView={selectView}
-          onWarmViews={warmViews}
-          onOpenShare={() => openShare(null)}
-          onToggleSkinDrawer={() => setSkinDrawerOpen((v) => !v)}
-          onThemeToggle={setThemePref}
-        />
-
+        <AppHeader brandSiteName={siteBrand} selectedNodeName={current?.name} inDetail={nodeId !== null} activeView={view} activeLayout={activeLayout} themePref={themePref} isDarkTheme={isDark} skinDrawerOpen={drawerOpen} me={me} onHome={() => openNode(null)} onSelectView={pickView} onWarmViews={warmExtra} onOpenShare={() => openShare(null)} onToggleSkinDrawer={() => setDrawerOpen((v) => !v)} onThemeToggle={setThemePref} />
         <main className="relative z-10 mx-auto w-full max-w-[1440px] flex-1 space-y-4 px-4 pt-4 sm:px-6">
-          <SystemBanners
-            hasNodes={nodes !== null}
-            syncDegraded={syncDegraded}
-            error={error}
-            lastSyncedAt={lastSyncedAt}
-            onRetry={retryNow}
-            activeIncidents={activeIncidents}
-            activeIncKey={activeIncKey}
-            dismissedIncKey={dismissedIncKey}
-            onDismissIncidents={() => {
-              setDismissedIncKey(activeIncKey)
-              writeStorage(sessionStorage, "dismissed_incidents", activeIncKey)
-            }}
-            notice={config?.notice}
-            showNotice={Boolean(config?.notice && config.notice !== dismissedNotice)}
-            onDismissNotice={() => {
-              if (!config) return
-              setDismissedNotice(config.notice)
-              writeStorage(sessionStorage, "dismissed_notice", config.notice)
-            }}
-          />
-
-          {openId !== null ? (
-            !nodes || !config ? (
-              <div className="space-y-4">
-                <div className="surface h-20 animate-pulse bg-muted/40" />
-                <div className="surface h-80 animate-pulse bg-muted/40" />
-              </div>
-            ) : selectedNode ? (
-              DetailComp ? (
-                <DetailComp
-                  node={selectedNode}
-                  historyDays={me.history_days ?? 30}
-                  showBilling={config.show_billing}
-                  targetCurrency={config.target_currency}
-                  publicPushMonitors={publicPushMonitors}
-                  initialTab={detailTab}
-                  onBack={() => openNode(null)}
-                  onShare={openShare}
-                />
-              ) : (
-                <div className="space-y-4">
-                  <div className="surface h-24 animate-pulse bg-muted/40" />
-                  <div className="grid gap-4 lg:grid-cols-2">
-                    <div className="surface h-52 animate-pulse bg-muted/40" />
-                    <div className="surface h-52 animate-pulse bg-muted/40" />
-                  </div>
-                </div>
-              )
-            ) : (
-              <div className="surface py-16 text-center text-sm text-muted-foreground">
-                节点不存在或未公开显示。
-                <button type="button" onClick={() => openNode(null)} className="ml-2 text-brand underline">
-                  返回节点列表
-                </button>
-              </div>
-            )
-          ) : !nodes || !config ? (
-            <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-              {[0, 1, 2, 3].map((i) => (
-                <div key={i} className="surface h-64 animate-pulse bg-muted/40" />
-              ))}
-            </div>
+          <SystemBanners hasNodes={nodes !== null} syncDegraded={syncDegraded} error={error} lastSyncedAt={lastSyncedAt} onRetry={retryNow} activeIncidents={liveInc} activeIncKey={incKey} dismissedIncKey={mutedInc} onDismissIncidents={() => { setMutedInc(incKey); savePref(sessionStorage, "dismissed_incidents", incKey) }} notice={cfg?.notice} showNotice={Boolean(cfg?.notice && cfg.notice !== mutedNotice)} onDismissNotice={() => { if (cfg) { setMutedNotice(cfg.notice); savePref(sessionStorage, "dismissed_notice", cfg.notice) } }} />
+          {nodeId !== null ? (
+            !nodes || !cfg ? <div className="space-y-4"><div className="surface h-20 animate-pulse bg-muted/40" /><div className="surface h-80 animate-pulse bg-muted/40" /></div>
+              : current ? (DetailView ? <DetailView node={current} historyDays={me.history_days ?? 30} showBilling={cfg.show_billing} targetCurrency={cfg.target_currency} publicPushMonitors={pushes} initialTab={tab} onBack={() => openNode(null)} onShare={openShare} /> : <div className="space-y-4"><div className="surface h-24 animate-pulse bg-muted/40" /><div className="grid gap-4 lg:grid-cols-2"><div className="surface h-52 animate-pulse bg-muted/40" /><div className="surface h-52 animate-pulse bg-muted/40" /></div></div>)
+              : <div className="surface py-16 text-center text-sm text-muted-foreground">节点不存在或未公开显示。<button type="button" onClick={() => openNode(null)} className="ml-2 text-brand underline">返回节点列表</button></div>
+          ) : !nodes || !cfg ? (
+            <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">{[0, 1, 2, 3].map((i) => <div key={i} className="surface h-64 animate-pulse bg-muted/40" />)}</div>
           ) : (
             <>
-              <LinkHealthStrip
-                monitors={publicPushMonitors}
-                onOpenNode={(nodeId, tab) => openNode(nodeId, tab ?? "e2e")}
-              />
-
-              {config.show_summary && (
-                <FleetOverview
-                  nodes={groupNodes}
-                  group={summaryGroupKey}
-                  layout={activeLayout}
-                  showBilling={config.show_billing}
-                  targetCurrency={config.target_currency}
-                />
-              )}
-
-              <FleetToolbar
-                totalCount={baseSorted.length}
-                groupMode={groupMode}
-                onGroupModeChange={changeGroupMode}
-                groups={groups}
-                groupCounts={groupCounts}
-                ungroupedCount={ungroupedCount}
-                validGroup={validGroup}
-                onSelectGroup={setGroup}
-                regionEntries={regionEntries}
-                validRegion={validRegion}
-                onSelectRegion={setRegion}
-                query={query}
-                onQueryChange={setQuery}
-                searchInputRef={searchInputRef}
-                statusFilter={statusFilter}
-                onStatusFilterChange={setStatusFilter}
-                activeView={activeView}
-                sortBy={sortBy}
-                onSortByChange={setSortBy}
-                sortAsc={sortAsc}
-                onToggleSortAsc={() => setSortAsc((v) => !v)}
-                showBilling={config.show_billing}
-              />
-
-              {!baseSorted.length ? (
-                <div className="surface py-16 text-center text-sm text-muted-foreground">{t("noNodes")}</div>
-              ) : !filteredNodes.length ? (
-                <div className="surface py-14 text-center text-sm text-muted-foreground">
-                  {t("noMatch")}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setQuery("")
-                      setStatusFilter("all")
-                      setGroup(null)
-                      setRegion(null)
-                    }}
-                    className="ml-2 text-brand underline"
-                  >
-                    {t("resetFilter")}
-                  </button>
-                </div>
-              ) : activeView === "grid" ? (
-                renderGridView()
-              ) : activeView === "map" ? (
-                MapComp ? (
-                  <MapComp
-                    nodes={filteredNodes}
-                    onOpen={(id) => openNode(id, "all")}
-                    onShare={openShare}
-                    onWarmDetail={warmDetail}
-                  />
-                ) : (
-                  <div className="surface h-96 animate-pulse bg-muted/40" />
-                )
-              ) : ViewsComp ? (
-                <ViewsComp
-                  mode={activeView}
-                  nodes={filteredNodes}
-                  showBilling={config.show_billing}
-                  targetCurrency={config.target_currency}
-                  onOpen={(id) => openNode(id, "all")}
-                  onShare={openShare}
-                  onWarmDetail={warmDetail}
-                />
-              ) : (
-                <div className="surface h-64 animate-pulse bg-muted/40" />
-              )}
+              <LinkHealthStrip monitors={pushes} onOpenNode={(id, t) => openNode(id, t ?? "e2e")} />
+              {cfg.show_summary && <FleetOverview nodes={scopedNodes} group={grpMode === "region" ? (okReg === null ? null : `__region:${okReg}`) : okGrp} layout={activeLayout} showBilling={cfg.show_billing} targetCurrency={cfg.target_currency} />}
+              <FleetToolbar totalCount={ordered.length} groupMode={grpMode} onGroupModeChange={(m) => { setGrpMode(m); savePref(localStorage, "lp_group_mode", m) }} groups={groups} groupCounts={groupCounts} ungroupedCount={ungroupedCount} validGroup={okGrp} onSelectGroup={setGrp} regionEntries={regionEntries} validRegion={okReg} onSelectRegion={setReg} query={q} onQueryChange={setQ} searchInputRef={searchEl} statusFilter={stFilter} onStatusFilterChange={setStFilter} activeView={view} sortBy={sortBy} onSortByChange={setSortBy} sortAsc={asc} onToggleSortAsc={() => setAsc((v) => !v)} showBilling={cfg.show_billing} />
+              {!ordered.length ? <div className="surface py-16 text-center text-sm text-muted-foreground">{t("noNodes")}</div>
+                : !visibleNodes.length ? <div className="surface py-14 text-center text-sm text-muted-foreground">{t("noMatch")}<button type="button" onClick={() => { setQ(""); setStFilter("all"); setGrp(null); setReg(null) }} className="ml-2 text-brand underline">{t("resetFilter")}</button></div>
+                : view === "grid" ? gridBody()
+                : view === "map" ? (MapView ? <MapView nodes={visibleNodes} onOpen={(id) => openNode(id, "all")} onShare={openShare} onWarmDetail={warmDetail} /> : <div className="surface h-96 animate-pulse bg-muted/40" />)
+                : SecondaryView ? <SecondaryView mode={view} nodes={visibleNodes} showBilling={cfg.show_billing} targetCurrency={cfg.target_currency} onOpen={(id) => openNode(id, "all")} onShare={openShare} onWarmDetail={warmDetail} /> : <div className="surface h-64 animate-pulse bg-muted/40" />}
             </>
           )}
         </main>
-
         <SiteFooter />
       </div>
-
-      {isDemoHost && !demoClosed && <DemoBannerPill onClose={() => setDemoClosed(true)} />}
-
-      <SkinDrawerPanel
-        open={skinDrawerOpen}
-        setOpen={setSkinDrawerOpen}
-        activeLayout={activeLayout}
-        defaultLayout={siteLayout}
-        isDark={isDarkTheme}
-        isCustom={isCustom}
-        onSelectLayout={handleSelectLayout}
-        onReset={handleResetAppearance}
-      />
-
-      {hoverTargetNode && hover.HoverComp && hover.preview && config && (
-        <hover.HoverComp
-          key={hoverTargetNode.id}
-          node={hoverTargetNode}
-          layout={hover.preview.layout}
-          hoverConfig={config}
-          targetCurrency={config.target_currency}
-          popoverRef={hover.popoverElRef}
-          onEnter={hover.onPopoverEnter}
-          onLeave={hover.onPopoverLeave}
-          onClose={hover.dismiss}
-          onOpenDetail={(id) => openNode(id, "all")}
-        />
-      )}
-
-      {shareTarget !== undefined && ShareComp && config && (
-        <ShareComp
-          node={shareTarget === null ? null : (baseSorted.find((n) => n.id === shareTarget.id) ?? shareTarget)}
-          siteName={brandSiteName}
-          defaultCurrency={config.target_currency}
-          onClose={() => setShareTarget(undefined)}
-        />
-      )}
+      {demoMode && !hideDemoPill && <DemoBannerPill onClose={() => setHideDemoPill(true)} />}
+      <SkinDrawerPanel open={drawerOpen} setOpen={setDrawerOpen} activeLayout={activeLayout} defaultLayout={defaultLayout} isDark={isDark} isCustom={isCustom} onSelectLayout={pickLayout} onReset={resetStyle} />
+      {hoveredNode && hover.HoverComp && hover.preview && cfg && <hover.HoverComp key={hoveredNode.id} node={hoveredNode} layout={hover.preview.layout} hoverConfig={cfg} targetCurrency={cfg.target_currency} popoverRef={hover.popoverElRef} onEnter={hover.onPopoverEnter} onLeave={hover.onPopoverLeave} onClose={hover.dismiss} onOpenDetail={(id) => openNode(id, "all")} />}
+      {shareNode !== undefined && ShareView && cfg && <ShareView node={shareNode === null ? null : (ordered.find((n) => n.id === shareNode.id) ?? shareNode)} siteName={siteBrand} defaultCurrency={cfg.target_currency} onClose={() => setShareNode(undefined)} />}
     </div>
   )
 }

@@ -2,19 +2,16 @@
 //! hysteresis metric thresholds, hardware/service/homelab checks, SSL certs,
 //! push watchdogs, expiry reminders, and fleet digests.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::time::Duration;
+use std::{collections::{BTreeMap, HashMap, HashSet}, time::Duration};
 
 use anyhow::Result;
 use chrono::{DateTime, Datelike, NaiveDate, TimeZone, Timelike, Utc};
 
-use super::channels::{has_any_channel, read_int, read_toggle, FLAP_GRACE_SECS};
-use super::dispatch::{emit, format_clock, send, Note};
-use crate::agent_ws::{ContainerInfo, Report, SmartInfo};
-use crate::db::Node;
-use crate::recurring::Recurring;
-use crate::zone::Zone;
-use crate::{App, Shared};
+use super::{
+    channels::{has_any_channel, read_int, read_toggle, FLAP_GRACE_SECS},
+    dispatch::{emit, format_clock, send, Note},
+};
+use crate::{agent_ws::{ContainerInfo, Report, SmartInfo}, db::Node, recurring::Recurring, zone::Zone, App, Shared};
 
 pub(crate) const TRAFFIC_ALERTED: &str = "traffic_alerted";
 pub(crate) const DIGEST_SENT: &str = "notify_digest_sent";
@@ -27,41 +24,22 @@ const BASE_HYSTERESIS: u8 = 3;
 const DEADBAND_PCT: i64 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Gauge {
-    Cpu,
-    Mem,
-    Disk,
-    Loss,
-}
+enum Gauge { Cpu, Mem, Disk, Loss }
 
 #[derive(Debug, Default, Clone)]
-struct Latch {
-    streak: u8,
-    active: bool,
-}
+struct Latch { streak: u8, active: bool }
 
 impl Latch {
     fn feed(&mut self, value: f64, limit: i64, required: u8) -> Option<bool> {
         let req = required.max(1);
         if self.active {
-            let floor = if limit > DEADBAND_PCT {
-                (limit - DEADBAND_PCT) as f64
-            } else {
-                limit as f64
-            };
-            if value < floor {
-                self.active = false;
-                self.streak = 0;
-                return Some(false);
-            }
+            let floor = if limit > DEADBAND_PCT { (limit - DEADBAND_PCT) as f64 } else { limit as f64 };
+            if value < floor { (self.active, self.streak) = (false, 0); return Some(false); }
             return None;
         }
         if value >= limit as f64 {
             self.streak = self.streak.saturating_add(1);
-            if self.streak >= req {
-                self.active = true;
-                return Some(true);
-            }
+            if self.streak >= req { self.active = true; return Some(true); }
         } else {
             self.streak = 0;
         }
@@ -69,19 +47,12 @@ impl Latch {
     }
 }
 
-struct SweepClock {
-    ticks: i64,
-}
+struct SweepClock { ticks: i64 }
 
 impl SweepClock {
-    fn new() -> Self {
-        Self { ticks: 0 }
-    }
-
+    fn new() -> Self { Self { ticks: 0 } }
     async fn tick(&mut self) -> i64 {
-        if self.ticks > 0 {
-            tokio::time::sleep(SWEEP_PERIOD).await;
-        }
+        if self.ticks > 0 { tokio::time::sleep(SWEEP_PERIOD).await; }
         let steady = self.ticks * SWEEP_PERIOD.as_secs() as i64;
         self.ticks += 1;
         steady
@@ -89,33 +60,21 @@ impl SweepClock {
 }
 
 struct WatchState {
-    absent_since: HashMap<i64, i64>,
-    returned_at: HashMap<i64, i64>,
-    latches: HashMap<(i64, Gauge), Latch>,
-    cert_days_sent: HashMap<i64, (NaiveDate, bool)>,
-    containers_bad: HashMap<i64, HashSet<String>>,
-    smart_bad: HashMap<i64, HashSet<String>>,
-    services_down: HashMap<i64, HashSet<String>>,
-    oom_baseline: HashMap<i64, (String, u64)>,
-    homelab_bad: HashMap<i64, HashSet<String>>,
-    cooldowns: HashMap<(i64, String), i64>,
+    absent_since: HashMap<i64, i64>, returned_at: HashMap<i64, i64>,
+    latches: HashMap<(i64, Gauge), Latch>, cert_days_sent: HashMap<i64, (NaiveDate, bool)>,
+    containers_bad: HashMap<i64, HashSet<String>>, smart_bad: HashMap<i64, HashSet<String>>,
+    services_down: HashMap<i64, HashSet<String>>, oom_baseline: HashMap<i64, (String, u64)>,
+    homelab_bad: HashMap<i64, HashSet<String>>, cooldowns: HashMap<(i64, String), i64>,
     traffic_err: Recurring,
 }
 
 impl Default for WatchState {
     fn default() -> Self {
         Self {
-            absent_since: HashMap::new(),
-            returned_at: HashMap::new(),
-            latches: HashMap::new(),
-            cert_days_sent: HashMap::new(),
-            containers_bad: HashMap::new(),
-            smart_bad: HashMap::new(),
-            services_down: HashMap::new(),
-            oom_baseline: HashMap::new(),
-            homelab_bad: HashMap::new(),
-            cooldowns: HashMap::new(),
-            traffic_err: Recurring::new("recording the traffic steps announced"),
+            absent_since: HashMap::new(), returned_at: HashMap::new(), latches: HashMap::new(),
+            cert_days_sent: HashMap::new(), containers_bad: HashMap::new(), smart_bad: HashMap::new(),
+            services_down: HashMap::new(), oom_baseline: HashMap::new(), homelab_bad: HashMap::new(),
+            cooldowns: HashMap::new(), traffic_err: Recurring::new("recording the traffic steps announced"),
         }
     }
 }

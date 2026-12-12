@@ -14,88 +14,33 @@ pub(super) const SCHEMA_VERSION: i64 = 25;
 
 /// Settings keys sealed with AEAD at rest and hydrated into memory on load.
 pub const ENCRYPTED_SETTINGS: [&str; 12] = [
-    "github_client_secret",
-    "totp_secret",
-    "register_key",
-    "oidc_client_secret",
-    "notify_telegram_token",
-    "notify_webhook_url",
-    "notify_webhook_headers",
-    "vapid_private_key",
-    "backup_s3_secret_key",
-    "backup_webdav_password",
-    "backup_telegram_token",
-    "backup_passphrase",
+    "github_client_secret", "totp_secret", "register_key", "oidc_client_secret",
+    "notify_telegram_token", "notify_webhook_url", "notify_webhook_headers", "vapid_private_key",
+    "backup_s3_secret_key", "backup_webdav_password", "backup_telegram_token", "backup_passphrase",
 ];
 
 /// Complete set of managed tables in the current schema.
 pub(super) const TABLES: [&str; 26] = [
-    "setting",
-    "node",
-    "traffic",
-    "metric",
-    "ping_task",
-    "ping_node",
-    "ping_record",
-    "session",
-    "metric_hour",
-    "ping_hour",
-    "notify_channel",
-    "passkey",
-    "alert_log",
-    "status_page",
-    "incident",
-    "api_key",
-    "metric_chunk",
-    "domain_watch",
-    "push_monitor",
-    "push_sample",
-    "panel_user",
-    "status_subscriber",
-    "ddns_rule",
-    "webpush_sub",
-    "webpush_subscription",
+    "setting", "node", "traffic", "metric", "ping_task", "ping_node", "ping_record", "session",
+    "metric_hour", "ping_hour", "notify_channel", "passkey", "alert_log", "status_page",
+    "incident", "api_key", "metric_chunk", "domain_watch", "push_monitor", "push_sample",
+    "panel_user", "status_subscriber", "ddns_rule", "webpush_sub", "webpush_subscription",
     "agent_event",
 ];
 
 /// Tables introduced after v1.0.0 so legacy backups missing them remain restorable.
 pub(super) const ADDED_TABLES: [&str; 18] = [
-    "metric_hour",
-    "ping_hour",
-    "notify_channel",
-    "passkey",
-    "alert_log",
-    "status_page",
-    "incident",
-    "api_key",
-    "metric_chunk",
-    "domain_watch",
-    "push_monitor",
-    "push_sample",
-    "panel_user",
-    "status_subscriber",
-    "ddns_rule",
-    "webpush_sub",
-    "webpush_subscription",
+    "metric_hour", "ping_hour", "notify_channel", "passkey", "alert_log", "status_page",
+    "incident", "api_key", "metric_chunk", "domain_watch", "push_monitor", "push_sample",
+    "panel_user", "status_subscriber", "ddns_rule", "webpush_sub", "webpush_subscription",
     "agent_event",
 ];
 
 /// Tables whose primary keys are allocated monotonically via `next_id` so deleted IDs are never reused.
 pub(crate) const ID_TABLES: [&str; 14] = [
-    "node",
-    "ping_task",
-    "notify_channel",
-    "passkey",
-    "status_page",
-    "incident",
-    "api_key",
-    "domain_watch",
-    "push_monitor",
-    "panel_user",
-    "status_subscriber",
-    "ddns_rule",
-    "webpush_sub",
-    "webpush_subscription",
+    "node", "ping_task", "notify_channel", "passkey", "status_page", "incident", "api_key",
+    "domain_watch", "push_monitor", "panel_user", "status_subscriber", "ddns_rule",
+    "webpush_sub", "webpush_subscription",
 ];
 
 pub(super) fn is_encrypted_setting(key: &str) -> bool {
@@ -212,127 +157,67 @@ pub(super) fn check_encrypted_credentials(conn: &Connection, keyring: &Keyring) 
 }
 
 pub(super) const SCHEMA: &str = r#"
-PRAGMA journal_mode = WAL;
-PRAGMA synchronous = NORMAL;
-PRAGMA foreign_keys = ON;
-PRAGMA busy_timeout = 5000;
-PRAGMA temp_store = MEMORY;
-PRAGMA mmap_size = 67108864;
-PRAGMA cache_size = -4096;
-PRAGMA wal_autocheckpoint = 256;
-PRAGMA journal_size_limit = 1048576;
+PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;
+PRAGMA busy_timeout = 5000; PRAGMA temp_store = MEMORY; PRAGMA mmap_size = 67108864;
+PRAGMA cache_size = -4096; PRAGMA wal_autocheckpoint = 256; PRAGMA journal_size_limit = 1048576;
 
-CREATE TABLE IF NOT EXISTS setting (
-  key   TEXT PRIMARY KEY,
-  value TEXT NOT NULL
-);
+CREATE TABLE IF NOT EXISTS setting (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
 CREATE TABLE IF NOT EXISTS node (
-  id                 INTEGER PRIMARY KEY,
-  name               TEXT    NOT NULL,
-  token              TEXT    NOT NULL UNIQUE,
-  sort               INTEGER NOT NULL DEFAULT 0,
-  public             INTEGER NOT NULL DEFAULT 1,
-  price              REAL    NOT NULL DEFAULT 0,
-  currency           TEXT    NOT NULL DEFAULT 'USD',
-  billing_cycle      TEXT    NOT NULL DEFAULT 'monthly',
-  expires_at         TEXT,
-  remark             TEXT    NOT NULL DEFAULT '',
-  traffic_limit      INTEGER NOT NULL DEFAULT 0,
-  traffic_base       INTEGER NOT NULL DEFAULT 1024,
-  traffic_mode       TEXT    NOT NULL DEFAULT 'sum',
-  traffic_reset_day  INTEGER NOT NULL DEFAULT 1,
-  traffic_reset_time INTEGER NOT NULL DEFAULT 0,
-  billing_timezone   TEXT    NOT NULL DEFAULT '',
-  hostname           TEXT    NOT NULL DEFAULT '',
-  os                 TEXT    NOT NULL DEFAULT '',
-  kernel             TEXT    NOT NULL DEFAULT '',
-  arch               TEXT    NOT NULL DEFAULT '',
-  virt               TEXT    NOT NULL DEFAULT '',
-  cpu_name           TEXT    NOT NULL DEFAULT '',
-  cpu_cores          INTEGER NOT NULL DEFAULT 0,
-  mem_total          INTEGER NOT NULL DEFAULT 0,
-  swap_total         INTEGER NOT NULL DEFAULT 0,
-  disk_total         INTEGER NOT NULL DEFAULT 0,
-  agent_version      TEXT    NOT NULL DEFAULT '',
-  ip                 TEXT    NOT NULL DEFAULT '',
-  ipv4               TEXT    NOT NULL DEFAULT '',
-  ipv6               TEXT    NOT NULL DEFAULT '',
-  ip_other           TEXT    NOT NULL DEFAULT '',
-  country            TEXT    NOT NULL DEFAULT '',
-  country_ip         TEXT    NOT NULL DEFAULT '',
-  country_prev_ip    TEXT    NOT NULL DEFAULT '',
-  country_prev       TEXT    NOT NULL DEFAULT '',
-  country_pin        TEXT    NOT NULL DEFAULT '',
-  ip_rir_country     TEXT    NOT NULL DEFAULT '',
-  group_name         TEXT    NOT NULL DEFAULT '',
-  public_remark      TEXT    NOT NULL DEFAULT '',
-  ipv4_pin           TEXT    NOT NULL DEFAULT '',
-  ipv6_pin           TEXT    NOT NULL DEFAULT '',
-  last_seen          INTEGER NOT NULL DEFAULT 0,
-  notify             INTEGER NOT NULL DEFAULT 0,
-  down_since         INTEGER NOT NULL DEFAULT 0,
-  mute_until         INTEGER NOT NULL DEFAULT 0,
-  token_hash         TEXT    NOT NULL DEFAULT '',
-  watch_targets      TEXT    NOT NULL DEFAULT '',
-  probe_extra        INTEGER NOT NULL DEFAULT 0,
-  rbl_hits           TEXT    NOT NULL DEFAULT '',
-  rbl_checked_at     INTEGER NOT NULL DEFAULT 0,
-  created_at         INTEGER NOT NULL
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, token TEXT NOT NULL UNIQUE,
+  sort INTEGER NOT NULL DEFAULT 0, public INTEGER NOT NULL DEFAULT 1,
+  price REAL NOT NULL DEFAULT 0, currency TEXT NOT NULL DEFAULT 'USD',
+  billing_cycle TEXT NOT NULL DEFAULT 'monthly', expires_at TEXT,
+  remark TEXT NOT NULL DEFAULT '', traffic_limit INTEGER NOT NULL DEFAULT 0,
+  traffic_base INTEGER NOT NULL DEFAULT 1024, traffic_mode TEXT NOT NULL DEFAULT 'sum',
+  traffic_reset_day INTEGER NOT NULL DEFAULT 1, traffic_reset_time INTEGER NOT NULL DEFAULT 0,
+  billing_timezone TEXT NOT NULL DEFAULT '', hostname TEXT NOT NULL DEFAULT '',
+  os TEXT NOT NULL DEFAULT '', kernel TEXT NOT NULL DEFAULT '',
+  arch TEXT NOT NULL DEFAULT '', virt TEXT NOT NULL DEFAULT '',
+  cpu_name TEXT NOT NULL DEFAULT '', cpu_cores INTEGER NOT NULL DEFAULT 0,
+  mem_total INTEGER NOT NULL DEFAULT 0, swap_total INTEGER NOT NULL DEFAULT 0,
+  disk_total INTEGER NOT NULL DEFAULT 0, agent_version TEXT NOT NULL DEFAULT '',
+  ip TEXT NOT NULL DEFAULT '', ipv4 TEXT NOT NULL DEFAULT '',
+  ipv6 TEXT NOT NULL DEFAULT '', ip_other TEXT NOT NULL DEFAULT '',
+  country TEXT NOT NULL DEFAULT '', country_ip TEXT NOT NULL DEFAULT '',
+  country_prev_ip TEXT NOT NULL DEFAULT '', country_prev TEXT NOT NULL DEFAULT '',
+  country_pin TEXT NOT NULL DEFAULT '', ip_rir_country TEXT NOT NULL DEFAULT '',
+  group_name TEXT NOT NULL DEFAULT '', public_remark TEXT NOT NULL DEFAULT '',
+  ipv4_pin TEXT NOT NULL DEFAULT '', ipv6_pin TEXT NOT NULL DEFAULT '',
+  last_seen INTEGER NOT NULL DEFAULT 0, notify INTEGER NOT NULL DEFAULT 0,
+  down_since INTEGER NOT NULL DEFAULT 0, mute_until INTEGER NOT NULL DEFAULT 0,
+  token_hash TEXT NOT NULL DEFAULT '', watch_targets TEXT NOT NULL DEFAULT '',
+  probe_extra INTEGER NOT NULL DEFAULT 0, rbl_hits TEXT NOT NULL DEFAULT '',
+  rbl_checked_at INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS traffic (
-  node_id     INTEGER PRIMARY KEY REFERENCES node(id) ON DELETE CASCADE,
-  boot_id     TEXT    NOT NULL DEFAULT '',
-  last_rx     INTEGER NOT NULL DEFAULT 0,
-  last_tx     INTEGER NOT NULL DEFAULT 0,
-  total_rx    INTEGER NOT NULL DEFAULT 0,
-  total_tx    INTEGER NOT NULL DEFAULT 0,
-  month_rx    INTEGER NOT NULL DEFAULT 0,
-  month_tx    INTEGER NOT NULL DEFAULT 0,
-  month_start TEXT    NOT NULL DEFAULT '',
-  day_rx      INTEGER NOT NULL DEFAULT 0,
-  day_tx      INTEGER NOT NULL DEFAULT 0,
-  day_start   TEXT    NOT NULL DEFAULT ''
+  node_id INTEGER PRIMARY KEY REFERENCES node(id) ON DELETE CASCADE,
+  boot_id TEXT NOT NULL DEFAULT '', last_rx INTEGER NOT NULL DEFAULT 0, last_tx INTEGER NOT NULL DEFAULT 0,
+  total_rx INTEGER NOT NULL DEFAULT 0, total_tx INTEGER NOT NULL DEFAULT 0,
+  month_rx INTEGER NOT NULL DEFAULT 0, month_tx INTEGER NOT NULL DEFAULT 0,
+  month_start TEXT NOT NULL DEFAULT '', day_rx INTEGER NOT NULL DEFAULT 0,
+  day_tx INTEGER NOT NULL DEFAULT 0, day_start TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS metric (
-  node_id    INTEGER NOT NULL REFERENCES node(id) ON DELETE CASCADE,
-  ts         INTEGER NOT NULL,
-  cpu        REAL    NOT NULL,
-  mem_used   INTEGER NOT NULL,
-  swap_used  INTEGER NOT NULL,
-  disk_used  INTEGER NOT NULL,
-  net_rx     INTEGER NOT NULL,
-  net_tx     INTEGER NOT NULL,
-  tcp        INTEGER NOT NULL,
-  udp        INTEGER NOT NULL,
-  procs      INTEGER NOT NULL,
-  net_rx_max INTEGER NOT NULL DEFAULT 0,
-  net_tx_max INTEGER NOT NULL DEFAULT 0,
-  cpu_max    REAL    NOT NULL DEFAULT 0,
-  disk_read  INTEGER NOT NULL DEFAULT 0,
-  disk_write INTEGER NOT NULL DEFAULT 0,
-  temp       REAL    NOT NULL DEFAULT 0,
-  cpu_steal  REAL    NOT NULL DEFAULT 0,
-  PRIMARY KEY (node_id, ts)
+  node_id INTEGER NOT NULL REFERENCES node(id) ON DELETE CASCADE,
+  ts INTEGER NOT NULL, cpu REAL NOT NULL, mem_used INTEGER NOT NULL, swap_used INTEGER NOT NULL,
+  disk_used INTEGER NOT NULL, net_rx INTEGER NOT NULL, net_tx INTEGER NOT NULL,
+  tcp INTEGER NOT NULL, udp INTEGER NOT NULL, procs INTEGER NOT NULL,
+  net_rx_max INTEGER NOT NULL DEFAULT 0, net_tx_max INTEGER NOT NULL DEFAULT 0,
+  cpu_max REAL NOT NULL DEFAULT 0, disk_read INTEGER NOT NULL DEFAULT 0,
+  disk_write INTEGER NOT NULL DEFAULT 0, temp REAL NOT NULL DEFAULT 0,
+  cpu_steal REAL NOT NULL DEFAULT 0, PRIMARY KEY (node_id, ts)
 ) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS ping_task (
-  id             INTEGER PRIMARY KEY,
-  name           TEXT    NOT NULL,
-  target         TEXT    NOT NULL,
-  interval       INTEGER NOT NULL DEFAULT 60,
-  auto_join      INTEGER NOT NULL DEFAULT 0,
-  sort           INTEGER NOT NULL DEFAULT 0,
-  kind           TEXT    NOT NULL DEFAULT 'tcp',
-  expect_code    INTEGER NOT NULL DEFAULT 0,
-  expect_keyword TEXT    NOT NULL DEFAULT '',
-  last_cert_days INTEGER,
-  last_status    INTEGER,
-  last_jitter    INTEGER,
-  card_pin       INTEGER NOT NULL DEFAULT 0,
-  chain          TEXT    NOT NULL DEFAULT ''
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, target TEXT NOT NULL,
+  interval INTEGER NOT NULL DEFAULT 60, auto_join INTEGER NOT NULL DEFAULT 0,
+  sort INTEGER NOT NULL DEFAULT 0, kind TEXT NOT NULL DEFAULT 'tcp',
+  expect_code INTEGER NOT NULL DEFAULT 0, expect_keyword TEXT NOT NULL DEFAULT '',
+  last_cert_days INTEGER, last_status INTEGER, last_jitter INTEGER,
+  card_pin INTEGER NOT NULL DEFAULT 0, chain TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS ping_node (
@@ -343,254 +228,143 @@ CREATE TABLE IF NOT EXISTS ping_node (
 CREATE INDEX IF NOT EXISTS idx_ping_node_node ON ping_node(node_id, task_id);
 
 CREATE TABLE IF NOT EXISTS ping_record (
-  node_id INTEGER NOT NULL,
-  task_id INTEGER NOT NULL,
-  ts      INTEGER NOT NULL,
-  latency INTEGER NOT NULL,
-  PRIMARY KEY (node_id, ts, task_id)
+  node_id INTEGER NOT NULL, task_id INTEGER NOT NULL, ts INTEGER NOT NULL,
+  latency INTEGER NOT NULL, PRIMARY KEY (node_id, ts, task_id)
 ) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS metric_hour (
-  node_id    INTEGER NOT NULL REFERENCES node(id) ON DELETE CASCADE,
-  ts         INTEGER NOT NULL,
-  minutes    INTEGER NOT NULL,
-  cpu        REAL    NOT NULL,
-  cpu_max    REAL    NOT NULL,
-  mem_used   INTEGER NOT NULL,
-  swap_used  INTEGER NOT NULL,
-  disk_used  INTEGER NOT NULL,
-  net_rx     INTEGER NOT NULL,
-  net_tx     INTEGER NOT NULL,
-  net_rx_max INTEGER NOT NULL,
-  net_tx_max INTEGER NOT NULL,
-  tcp        INTEGER NOT NULL,
-  udp        INTEGER NOT NULL,
-  procs      INTEGER NOT NULL,
-  disk_read  INTEGER NOT NULL DEFAULT 0,
-  disk_write INTEGER NOT NULL DEFAULT 0,
-  temp       REAL    NOT NULL DEFAULT 0,
-  cpu_steal  REAL    NOT NULL DEFAULT 0,
-  PRIMARY KEY (node_id, ts)
+  node_id INTEGER NOT NULL REFERENCES node(id) ON DELETE CASCADE,
+  ts INTEGER NOT NULL, minutes INTEGER NOT NULL, cpu REAL NOT NULL, cpu_max REAL NOT NULL,
+  mem_used INTEGER NOT NULL, swap_used INTEGER NOT NULL, disk_used INTEGER NOT NULL,
+  net_rx INTEGER NOT NULL, net_tx INTEGER NOT NULL, net_rx_max INTEGER NOT NULL,
+  net_tx_max INTEGER NOT NULL, tcp INTEGER NOT NULL, udp INTEGER NOT NULL, procs INTEGER NOT NULL,
+  disk_read INTEGER NOT NULL DEFAULT 0, disk_write INTEGER NOT NULL DEFAULT 0,
+  temp REAL NOT NULL DEFAULT 0, cpu_steal REAL NOT NULL DEFAULT 0, PRIMARY KEY (node_id, ts)
 ) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS ping_hour (
-  node_id  INTEGER NOT NULL REFERENCES node(id) ON DELETE CASCADE,
-  task_id  INTEGER NOT NULL REFERENCES ping_task(id) ON DELETE CASCADE,
-  ts       INTEGER NOT NULL,
-  answered INTEGER NOT NULL,
-  lost     INTEGER NOT NULL,
-  latency  INTEGER,
-  lo       INTEGER,
-  hi       INTEGER,
-  PRIMARY KEY (node_id, ts, task_id)
+  node_id INTEGER NOT NULL REFERENCES node(id) ON DELETE CASCADE,
+  task_id INTEGER NOT NULL REFERENCES ping_task(id) ON DELETE CASCADE,
+  ts INTEGER NOT NULL, answered INTEGER NOT NULL, lost INTEGER NOT NULL,
+  latency INTEGER, lo INTEGER, hi INTEGER, PRIMARY KEY (node_id, ts, task_id)
 ) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS session (
-  token_hash     TEXT    PRIMARY KEY,
-  expires_at     INTEGER NOT NULL,
-  user_id        INTEGER NOT NULL DEFAULT 0,
-  username       TEXT    NOT NULL DEFAULT '',
-  role           TEXT    NOT NULL DEFAULT 'admin',
-  allowed_groups TEXT    NOT NULL DEFAULT '',
-  source         TEXT    NOT NULL DEFAULT '',
-  source_id      TEXT    NOT NULL DEFAULT ''
+  token_hash TEXT PRIMARY KEY, expires_at INTEGER NOT NULL,
+  user_id INTEGER NOT NULL DEFAULT 0, username TEXT NOT NULL DEFAULT '',
+  role TEXT NOT NULL DEFAULT 'admin', allowed_groups TEXT NOT NULL DEFAULT '',
+  source TEXT NOT NULL DEFAULT '', source_id TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS notify_channel (
-  id         INTEGER PRIMARY KEY,
-  name       TEXT    NOT NULL,
-  kind       TEXT    NOT NULL,
-  target     TEXT    NOT NULL,
-  secret     TEXT    NOT NULL DEFAULT '',
-  groups     TEXT    NOT NULL DEFAULT '',
-  events     TEXT    NOT NULL DEFAULT '',
-  enabled    INTEGER NOT NULL DEFAULT 1,
-  created_at INTEGER NOT NULL
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, target TEXT NOT NULL,
+  secret TEXT NOT NULL DEFAULT '', groups TEXT NOT NULL DEFAULT '',
+  events TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS passkey (
-  id         INTEGER PRIMARY KEY,
-  name       TEXT    NOT NULL,
-  cred_id    TEXT    NOT NULL UNIQUE,
-  alg        INTEGER NOT NULL,
-  public_key BLOB    NOT NULL,
-  sign_count INTEGER NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL,
-  last_used  INTEGER NOT NULL DEFAULT 0
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, cred_id TEXT NOT NULL UNIQUE,
+  alg INTEGER NOT NULL, public_key BLOB NOT NULL, sign_count INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL, last_used INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS alert_log (
-  id           INTEGER PRIMARY KEY,
-  created_at   INTEGER NOT NULL,
-  event        TEXT    NOT NULL,
-  node_name    TEXT    NOT NULL DEFAULT '',
-  channel_id   INTEGER NOT NULL DEFAULT 0,
-  channel_name TEXT    NOT NULL DEFAULT '',
-  channel_kind TEXT    NOT NULL DEFAULT '',
-  title        TEXT    NOT NULL DEFAULT '',
-  message      TEXT    NOT NULL DEFAULT '',
-  status       TEXT    NOT NULL DEFAULT 'ok',
-  http_code    INTEGER NOT NULL DEFAULT 0,
-  error_msg    TEXT    NOT NULL DEFAULT ''
+  id INTEGER PRIMARY KEY, created_at INTEGER NOT NULL, event TEXT NOT NULL,
+  node_name TEXT NOT NULL DEFAULT '', channel_id INTEGER NOT NULL DEFAULT 0,
+  channel_name TEXT NOT NULL DEFAULT '', channel_kind TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL DEFAULT '', message TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'ok', http_code INTEGER NOT NULL DEFAULT 0,
+  error_msg TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS status_page (
-  id            INTEGER PRIMARY KEY,
-  slug          TEXT    NOT NULL UNIQUE,
-  title         TEXT    NOT NULL,
-  subtitle      TEXT    NOT NULL DEFAULT '',
-  logo_url      TEXT    NOT NULL DEFAULT '',
-  groups        TEXT    NOT NULL DEFAULT '',
-  node_ids      TEXT    NOT NULL DEFAULT '',
-  show_hardware INTEGER NOT NULL DEFAULT 0,
-  show_matrix   INTEGER NOT NULL DEFAULT 1,
-  custom_domain TEXT    NOT NULL DEFAULT '',
-  created_at    INTEGER NOT NULL
+  id INTEGER PRIMARY KEY, slug TEXT NOT NULL UNIQUE, title TEXT NOT NULL,
+  subtitle TEXT NOT NULL DEFAULT '', logo_url TEXT NOT NULL DEFAULT '',
+  groups TEXT NOT NULL DEFAULT '', node_ids TEXT NOT NULL DEFAULT '',
+  show_hardware INTEGER NOT NULL DEFAULT 0, show_matrix INTEGER NOT NULL DEFAULT 1,
+  custom_domain TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS incident (
-  id          INTEGER PRIMARY KEY,
-  title       TEXT    NOT NULL,
-  body        TEXT    NOT NULL DEFAULT '',
-  severity    TEXT    NOT NULL DEFAULT 'warning',
-  status      TEXT    NOT NULL DEFAULT 'investigating',
-  page_slug   TEXT    NOT NULL DEFAULT '',
-  node_ids    TEXT    NOT NULL DEFAULT '',
-  created_at  INTEGER NOT NULL,
-  updated_at  INTEGER NOT NULL,
-  resolved_at INTEGER NOT NULL DEFAULT 0
+  id INTEGER PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '',
+  severity TEXT NOT NULL DEFAULT 'warning', status TEXT NOT NULL DEFAULT 'investigating',
+  page_slug TEXT NOT NULL DEFAULT '', node_ids TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, resolved_at INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS api_key (
-  id           INTEGER PRIMARY KEY,
-  name         TEXT    NOT NULL,
-  prefix       TEXT    NOT NULL,
-  key_hash     TEXT    NOT NULL UNIQUE,
-  scopes       TEXT    NOT NULL DEFAULT 'read',
-  created_at   INTEGER NOT NULL,
-  last_used_at INTEGER NOT NULL DEFAULT 0
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, prefix TEXT NOT NULL,
+  key_hash TEXT NOT NULL UNIQUE, scopes TEXT NOT NULL DEFAULT 'read',
+  created_at INTEGER NOT NULL, last_used_at INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS metric_chunk (
   node_id INTEGER NOT NULL REFERENCES node(id) ON DELETE CASCADE,
-  hour_ts INTEGER NOT NULL,
-  samples INTEGER NOT NULL,
-  data    BLOB    NOT NULL,
+  hour_ts INTEGER NOT NULL, samples INTEGER NOT NULL, data BLOB NOT NULL,
   PRIMARY KEY (node_id, hour_ts)
 ) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS domain_watch (
-  id            INTEGER PRIMARY KEY,
-  name          TEXT    NOT NULL,
-  domain        TEXT    NOT NULL,
-  port          INTEGER NOT NULL DEFAULT 443,
-  expect_dns    TEXT    NOT NULL DEFAULT '',
-  interval_secs INTEGER NOT NULL DEFAULT 3600,
-  domain_days   INTEGER,
-  cert_days     INTEGER,
-  chain_ok      INTEGER,
-  dns_ok        INTEGER,
-  resolved_ips  TEXT    NOT NULL DEFAULT '',
-  last_error    TEXT    NOT NULL DEFAULT '',
-  last_check_at INTEGER NOT NULL DEFAULT 0,
-  alert_days    INTEGER NOT NULL DEFAULT 14,
-  created_at    INTEGER NOT NULL
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, domain TEXT NOT NULL,
+  port INTEGER NOT NULL DEFAULT 443, expect_dns TEXT NOT NULL DEFAULT '',
+  interval_secs INTEGER NOT NULL DEFAULT 3600, domain_days INTEGER, cert_days INTEGER,
+  chain_ok INTEGER, dns_ok INTEGER, resolved_ips TEXT NOT NULL DEFAULT '',
+  last_error TEXT NOT NULL DEFAULT '', last_check_at INTEGER NOT NULL DEFAULT 0,
+  alert_days INTEGER NOT NULL DEFAULT 14, created_at INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS push_monitor (
-  id            INTEGER PRIMARY KEY,
-  name          TEXT    NOT NULL,
-  token_enc     TEXT    NOT NULL,
-  token_hash    TEXT    NOT NULL UNIQUE,
-  group_name    TEXT    NOT NULL DEFAULT '',
-  interval_secs INTEGER NOT NULL DEFAULT 300,
-  grace_secs    INTEGER NOT NULL DEFAULT 60,
-  last_push_at  INTEGER NOT NULL DEFAULT 0,
-  last_status   TEXT    NOT NULL DEFAULT 'pending',
-  last_ping_ms  INTEGER,
-  last_msg      TEXT    NOT NULL DEFAULT '',
-  down_since    INTEGER NOT NULL DEFAULT 0,
-  notify        INTEGER NOT NULL DEFAULT 1,
-  created_at    INTEGER NOT NULL,
-  public        INTEGER NOT NULL DEFAULT 0,
-  node_id       INTEGER,
-  chain         TEXT    NOT NULL DEFAULT '',
-  fail_streak   INTEGER NOT NULL DEFAULT 0,
-  alert_after   INTEGER NOT NULL DEFAULT 3
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, token_enc TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE, group_name TEXT NOT NULL DEFAULT '',
+  interval_secs INTEGER NOT NULL DEFAULT 300, grace_secs INTEGER NOT NULL DEFAULT 60,
+  last_push_at INTEGER NOT NULL DEFAULT 0, last_status TEXT NOT NULL DEFAULT 'pending',
+  last_ping_ms INTEGER, last_msg TEXT NOT NULL DEFAULT '', down_since INTEGER NOT NULL DEFAULT 0,
+  notify INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL,
+  public INTEGER NOT NULL DEFAULT 0, node_id INTEGER, chain TEXT NOT NULL DEFAULT '',
+  fail_streak INTEGER NOT NULL DEFAULT 0, alert_after INTEGER NOT NULL DEFAULT 3
 );
 
 CREATE TABLE IF NOT EXISTS push_sample (
   monitor_id INTEGER NOT NULL REFERENCES push_monitor(id) ON DELETE CASCADE,
-  ts         INTEGER NOT NULL,
-  ok         INTEGER NOT NULL,
-  ping_ms    INTEGER,
-  msg        TEXT    NOT NULL DEFAULT '',
-  PRIMARY KEY (monitor_id, ts)
+  ts INTEGER NOT NULL, ok INTEGER NOT NULL, ping_ms INTEGER,
+  msg TEXT NOT NULL DEFAULT '', PRIMARY KEY (monitor_id, ts)
 ) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS panel_user (
-  id             INTEGER PRIMARY KEY,
-  username       TEXT    NOT NULL UNIQUE,
-  password_hash  TEXT    NOT NULL,
-  role           TEXT    NOT NULL DEFAULT 'viewer',
-  allowed_groups TEXT    NOT NULL DEFAULT '',
-  created_at     INTEGER NOT NULL,
-  last_login_at  INTEGER NOT NULL DEFAULT 0
+  id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'viewer', allowed_groups TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL, last_login_at INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS status_subscriber (
-  id          INTEGER PRIMARY KEY,
-  page_slug   TEXT    NOT NULL,
-  kind        TEXT    NOT NULL DEFAULT 'webhook',
-  target_enc  TEXT    NOT NULL,
-  target_mask TEXT    NOT NULL,
-  source_hash TEXT    NOT NULL DEFAULT '',
-  created_at  INTEGER NOT NULL
+  id INTEGER PRIMARY KEY, page_slug TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'webhook',
+  target_enc TEXT NOT NULL, target_mask TEXT NOT NULL,
+  source_hash TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS ddns_rule (
-  id           INTEGER PRIMARY KEY,
-  node_id      INTEGER NOT NULL REFERENCES node(id) ON DELETE CASCADE,
-  provider     TEXT    NOT NULL DEFAULT 'cloudflare',
-  zone_id      TEXT    NOT NULL DEFAULT '',
-  record_name  TEXT    NOT NULL,
-  token_enc    TEXT    NOT NULL,
-  ip_mode      TEXT    NOT NULL DEFAULT 'ipv4',
-  last_ip      TEXT    NOT NULL DEFAULT '',
-  last_sync_at INTEGER NOT NULL DEFAULT 0,
-  last_error   TEXT    NOT NULL DEFAULT '',
-  enabled      INTEGER NOT NULL DEFAULT 1,
-  created_at   INTEGER NOT NULL
+  id INTEGER PRIMARY KEY, node_id INTEGER NOT NULL REFERENCES node(id) ON DELETE CASCADE,
+  provider TEXT NOT NULL DEFAULT 'cloudflare', zone_id TEXT NOT NULL DEFAULT '',
+  record_name TEXT NOT NULL, token_enc TEXT NOT NULL, ip_mode TEXT NOT NULL DEFAULT 'ipv4',
+  last_ip TEXT NOT NULL DEFAULT '', last_sync_at INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS webpush_sub (
-  id         INTEGER PRIMARY KEY,
-  scope      TEXT    NOT NULL DEFAULT 'admin',
-  endpoint   TEXT    NOT NULL UNIQUE,
-  p256dh     TEXT    NOT NULL,
-  auth       TEXT    NOT NULL,
-  created_at INTEGER NOT NULL
+  id INTEGER PRIMARY KEY, scope TEXT NOT NULL DEFAULT 'admin', endpoint TEXT NOT NULL UNIQUE,
+  p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS webpush_subscription (
-  id            INTEGER PRIMARY KEY,
-  scope         TEXT    NOT NULL,
-  endpoint      TEXT    NOT NULL,
-  p256dh        TEXT    NOT NULL,
-  auth          TEXT    NOT NULL,
-  admin_session TEXT    NOT NULL DEFAULT '',
-  source_hash   TEXT    NOT NULL DEFAULT '',
-  created_at    INTEGER NOT NULL,
-  UNIQUE(scope, endpoint)
+  id INTEGER PRIMARY KEY, scope TEXT NOT NULL, endpoint TEXT NOT NULL,
+  p256dh TEXT NOT NULL, auth TEXT NOT NULL, admin_session TEXT NOT NULL DEFAULT '',
+  source_hash TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, UNIQUE(scope, endpoint)
 );
 
 CREATE TABLE IF NOT EXISTS agent_event (
-  node_id     INTEGER NOT NULL REFERENCES node(id) ON DELETE CASCADE,
-  kind        TEXT    NOT NULL,
-  event_key   TEXT    NOT NULL,
-  detail      TEXT    NOT NULL DEFAULT '',
-  received_at INTEGER NOT NULL,
-  PRIMARY KEY (node_id, kind, event_key)
+  node_id INTEGER NOT NULL REFERENCES node(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL, event_key TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '',
+  received_at INTEGER NOT NULL, PRIMARY KEY (node_id, kind, event_key)
 ) WITHOUT ROWID;
 "#;
 

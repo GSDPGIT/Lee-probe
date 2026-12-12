@@ -93,27 +93,12 @@ impl Db {
         }
         let id = next_id(tx, "status_page")?;
         tx.execute(
-            "INSERT INTO status_page (id, slug, title, subtitle, logo_url, groups, node_ids,
-                                      show_hardware, show_matrix, custom_domain, created_at)
+            "INSERT INTO status_page (id, slug, title, subtitle, logo_url, groups, node_ids, show_hardware, show_matrix, custom_domain, created_at) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-            params![
-                id,
-                input.slug,
-                input.title,
-                input.subtitle,
-                input.logo_url,
-                input.groups,
-                node_csv,
-                i64::from(input.show_hardware),
-                i64::from(input.show_matrix),
-                domain,
-                Utc::now().timestamp(),
-            ],
+            params![id, input.slug, input.title, input.subtitle, input.logo_url, input.groups, node_csv, i64::from(input.show_hardware), i64::from(input.show_matrix), domain, Utc::now().timestamp()],
         )
         .map_err(|err| match err.sqlite_error_code() {
-            Some(rusqlite::ErrorCode::ConstraintViolation) => {
-                anyhow::Error::from(err).context(crate::Shown("该状态页路径 slug 已被占用".to_owned()))
-            }
+            Some(rusqlite::ErrorCode::ConstraintViolation) => anyhow::Error::from(err).context(crate::Shown("该状态页路径 slug 已被占用".to_owned())),
             _ => err.into(),
         })?;
         Ok(id)
@@ -147,27 +132,12 @@ impl Db {
         }
         let changed = tx
             .execute(
-                "UPDATE status_page
-                 SET slug = ?2, title = ?3, subtitle = ?4, logo_url = ?5, groups = ?6,
-                     node_ids = ?7, show_hardware = ?8, show_matrix = ?9, custom_domain = ?10
-                 WHERE id = ?1",
-                params![
-                    id,
-                    input.slug,
-                    input.title,
-                    input.subtitle,
-                    input.logo_url,
-                    input.groups,
-                    node_csv,
-                    i64::from(input.show_hardware),
-                    i64::from(input.show_matrix),
-                    domain,
-                ],
+                "UPDATE status_page SET slug = ?2, title = ?3, subtitle = ?4, logo_url = ?5, groups = ?6, \
+                 node_ids = ?7, show_hardware = ?8, show_matrix = ?9, custom_domain = ?10 WHERE id = ?1",
+                params![id, input.slug, input.title, input.subtitle, input.logo_url, input.groups, node_csv, i64::from(input.show_hardware), i64::from(input.show_matrix), domain],
             )
             .map_err(|err| match err.sqlite_error_code() {
-                Some(rusqlite::ErrorCode::ConstraintViolation) => {
-                    anyhow::Error::from(err).context(crate::Shown("该状态页路径 slug 已被占用".to_owned()))
-                }
+                Some(rusqlite::ErrorCode::ConstraintViolation) => anyhow::Error::from(err).context(crate::Shown("该状态页路径 slug 已被占用".to_owned())),
                 _ => err.into(),
             })?;
         if prev_slug != input.slug {
@@ -244,27 +214,12 @@ impl Db {
         }
         let id = next_id(&tx, "incident")?;
         tx.execute(
-            "INSERT INTO incident (id, title, body, severity, status, page_slug, node_ids,
-                                   created_at, updated_at, resolved_at)
+            "INSERT INTO incident (id, title, body, severity, status, page_slug, node_ids, created_at, updated_at, resolved_at) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            params![
-                id,
-                input.title,
-                input.body,
-                input.severity,
-                input.status,
-                input.page_slug,
-                node_csv,
-                now,
-                now,
-                resolved_at,
-            ],
+            params![id, input.title, input.body, input.severity, input.status, input.page_slug, node_csv, now, now, resolved_at],
         )?;
         tx.commit()?;
-        self.settings
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert("incident_id_issued".to_owned(), id.to_string());
+        self.settings.write().unwrap_or_else(|e| e.into_inner()).insert("incident_id_issued".to_owned(), id.to_string());
         Ok(id)
     }
 

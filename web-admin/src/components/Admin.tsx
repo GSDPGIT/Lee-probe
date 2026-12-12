@@ -12,91 +12,59 @@ import { StatusPages } from "@/pages/StatusPages"
 import { Themes } from "@/pages/Themes"
 import { Update, useVersions, type Versions } from "@/pages/Update"
 
-const NAV_ITEMS = [
-  { path: "/admin/nodes", label: "节点", icon: Server, adminOnly: false },
-  { path: "/admin/status-pages", label: "状态页与公告", icon: Globe, adminOnly: true },
-  { path: "/admin/ping", label: "探测", icon: Radio, adminOnly: false },
-  { path: "/admin/notify", label: "通知", icon: Bell, adminOnly: true },
-  { path: "/admin/data", label: "数据", icon: Database, adminOnly: true },
-  { path: "/admin/themes", label: "主题", icon: Palette, adminOnly: true },
-  { path: "/admin/security", label: "安全", icon: Shield, adminOnly: true },
-  { path: "/admin/settings", label: "设置", icon: Settings, adminOnly: true },
-  { path: "/admin/update", label: "更新", icon: ArrowUpCircle, adminOnly: true },
-  { path: "/admin/guide", label: "使用指南", icon: BookOpen, adminOnly: false },
+const MENU = [
+  ["/admin/nodes", "节点", Server, false],
+  ["/admin/status-pages", "状态页与公告", Globe, true],
+  ["/admin/ping", "探测", Radio, false],
+  ["/admin/notify", "通知", Bell, true],
+  ["/admin/data", "数据", Database, true],
+  ["/admin/themes", "主题", Palette, true],
+  ["/admin/security", "安全", Shield, true],
+  ["/admin/settings", "设置", Settings, true],
+  ["/admin/update", "更新", ArrowUpCircle, true],
+  ["/admin/guide", "使用指南", BookOpen, false],
 ] as const
 
-const NON_ADMIN_PATHS = new Set(["/admin/nodes", "/admin/ping", "/admin/guide"])
+const SHARED_ROUTES = new Set(["/admin/nodes", "/admin/ping", "/admin/guide"])
 
-function VersionBadgeDot({ versions }: { versions: Versions | null }) {
+const UpdateIndicator = ({ info }: { info: Versions | null }) => {
   const { nodes } = useStaticNodes()
-  const hasUpdate =
-    Boolean(versions?.notice) &&
-    (behind(versions!.hub, versions!.hub_latest) || outdatedAgents(nodes, versions!.agent_latest).length > 0)
-  return hasUpdate ? <span className="ml-1 size-1.5 shrink-0 rounded-full bg-foreground md:ml-auto" title="有新版本" /> : null
+  const show = Boolean(info?.notice) && (behind(info!.hub, info!.hub_latest) || outdatedAgents(nodes, info!.agent_latest).length > 0)
+  return show ? <span className="ml-1 size-1.5 shrink-0 rounded-full bg-foreground md:ml-auto" title="有新版本" /> : null
 }
 
-function FleetRoute({ site, refusal, role }: { site: string; refusal: string; role: UserRole }) {
+const LiveFleetView = (p: { site: string; refusal: string; role: UserRole }) => {
   const { nodes, refresh } = useNodes()
-  return <FleetPage nodes={nodes ?? []} refresh={refresh} site={site} refusal={refusal} role={role} />
+  return <FleetPage nodes={nodes ?? []} refresh={refresh} site={p.site} refusal={p.refusal} role={p.role} />
 }
 
-function ProbesRoute({ site, role, initialTab, onTabChange }: { site: string; role: UserRole; initialTab: "probe" | "path"; onTabChange?: (next: "probe" | "path") => void }) {
-  const { nodes } = useStaticNodes()
-  return <Ping nodes={nodes} site={site} role={role} initialTab={initialTab} onTabChange={onTabChange} />
-}
+const ProbeView = (p: { site: string; role: UserRole; initialTab: "probe" | "path"; onTabChange?: (next: "probe" | "path") => void }) => (
+  <Ping nodes={useStaticNodes().nodes} site={p.site} role={p.role} initialTab={p.initialTab} onTabChange={p.onTabChange} />
+)
 
-function UpgradeRoute({ versions, reload, site, refusal }: { versions: Versions | null; reload: () => void; site: string; refusal: string }) {
-  const { nodes } = useStaticNodes()
-  return <Update versions={versions} reload={reload} nodes={nodes} site={site} refusal={refusal} />
-}
+const ReleaseView = (p: { versions: Versions | null; reload: () => void; site: string; refusal: string }) => (
+  <Update versions={p.versions} reload={p.reload} nodes={useStaticNodes().nodes} site={p.site} refusal={p.refusal} />
+)
 
-export function Admin({
-  path,
-  go,
-  role = "admin",
-  site,
-  refusal,
-  totpEnabled,
-  reloadMe,
-}: {
-  path: string
-  go: (to: string) => void
-  role?: UserRole
-  site: string
-  refusal: string
-  totpEnabled: boolean
-  reloadMe: () => void
-}) {
+export function Admin(props: { path: string; go: (to: string) => void; role?: UserRole; site: string; refusal: string; totpEnabled: boolean; reloadMe: () => void }) {
+  const { path, go, role = "admin", site, refusal, totpEnabled, reloadMe } = props
   const isAdmin = role === "admin"
   const { versions, reload } = useVersions(isAdmin)
-  const navRef = useRef<HTMLElement>(null)
-  const items = NAV_ITEMS.filter((item) => isAdmin || !item.adminOnly)
+  const navEl = useRef<HTMLElement>(null)
 
+  useEffect(() => { if (!isAdmin && !SHARED_ROUTES.has(path)) go("/admin/nodes") }, [isAdmin, path, go])
   useEffect(() => {
-    if (!isAdmin && !NON_ADMIN_PATHS.has(path)) go("/admin/nodes")
-  }, [isAdmin, path, go])
-
-  useEffect(() => {
-    const nav = navRef.current
-    const activeBtn = nav?.querySelector<HTMLElement>("[aria-current=page]")
-    if (!nav || !activeBtn) return
-    const navRect = nav.getBoundingClientRect()
-    const btnRect = activeBtn.getBoundingClientRect()
-    if (btnRect.left < navRect.left || btnRect.right > navRect.right) {
-      nav.scrollLeft += btnRect.left - navRect.left - (navRect.width - btnRect.width) / 2
-    }
+    const bar = navEl.current
+    const cur = bar?.querySelector<HTMLElement>("[aria-current=page]")
+    if (!bar || !cur) return
+    const br = bar.getBoundingClientRect()
+    const cr = cur.getBoundingClientRect()
+    if (cr.left < br.left || cr.right > br.right) bar.scrollLeft += cr.left - br.left - (br.width - cr.width) / 2
   }, [path])
 
-  const renderPage = () => {
+  const content = (() => {
     if (path === "/admin/ping" || (isAdmin && path === "/admin/path-probes")) {
-      return (
-        <ProbesRoute
-          site={site}
-          role={role}
-          initialTab={path === "/admin/path-probes" ? "path" : "probe"}
-          onTabChange={(next) => path === "/admin/path-probes" && next === "probe" && go("/admin/ping")}
-        />
-      )
+      return <ProbeView site={site} role={role} initialTab={path === "/admin/path-probes" ? "path" : "probe"} onTabChange={(next) => path === "/admin/path-probes" && next === "probe" && go("/admin/ping")} />
     }
     if (path === "/admin/guide") return <Guide site={site} role={role} go={go} />
     if (isAdmin) {
@@ -106,33 +74,24 @@ export function Admin({
       if (path === "/admin/themes") return <Themes />
       if (path === "/admin/security") return <Security site={site} totpEnabled={totpEnabled} reloadMe={reloadMe} />
       if (path === "/admin/settings") return <SettingsTab site={site} onSaved={reloadMe} />
-      if (path === "/admin/update") return <UpgradeRoute versions={versions} reload={reload} site={site} refusal={refusal} />
+      if (path === "/admin/update") return <ReleaseView versions={versions} reload={reload} site={site} refusal={refusal} />
     }
-    return <FleetRoute site={site} refusal={refusal} role={role} />
-  }
+    return <LiveFleetView site={site} refusal={refusal} role={role} />
+  })()
 
   return (
     <div className="flex flex-col gap-6 md:flex-row">
-      <nav ref={navRef} className="flex gap-1 overflow-x-auto md:w-44 md:shrink-0 md:flex-col md:overflow-visible">
-        {items.map(({ path: to, label, icon: Icon }) => {
-          const active = path === to || (to === "/admin/ping" && path === "/admin/path-probes")
+      <nav ref={navEl} className="flex gap-1 overflow-x-auto md:w-44 md:shrink-0 md:flex-col md:overflow-visible">
+        {MENU.filter(([, , , restricted]) => isAdmin || !restricted).map(([to, label, Icon]) => {
+          const on = path === to || (to === "/admin/ping" && path === "/admin/path-probes")
           return (
-            <button
-              key={to}
-              onClick={() => go(to)}
-              aria-current={active ? "page" : undefined}
-              className={`flex shrink-0 items-center gap-2 rounded-md px-3 py-2 text-sm transition-colors ${
-                active ? "bg-secondary font-medium" : "text-muted-foreground hover:bg-muted hover:text-foreground"
-              }`}
-            >
-              <Icon className="size-4" />
-              {label}
-              {to === "/admin/update" && <VersionBadgeDot versions={versions} />}
+            <button key={to} onClick={() => go(to)} aria-current={on ? "page" : undefined} className={`flex shrink-0 items-center gap-2 rounded-md px-3 py-2 text-sm transition-colors ${on ? "bg-secondary font-medium" : "text-muted-foreground hover:bg-muted hover:text-foreground"}`}>
+              <Icon className="size-4" />{label}{to === "/admin/update" && <UpdateIndicator info={versions} />}
             </button>
           )
         })}
       </nav>
-      <div className="min-w-0 flex-1">{renderPage()}</div>
+      <div className="min-w-0 flex-1">{content}</div>
     </div>
   )
 }

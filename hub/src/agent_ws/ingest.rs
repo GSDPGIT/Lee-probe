@@ -1,29 +1,31 @@
 //! Live agent session registry, JSON-RPC/CBOR frame dispatch, traffic booking,
 //! and outbound push helpers.
 
-use std::borrow::Cow;
-use std::collections::HashMap;
-use std::net::IpAddr;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::{
+    borrow::Cow,
+    collections::HashMap,
+    net::IpAddr,
+    sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, Instant},
+};
 
 use anyhow::Result;
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{ConnectInfo, State};
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::Response;
+use axum::{
+    extract::{ws::{Message, WebSocket, WebSocketUpgrade}, ConnectInfo, State},
+    http::{HeaderMap, StatusCode},
+    response::Response,
+};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
-use serde_json::value::RawValue;
-use serde_json::{json, Number, Value};
+use serde_json::{json, value::RawValue, Number, Value};
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
-use super::geo::{pick_lookup_ip, public, schedule_locate};
-use super::report::{MinuteRollup, OpsIdentity, OpsReply, Report, STICKY_KEYS};
-use crate::auth::node_ip;
-use crate::db::Db;
-use crate::{App, Shared};
+use super::{
+    geo::{pick_lookup_ip, public, schedule_locate},
+    report::{MinuteRollup, OpsIdentity, OpsReply, Report, STICKY_KEYS},
+};
+use crate::{auth::node_ip, db::Db, App, Shared};
 
 pub(crate) const INJECTED: [&str; 4] = ["total_rx", "total_tx", "month_rx", "month_tx"];
 
@@ -36,27 +38,9 @@ const PROBE_CAP: u32 = 2 * Db::MAX_PROBES_PER_NODE as u32;
 const CONFIG_DIRTY_SIGNAL: &str = "node_config_changed";
 
 const OPTIONAL_FIELDS: [&str; 21] = [
-    "containers",
-    "containers_running",
-    "containers_total",
-    "cpu_iowait",
-    "cpu_steal",
-    "disk_read",
-    "disk_write",
-    "disks",
-    "gpus",
-    "mem_cached",
-    "oom_kills",
-    "pve",
-    "routes",
-    "services",
-    "smart",
-    "ssh_failed",
-    "ssh_status",
-    "temp",
-    "unlocks",
-    "ups",
-    "zfs",
+    "containers", "containers_running", "containers_total", "cpu_iowait", "cpu_steal",
+    "disk_read", "disk_write", "disks", "gpus", "mem_cached", "oom_kills", "pve",
+    "routes", "services", "smart", "ssh_failed", "ssh_status", "temp", "unlocks", "ups", "zfs",
 ];
 
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(0);
@@ -105,25 +89,13 @@ pub struct Agent {
 impl Agent {
     pub fn new(session: u64, tx: mpsc::Sender<()>) -> Self {
         Self {
-            session,
-            tx,
-            cmd_tx: None,
-            path: None,
-            ops_identity: None,
-            metrics: None,
-            last_seen: 0,
-            last_minute: None,
-            anchor: None,
-            rollup: MinuteRollup::default(),
-            cadence: None,
+            session, tx, cmd_tx: None, path: None, ops_identity: None, metrics: None,
+            last_seen: 0, last_minute: None, anchor: None, rollup: MinuteRollup::default(), cadence: None,
         }
     }
 
     pub fn with_cmd(session: u64, tx: mpsc::Sender<()>, cmd_tx: mpsc::Sender<String>) -> Self {
-        Self {
-            cmd_tx: Some(cmd_tx),
-            ..Self::new(session, tx)
-        }
+        Self { cmd_tx: Some(cmd_tx), ..Self::new(session, tx) }
     }
 
     pub fn metrics_json(&self) -> Value {
@@ -132,8 +104,7 @@ impl Agent {
 
     pub fn interval(&self) -> Option<u64> {
         let (first, latest, gaps) = self.cadence?;
-        (gaps > 0)
-            .then(|| (latest.duration_since(first).as_secs_f64() / f64::from(gaps)).round() as u64)
+        (gaps > 0).then(|| (latest.duration_since(first).as_secs_f64() / f64::from(gaps)).round() as u64)
     }
 }
 
@@ -744,26 +715,16 @@ fn record_reading(app: &App, node_id: i64, next: Reading) -> Result<()> {
         let (book_prev, book_cur) = match held.get(&node_id) {
             None => (false, true),
             Some(prev) if !prev.continuous_with(&next) => (!prev.booked, true),
-            Some(prev) if prev.arrival.minute_slot() != next.arrival.minute_slot() => {
-                (!prev.booked, prev.booked)
-            }
+            Some(prev) if prev.arrival.minute_slot() != next.arrival.minute_slot() => (!prev.booked, prev.booked),
             Some(prev) if next.arrival.at.timestamp() >= prev.next_reset => (!prev.booked, false),
             Some(_) => (false, false),
         };
         let cur_reset = held.get(&node_id).map_or(i64::MAX, |r| r.next_reset);
         if !book_prev && !book_cur {
-            held.insert(
-                node_id,
-                Reading {
-                    booked: false,
-                    next_reset: cur_reset,
-                    ..next
-                },
-            );
+            held.insert(node_id, Reading { booked: false, next_reset: cur_reset, ..next });
             return Ok(());
         }
-        let cloned = book_prev.then(|| held.get(&node_id).cloned()).flatten();
-        (cloned, book_cur, cur_reset)
+        (book_prev.then(|| held.get(&node_id).cloned()).flatten(), book_cur, cur_reset)
     };
 
     let gen_snap = app.db.rollback_gen();
@@ -772,11 +733,8 @@ fn record_reading(app: &App, node_id: i64, next: Reading) -> Result<()> {
         if should_book_now {
             let mut held = lock_readings(app);
             if app.db.rollback_gen() == gen_snap {
-                if let Some(cur) = held.get_mut(&node_id) {
-                    if cur.arrival.tick == prev.arrival.tick {
-                        cur.booked = true;
-                        cur.next_reset = reset_ts;
-                    }
+                if let Some(cur) = held.get_mut(&node_id).filter(|c| c.arrival.tick == prev.arrival.tick) {
+                    (cur.booked, cur.next_reset) = (true, reset_ts);
                 }
             }
         }
@@ -787,54 +745,33 @@ fn record_reading(app: &App, node_id: i64, next: Reading) -> Result<()> {
 
     let mut held = lock_readings(app);
     let intact = app.db.rollback_gen() == gen_snap;
-    if held
-        .get(&node_id)
-        .is_none_or(|cur| cur.arrival.tick <= next.arrival.tick)
-    {
-        held.insert(
-            node_id,
-            Reading {
-                booked: should_book_now && intact,
-                next_reset: reset_ts,
-                ..next
-            },
-        );
+    if held.get(&node_id).is_none_or(|cur| cur.arrival.tick <= next.arrival.tick) {
+        held.insert(node_id, Reading { booked: should_book_now && intact, next_reset: reset_ts, ..next });
     }
     Ok(())
 }
 
 pub fn book_held(app: &App, target_node: Option<i64>) {
-    let todo: Vec<(i64, Reading)> = {
-        let held = lock_readings(app);
-        held.iter()
-            .filter(|(&id, r)| !r.booked && target_node.is_none_or(|want| want == id))
-            .map(|(&id, r)| (id, r.clone()))
-            .collect()
-    };
-    if todo.is_empty() {
-        return;
-    }
+    let todo: Vec<(i64, Reading)> = lock_readings(app)
+        .iter()
+        .filter(|(&id, r)| !r.booked && target_node.is_none_or(|want| want == id))
+        .map(|(&id, r)| (id, r.clone()))
+        .collect();
+    if todo.is_empty() { return; }
     let gen_snap = app.db.rollback_gen();
     let mut done = Vec::with_capacity(todo.len());
     for (id, r) in todo {
-        match app
-            .db
-            .accumulate(id, &r.epoch, r.counters, r.arrival.at, r.booted_at)
-        {
+        match app.db.accumulate(id, &r.epoch, r.counters, r.arrival.at, r.booted_at) {
             Ok(_) => done.push((id, r.arrival.tick)),
             Err(err) => warn!("node {id}: booking its last reading failed: {err:#}"),
         }
     }
-    if done.is_empty() {
-        return;
-    }
+    if done.is_empty() { return; }
     let mut held = lock_readings(app);
     if app.db.rollback_gen() == gen_snap {
         for (id, tick) in done {
-            if let Some(cur) = held.get_mut(&id) {
-                if cur.arrival.tick == tick {
-                    cur.booked = true;
-                }
+            if let Some(cur) = held.get_mut(&id).filter(|c| c.arrival.tick == tick) {
+                cur.booked = true;
             }
         }
     }

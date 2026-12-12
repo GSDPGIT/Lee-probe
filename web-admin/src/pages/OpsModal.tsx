@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from "react"
 import { ArrowDownUp, RefreshCw, RotateCcw, Terminal } from "lucide-react"
 import { toast } from "sonner"
-
 import { Field, Segments, TEXTAREA } from "@/components/common"
 import { nameText } from "@/components/pickers"
 import { Badge } from "@/components/ui/badge"
@@ -10,10 +9,8 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { api } from "@/lib/api"
-import type { Node, OpsExecResponse, OpsPort, OpsProcess } from "@/lib/api"
-import { verifyOpsEnvelope } from "@/lib/ed25519"
-import type { OpsAction, OpsIdentity, SignedOpsEnvelope } from "@/lib/ed25519"
+import { api, type Node, type OpsExecResponse, type OpsPort, type OpsProcess } from "@/lib/api"
+import { verifyOpsEnvelope, type OpsAction, type OpsIdentity, type SignedOpsEnvelope } from "@/lib/ed25519"
 import { bytes } from "@/lib/format"
 import { StatusPill } from "./fleet/fleetUi"
 
@@ -21,130 +18,71 @@ type ActionTab = "inspect" | "restart" | "upgrade"
 type SortCol = "cpu" | "mem" | "pid" | "name"
 type ServiceKind = "docker" | "systemd" | "win_svc"
 
-const SAFE_UNIT_RE = /^[A-Za-z0-9._@-]+$/
-const SORT_HEADERS: readonly [SortCol, string, string][] = [
-  ["pid", "PID", "w-20"],
-  ["name", "进程名", ""],
-  ["cpu", "CPU %", "w-28 text-right"],
-  ["mem", "物理内存", "w-32 text-right"],
-]
+const UNIT_RE = /^[A-Za-z0-9._@-]+$/
+const PROC_COLS: readonly [SortCol, string, string][] = [["pid", "PID", "w-20"], ["name", "进程名", ""], ["cpu", "CPU %", "w-28 text-right"], ["mem", "物理内存", "w-32 text-right"]]
+const cleanVer = (s: string) => s.trim().replace(/^v/i, "")
 
 export function OpsModal({ node, onClose }: { node: Node; onClose: () => void }) {
-  const [identity, setIdentity] = useState<OpsIdentity | null>(null)
-  const [envelopeText, setEnvelopeText] = useState("")
-  const [idError, setIdError] = useState("")
+  const [identity, setIdentity] = useState<OpsIdentity | null>(null), [envelopeText, setEnvelopeText] = useState(""), [idError, setIdError] = useState("")
+  const [tab, setTab] = useState<ActionTab>("inspect"), [busy, setBusy] = useState(false), [errMsg, setErrMsg] = useState(""), [okMsg, setOkMsg] = useState("")
+  const [procs, setProcs] = useState<OpsProcess[] | null>(null), [ports, setPorts] = useState<OpsPort[] | null>(null)
+  const [sortBy, setSortBy] = useState<SortCol>("cpu"), [portQuery, setPortQuery] = useState("")
+  const [svcKind, setSvcKind] = useState<ServiceKind>(/windows/i.test(node.os) ? "win_svc" : "systemd")
+  const [svcName, setSvcName] = useState(""), [targetVer, setTargetVer] = useState("")
 
   useEffect(() => {
     let alive = true
-    if (node.online) {
-      void api<OpsIdentity>(`/nodes/${node.id}/ops`)
-        .then((res) => { if (alive) setIdentity(res) })
-        .catch((err: Error) => { if (alive) setIdError(err.message) })
-    }
+    if (node.online) void api<OpsIdentity>(`/nodes/${node.id}/ops`).then((res) => { if (alive) setIdentity(res) }).catch((err: Error) => { if (alive) setIdError(err.message) })
     return () => { alive = false }
   }, [node.id, node.online])
 
-  const [tab, setTab] = useState<ActionTab>("inspect")
-  const [busy, setBusy] = useState(false)
-  const [errMsg, setErrMsg] = useState("")
-  const [okMsg, setOkMsg] = useState("")
+  const discoveredUnits = useMemo(() => [
+    ...(node.metrics?.containers ?? []).filter((c) => UNIT_RE.test(c.name)).map((c) => ({ kind: "docker" as ServiceKind, name: c.name, label: `docker:${c.name}` })),
+    ...(node.metrics?.services ?? []).filter((s) => (s.kind === "systemd" || s.kind === "win_svc") && UNIT_RE.test(s.name)).map((s) => ({ kind: s.kind as ServiceKind, name: s.name, label: `${s.kind}:${s.name}` })),
+  ], [node.metrics?.containers, node.metrics?.services])
 
-  const [procs, setProcs] = useState<OpsProcess[] | null>(null)
-  const [ports, setPorts] = useState<OpsPort[] | null>(null)
-  const [sortBy, setSortBy] = useState<SortCol>("cpu")
-  const [portQuery, setPortQuery] = useState("")
-
-  const [svcKind, setSvcKind] = useState<ServiceKind>(/windows/i.test(node.os) ? "win_svc" : "systemd")
-  const [svcName, setSvcName] = useState("")
-  const [targetVer, setTargetVer] = useState("")
-
-  const discoveredUnits = useMemo(() => {
-    const found: { kind: ServiceKind; name: string; label: string }[] = []
-    for (const c of node.metrics?.containers ?? []) {
-      if (SAFE_UNIT_RE.test(c.name)) found.push({ kind: "docker", name: c.name, label: `docker:${c.name}` })
-    }
-    for (const s of node.metrics?.services ?? []) {
-      if ((s.kind === "systemd" || s.kind === "win_svc") && SAFE_UNIT_RE.test(s.name)) {
-        found.push({ kind: s.kind, name: s.name, label: `${s.kind}:${s.name}` })
-      }
-    }
-    return found
-  }, [node.metrics?.containers, node.metrics?.services])
-
-  const orderedProcs = useMemo(() => {
-    if (!procs) return []
-    return [...procs].sort((a, b) =>
-      sortBy === "cpu" ? b.cpu - a.cpu || b.mem - a.mem
-        : sortBy === "mem" ? b.mem - a.mem || b.cpu - a.cpu
-          : sortBy === "pid" ? a.pid - b.pid
-            : a.name.localeCompare(b.name),
-    )
-  }, [procs, sortBy])
+  const orderedProcs = useMemo(() => !procs ? [] : [...procs].sort((a, b) =>
+    sortBy === "cpu" ? b.cpu - a.cpu || b.mem - a.mem : sortBy === "mem" ? b.mem - a.mem || b.cpu - a.cpu : sortBy === "pid" ? a.pid - b.pid : a.name.localeCompare(b.name)
+  ), [procs, sortBy])
 
   const visiblePorts = useMemo(() => {
     if (!ports) return []
-    const needle = portQuery.trim().toLowerCase()
-    return needle ? ports.filter((p) => `${p.proto} ${p.local} ${p.pid} ${p.name}`.toLowerCase().includes(needle)) : ports
+    const q = portQuery.trim().toLowerCase()
+    return q ? ports.filter((p) => `${p.proto} ${p.local} ${p.pid} ${p.name}`.toLowerCase().includes(q)) : ports
   }, [ports, portQuery])
 
   async function runSigned(action: OpsAction, target = "") {
     if (!identity || !envelopeText.trim()) return void toast.error("请粘贴已在本机签名的运维请求")
-    setBusy(true)
-    setErrMsg("")
-    setOkMsg("")
+    setBusy(true); setErrMsg(""); setOkMsg("")
     try {
       const env = JSON.parse(envelopeText) as SignedOpsEnvelope
       const body = await verifyOpsEnvelope(env)
-      const normReq = action === "upgrade_agent" ? target.trim().replace(/^v/i, "") : target
-      const normBody = action === "upgrade_agent" ? body.target.trim().replace(/^v/i, "") : body.target
-      if (body.v !== 2 || body.action !== action || normBody !== normReq || body.node !== identity.node || body.deployment !== identity.deployment) {
+      const reqT = action === "upgrade_agent" ? cleanVer(target) : target
+      const bodyT = action === "upgrade_agent" ? cleanVer(body.target) : body.target
+      if (body.v !== 2 || body.action !== action || bodyT !== reqT || body.node !== identity.node || body.deployment !== identity.deployment) {
         throw new Error("签名请求与当前节点、部署或运维动作不匹配")
       }
       const resp = await api<OpsExecResponse>(`/nodes/${node.id}/ops`, { method: "POST", body: JSON.stringify(env) })
-      if (!resp.ok) {
-        setErrMsg(resp.status === "unknown" ? "执行结果未知。保留原签名，使用相同请求再次查询。" : resp.error || "节点拒绝执行该运维指令")
-        return
-      }
-      if (action === "inspect_top") {
-        setProcs(resp.data?.processes ?? [])
-        setPorts(resp.data?.ports ?? [])
-        toast.success("已获取实时 Top 15 进程与监听端口快照")
-      } else {
-        const notice = resp.data?.message || (action === "restart_unit" ? `已成功重启 ${target}` : "Agent 已验证 Ed25519 发布签名并完成自升级，即将重启生效")
-        setOkMsg(notice)
-        toast.success(notice)
-      }
-    } catch (err) {
-      setErrMsg((err as Error).message)
-    } finally {
-      setBusy(false)
-    }
+      if (!resp.ok) return void setErrMsg(resp.status === "unknown" ? "执行结果未知。保留原签名，使用相同请求再次查询。" : resp.error || "节点拒绝执行该运维指令")
+      if (action === "inspect_top") { setProcs(resp.data?.processes ?? []); setPorts(resp.data?.ports ?? []); toast.success("已获取实时 Top 15 进程与监听端口快照") }
+      else { const msg = resp.data?.message || (action === "restart_unit" ? `已成功重启 ${target}` : "Agent 已验证 Ed25519 发布签名并完成自升级，即将重启生效"); setOkMsg(msg); toast.success(msg) }
+    } catch (err) { setErrMsg((err as Error).message) } finally { setBusy(false) }
   }
 
-  const signPreview =
-    tab === "inspect"
-      ? "inspect_top"
-      : tab === "restart"
-        ? `restart_unit ${svcKind}:${SAFE_UNIT_RE.test(svcName.trim()) ? svcName.trim() : "服务名称"}`
-        : `upgrade_agent${targetVer.trim() ? ` ${targetVer.trim().replace(/^v/i, "")}` : ""}`
+  const signPreview = tab === "inspect" ? "inspect_top" : tab === "restart" ? `restart_unit ${svcKind}:${UNIT_RE.test(svcName.trim()) ? svcName.trim() : "服务名称"}` : `upgrade_agent${cleanVer(targetVer) ? ` ${cleanVer(targetVer)}` : ""}`
+  const canRun = !busy && Boolean(identity) && Boolean(envelopeText.trim()) && node.online
 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent onOpenAutoFocus={(e) => e.preventDefault()} className="flex max-h-[calc(100dvh-2rem)] flex-col gap-4 overflow-hidden sm:max-w-3xl">
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <Terminal className="size-4 text-primary" />
-            <span>零信任安全轻运维 · {nameText(node.name)}</span>
-          </DialogTitle>
+          <DialogTitle className="flex items-center gap-2"><Terminal className="size-4 text-primary" /><span>零信任安全轻运维 · {nameText(node.name)}</span></DialogTitle>
           <DialogDescription>在管理员电脑本地签名，再提交签名请求。Agent 会校验节点、部署和运维动作。</DialogDescription>
         </DialogHeader>
-
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1 [scrollbar-gutter:stable]">
           {identity && (
             <div className="space-y-2 rounded-xl border p-3 text-xs">
-              <p>
-                通过可信渠道从节点导出 <code>/opt/monitor/monitor-agent ops-identity --env-file /opt/monitor/agent.env</code>（Windows 节点路径为 <code>C:\ProgramData\Monitor\monitor-agent.exe ops-identity --env-file C:\ProgramData\Monitor\agent.env</code>）生成的 JSON。核对节点值后，在管理员电脑签名。
-              </p>
+              <p>通过可信渠道从节点导出 <code>/opt/monitor/monitor-agent ops-identity --env-file /opt/monitor/agent.env</code>（Windows 节点路径为 <code>C:\ProgramData\Monitor\monitor-agent.exe ops-identity --env-file C:\ProgramData\Monitor\agent.env</code>）生成的 JSON。核对节点值后，在管理员电脑签名。</p>
               <p className="break-all">节点标识 <code>{identity.node}</code></p>
               <p className="break-all">部署标识 <code>{identity.deployment}</code></p>
               <code className="block break-all select-all">monitor-agent ops-sign ops-key.pem trusted-node-identity.json {signPreview}</code>
@@ -155,63 +93,25 @@ export function OpsModal({ node, onClose }: { node: Node; onClose: () => void })
           {idError && <p role="alert" className="text-xs text-destructive">{idError}</p>}
 
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <Segments
-              label="轻运维动作"
-              value={tab}
-              onPick={(next) => { setTab(next); setErrMsg(""); setOkMsg("") }}
-              options={[
-                { key: "inspect", label: "Top 15 进程 & 端口" },
-                { key: "restart", label: "重启容器 / 服务" },
-                { key: "upgrade", label: "升级 Agent" },
-              ]}
-            />
-            {tab === "inspect" && (
-              <Button size="sm" disabled={busy || !identity || !envelopeText.trim() || !node.online} onClick={() => runSigned("inspect_top")}>
-                <RefreshCw className={`size-3.5 ${busy ? "animate-spin" : ""}`} />
-                {procs ? "刷新实时快照" : "签名抓取快照"}
-              </Button>
-            )}
+            <Segments label="轻运维动作" value={tab} onPick={(next) => { setTab(next); setErrMsg(""); setOkMsg("") }} options={[{ key: "inspect", label: "Top 15 进程 & 端口" }, { key: "restart", label: "重启容器 / 服务" }, { key: "upgrade", label: "升级 Agent" }]} />
+            {tab === "inspect" && <Button size="sm" disabled={!canRun} onClick={() => runSigned("inspect_top")}><RefreshCw className={`size-3.5 ${busy ? "animate-spin" : ""}`} />{procs ? "刷新实时快照" : "签名抓取快照"}</Button>}
           </div>
 
-          {!node.online && (
-            <p className="rounded-md bg-near/15 px-3 py-2 text-xs text-near">该节点当前处于离线状态，需等节点重新连接 Hub 后才能下发实时轻运维指令。</p>
-          )}
+          {!node.online && <p className="rounded-md bg-near/15 px-3 py-2 text-xs text-near">该节点当前处于离线状态，需等节点重新连接 Hub 后才能下发实时轻运维指令。</p>}
           {errMsg && <div role="alert" className="rounded-md bg-destructive/10 px-3 py-2.5 text-xs leading-relaxed text-destructive">{errMsg}</div>}
           {okMsg && <div className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2.5 text-xs text-emerald-700 dark:text-emerald-300">{okMsg}</div>}
 
           {tab === "inspect" && (
             <div className="space-y-4">
-              {!procs ? (
-                <div className="rounded-xl border border-dashed py-10 text-center text-xs text-muted-foreground">
-                  点击右上角「签名抓取快照」，实时拉取该节点的 Top 15 高占用进程与 TCP / UDP 监听端口表。
-                </div>
-              ) : (
+              {!procs ? <div className="rounded-xl border border-dashed py-10 text-center text-xs text-muted-foreground">点击右上角「签名抓取快照」，实时拉取该节点的 Top 15 高占用进程与 TCP / UDP 监听端口表。</div> : (
                 <>
                   <div className="space-y-2">
                     <h4 className="text-xs font-medium">Top {orderedProcs.length} 活跃进程（点击表头排序）</h4>
                     <div className="overflow-x-auto rounded-xl border">
                       <Table>
-                        <TableHeader>
-                          <TableRow>
-                            {SORT_HEADERS.map(([col, lbl, cls]) => (
-                              <TableHead key={col} className={cls}>
-                                <button type="button" onClick={() => setSortBy(col)} className="inline-flex items-center gap-1 hover:text-foreground">
-                                  <span>{lbl}</span>
-                                  {sortBy === col && <ArrowDownUp className="size-3" />}
-                                </button>
-                              </TableHead>
-                            ))}
-                          </TableRow>
-                        </TableHeader>
+                        <TableHeader><TableRow>{PROC_COLS.map(([col, lbl, cls]) => <TableHead key={col} className={cls}><button type="button" onClick={() => setSortBy(col)} className="inline-flex items-center gap-1 hover:text-foreground"><span>{lbl}</span>{sortBy === col && <ArrowDownUp className="size-3" />}</button></TableHead>)}</TableRow></TableHeader>
                         <TableBody>
-                          {orderedProcs.map((p) => (
-                            <TableRow key={`${p.pid}-${p.name}`}>
-                              <TableCell className="tnum font-mono text-xs text-muted-foreground">{p.pid}</TableCell>
-                              <TableCell className="font-mono text-xs font-medium">{p.name}</TableCell>
-                              <TableCell className="tnum text-right text-xs">{p.cpu.toFixed(1)}%</TableCell>
-                              <TableCell className="tnum text-right text-xs">{bytes(p.mem)}</TableCell>
-                            </TableRow>
-                          ))}
+                          {orderedProcs.map((p) => <TableRow key={`${p.pid}-${p.name}`}><TableCell className="tnum font-mono text-xs text-muted-foreground">{p.pid}</TableCell><TableCell className="font-mono text-xs font-medium">{p.name}</TableCell><TableCell className="tnum text-right text-xs">{p.cpu.toFixed(1)}%</TableCell><TableCell className="tnum text-right text-xs">{bytes(p.mem)}</TableCell></TableRow>)}
                           {!orderedProcs.length && <TableRow><TableCell colSpan={4} className="py-6 text-center text-xs text-muted-foreground">无进程数据</TableCell></TableRow>}
                         </TableBody>
                       </Table>
@@ -224,23 +124,9 @@ export function OpsModal({ node, onClose }: { node: Node; onClose: () => void })
                     </div>
                     <div className="max-h-60 overflow-y-auto rounded-xl border [scrollbar-gutter:stable]">
                       <Table>
-                        <TableHeader>
-                          <TableRow>
-                            <TableHead className="w-20">协议</TableHead>
-                            <TableHead>监听地址</TableHead>
-                            <TableHead className="w-24">PID</TableHead>
-                            <TableHead>所属进程</TableHead>
-                          </TableRow>
-                        </TableHeader>
+                        <TableHeader><TableRow><TableHead className="w-20">协议</TableHead><TableHead>监听地址</TableHead><TableHead className="w-24">PID</TableHead><TableHead>所属进程</TableHead></TableRow></TableHeader>
                         <TableBody>
-                          {visiblePorts.map((pt, idx) => (
-                            <TableRow key={`${pt.proto}-${pt.local}-${idx}`}>
-                              <TableCell><Badge variant="outline" className="px-1.5 py-0 text-[10px] uppercase">{pt.proto}</Badge></TableCell>
-                              <TableCell className="tnum font-mono text-xs">{pt.local}</TableCell>
-                              <TableCell className="tnum font-mono text-xs text-muted-foreground">{pt.pid || "—"}</TableCell>
-                              <TableCell className="font-mono text-xs">{pt.name || "—"}</TableCell>
-                            </TableRow>
-                          ))}
+                          {visiblePorts.map((pt, idx) => <TableRow key={`${pt.proto}-${pt.local}-${idx}`}><TableCell><Badge variant="outline" className="px-1.5 py-0 text-[10px] uppercase">{pt.proto}</Badge></TableCell><TableCell className="tnum font-mono text-xs">{pt.local}</TableCell><TableCell className="tnum font-mono text-xs text-muted-foreground">{pt.pid || "—"}</TableCell><TableCell className="font-mono text-xs">{pt.name || "—"}</TableCell></TableRow>)}
                           {!visiblePorts.length && <TableRow><TableCell colSpan={4} className="py-6 text-center text-xs text-muted-foreground">没有匹配的监听端口</TableCell></TableRow>}
                         </TableBody>
                       </Table>
@@ -257,11 +143,7 @@ export function OpsModal({ node, onClose }: { node: Node; onClose: () => void })
                 <div className="space-y-1.5">
                   <div className="text-xs text-muted-foreground">点击自动填充节点上已发现的容器或守护服务：</div>
                   <div className="flex flex-wrap gap-1.5">
-                    {discoveredUnits.map((u) => (
-                      <button key={u.label} type="button" onClick={() => { setSvcKind(u.kind); setSvcName(u.name) }} className="rounded-md border bg-background px-2 py-1 font-mono text-xs hover:bg-accent">
-                        {u.label}
-                      </button>
-                    ))}
+                    {discoveredUnits.map((u) => <button key={u.label} type="button" onClick={() => { setSvcKind(u.kind); setSvcName(u.name) }} className="rounded-md border bg-background px-2 py-1 font-mono text-xs hover:bg-accent">{u.label}</button>)}
                   </div>
                 </div>
               )}
@@ -269,33 +151,19 @@ export function OpsModal({ node, onClose }: { node: Node; onClose: () => void })
                 <Field label="服务类型">
                   <Select value={svcKind} onValueChange={(v) => setSvcKind(v as ServiceKind)}>
                     <SelectTrigger className="w-full bg-background"><SelectValue /></SelectTrigger>
-                    <SelectContent position="popper">
-                      <SelectItem value="docker">Docker / Podman 容器</SelectItem>
-                      <SelectItem value="systemd">Linux systemd 服务</SelectItem>
-                      <SelectItem value="win_svc">Windows 系统服务</SelectItem>
-                    </SelectContent>
+                    <SelectContent position="popper"><SelectItem value="docker">Docker / Podman 容器</SelectItem><SelectItem value="systemd">Linux systemd 服务</SelectItem><SelectItem value="win_svc">Windows 系统服务</SelectItem></SelectContent>
                   </Select>
                 </Field>
-                <Field
-                  label="容器或服务名称"
-                  hint={svcKind === "docker" ? "例如 nginx-proxy（发送 docker:nginx-proxy）" : svcKind === "systemd" ? "例如 nginx 或 xray（发送 systemd:nginx）" : "例如 Spooler（发送 win_svc:Spooler）"}
-                >
+                <Field label="容器或服务名称" hint={svcKind === "docker" ? "例如 nginx-proxy（发送 docker:nginx-proxy）" : svcKind === "systemd" ? "例如 nginx 或 xray（发送 systemd:nginx）" : "例如 Spooler（发送 win_svc:Spooler）"}>
                   <Input value={svcName} onChange={(e) => setSvcName(e.target.value)} spellCheck={false} placeholder={svcKind === "docker" ? "nginx-proxy" : svcKind === "systemd" ? "nginx" : "Spooler"} className="bg-background font-mono text-xs" />
                 </Field>
               </div>
               <div>
-                <Button
-                  size="sm"
-                  disabled={busy || !identity || !envelopeText.trim() || !node.online || !svcName.trim()}
-                  onClick={() => {
-                    const clean = svcName.trim()
-                    if (!SAFE_UNIT_RE.test(clean)) return void toast.error("名称只能包含字母、数字、点、下划线、@ 或连字符")
-                    void runSigned("restart_unit", `${svcKind}:${clean}`)
-                  }}
-                >
-                  <RotateCcw className={`size-3.5 ${busy ? "animate-spin" : ""}`} />
-                  {busy ? "正在签名并重启…" : `Ed25519 签名重启 ${svcKind}:${svcName.trim() || "..."}`}
-                </Button>
+                <Button size="sm" disabled={!canRun || !svcName.trim()} onClick={() => {
+                  const clean = svcName.trim()
+                  if (!UNIT_RE.test(clean)) return void toast.error("名称只能包含字母、数字、点、下划线、@ 或连字符")
+                  void runSigned("restart_unit", `${svcKind}:${clean}`)
+                }}><RotateCcw className={`size-3.5 ${busy ? "animate-spin" : ""}`} />{busy ? "正在签名并重启…" : `Ed25519 签名重启 ${svcKind}:${svcName.trim() || "..."}`}</Button>
               </div>
             </div>
           )}
@@ -310,70 +178,38 @@ export function OpsModal({ node, onClose }: { node: Node; onClose: () => void })
                 <Input value={targetVer} onChange={(e) => setTargetVer(e.target.value)} placeholder="留空默认最新签名版（如 5.7.0）" className="bg-background font-mono text-xs" />
               </Field>
               <div>
-                <Button size="sm" disabled={busy || !identity || !envelopeText.trim() || !node.online} onClick={() => runSigned("upgrade_agent", targetVer.trim().replace(/^v/i, ""))}>
-                  <RefreshCw className={`size-3.5 ${busy ? "animate-spin" : ""}`} />
-                  {busy ? "正在下发并校验签名升级…" : "Ed25519 签名远程自升级"}
+                <Button size="sm" disabled={!canRun} onClick={() => runSigned("upgrade_agent", cleanVer(targetVer))}>
+                  <RefreshCw className={`size-3.5 ${busy ? "animate-spin" : ""}`} />{busy ? "正在下发并校验签名升级…" : "Ed25519 签名远程自升级"}
                 </Button>
               </div>
             </div>
           )}
         </div>
-
-        <DialogFooter className="border-t pt-3">
-          <Button type="button" variant="ghost" onClick={onClose}>关闭</Button>
-        </DialogFooter>
+        <DialogFooter className="border-t pt-3"><Button type="button" variant="ghost" onClick={onClose}>关闭</Button></DialogFooter>
       </DialogContent>
     </Dialog>
   )
 }
 
-interface UpgradeStatus {
-  status: "idle" | "queued" | "running" | "ok" | "error"
-  message: string
-}
+interface UpgradeStatus { status: "idle" | "queued" | "running" | "ok" | "error"; message: string }
 
-function parseEnvelopeBatch(raw: string): SignedOpsEnvelope[] | null {
-  try {
-    const val = JSON.parse(raw) as SignedOpsEnvelope | SignedOpsEnvelope[]
-    return Array.isArray(val) ? val : [val]
-  } catch {
-    try {
-      return raw.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).map((line) => JSON.parse(line) as SignedOpsEnvelope)
-    } catch {
-      return null
-    }
-  }
+function parseBatchEnvelopes(raw: string): SignedOpsEnvelope[] | null {
+  try { const v = JSON.parse(raw) as SignedOpsEnvelope | SignedOpsEnvelope[]; return Array.isArray(v) ? v : [v] }
+  catch { try { return raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((l) => JSON.parse(l) as SignedOpsEnvelope) } catch { return null } }
 }
 
 export function BatchOpsUpgradeModal({ nodes, onClose, onDone }: { nodes: Node[]; onClose: () => void; onDone: () => void }) {
-  const [identities, setIdentities] = useState<Record<number, OpsIdentity | null>>({})
-  const [probing, setProbing] = useState(true)
-  const [batchText, setBatchText] = useState("")
-  const [executing, setExecuting] = useState(false)
-  const [rowStates, setRowStates] = useState<Record<number, UpgradeStatus>>({})
-
+  const [identities, setIdentities] = useState<Record<number, OpsIdentity | null>>({}), [probing, setProbing] = useState(true)
+  const [batchText, setBatchText] = useState(""), [executing, setExecuting] = useState(false), [rowStates, setRowStates] = useState<Record<number, UpgradeStatus>>({})
   const keySig = useMemo(() => nodes.map((n) => `${n.id}:${n.online ? 1 : 0}`).join(","), [nodes])
 
   useEffect(() => {
     let alive = true
-    const entries = keySig.split(",").filter(Boolean).map((s) => {
-      const [idText, flag] = s.split(":")
-      return { id: Number(idText), online: flag === "1" }
-    })
-    Promise.all(
-      entries.map(async (item) => {
-        if (!item.online) return [item.id, null] as const
-        try {
-          return [item.id, await api<OpsIdentity>(`/nodes/${item.id}/ops`)] as const
-        } catch {
-          return [item.id, null] as const
-        }
-      }),
-    ).then((pairs) => {
-      if (!alive) return
-      setIdentities(Object.fromEntries(pairs))
-      setProbing(false)
-    })
+    const entries = keySig.split(",").filter(Boolean).map((s) => { const [id, flag] = s.split(":"); return { id: Number(id), online: flag === "1" } })
+    Promise.all(entries.map(async (e) => {
+      if (!e.online) return [e.id, null] as const
+      try { return [e.id, await api<OpsIdentity>(`/nodes/${e.id}/ops`)] as const } catch { return [e.id, null] as const }
+    })).then((pairs) => { if (alive) { setIdentities(Object.fromEntries(pairs)); setProbing(false) } })
     return () => { alive = false }
   }, [keySig])
 
@@ -382,50 +218,35 @@ export function BatchOpsUpgradeModal({ nodes, onClose, onDone }: { nodes: Node[]
   async function executeBatch() {
     const raw = batchText.trim()
     if (!raw) return void toast.error("请粘贴每台节点对应的本地 Ed25519 签名 JSON（支持 JSON 数组、单对象或每行一条 JSON）")
-    const envelopes = parseEnvelopeBatch(raw)
+    const envelopes = parseBatchEnvelopes(raw)
     if (!envelopes) return void toast.error("签名 JSON 解析失败：请粘贴 JSON 数组、单个签名对象或每行一条完整签名对象")
-
     const matched = new Map<number, { node: Node; env: SignedOpsEnvelope }>()
     for (const env of envelopes) {
       try {
         const body = await verifyOpsEnvelope(env)
         if (body.v !== 2 || body.action !== "upgrade_agent") continue
-        const found = readyNodes.find((n) => {
-          const id = identities[n.id]
-          return id && id.node === body.node && id.deployment === body.deployment
-        })
-        if (found) matched.set(found.id, { node: found, env })
-      } catch { /* skip invalid entries */ }
+        const hit = readyNodes.find((n) => identities[n.id]?.node === body.node && identities[n.id]?.deployment === body.deployment)
+        if (hit) matched.set(hit.id, { node: hit, env })
+      } catch { /* ignore invalid entries */ }
     }
-
     const jobs = [...matched.values()]
     if (!jobs.length) return void toast.error("未找到与已选节点匹配的 upgrade_agent 有效 Ed25519 签名请求")
 
     setExecuting(true)
     setRowStates(Object.fromEntries(jobs.map((j) => [j.node.id, { status: "queued", message: "等待灰度批次…" }])))
-
-    let cursor = 0
-    let succeeded = 0
-    const runWorker = async () => {
+    let cursor = 0, succeeded = 0
+    const worker = async () => {
       while (cursor < jobs.length) {
         const job = jobs[cursor++]
-        setRowStates((prev) => ({ ...prev, [job.node.id]: { status: "running", message: "校验签名并下载中…" } }))
+        setRowStates((p) => ({ ...p, [job.node.id]: { status: "running", message: "校验签名并下载中…" } }))
         try {
           const resp = await api<OpsExecResponse>(`/nodes/${job.node.id}/ops`, { method: "POST", body: JSON.stringify(job.env) })
-          if (resp.ok) {
-            succeeded++
-            setRowStates((prev) => ({ ...prev, [job.node.id]: { status: "ok", message: resp.data?.message || "升级指令已生效" } }))
-          } else {
-            const msg = resp.status === "unknown" ? "执行结果未知，请保留原签名稍后重试查询" : resp.error || "节点拒绝升级"
-            setRowStates((prev) => ({ ...prev, [job.node.id]: { status: "error", message: msg } }))
-          }
-        } catch (err) {
-          setRowStates((prev) => ({ ...prev, [job.node.id]: { status: "error", message: (err as Error).message } }))
-        }
+          if (resp.ok) { succeeded++; setRowStates((p) => ({ ...p, [job.node.id]: { status: "ok", message: resp.data?.message || "升级指令已生效" } })) }
+          else setRowStates((p) => ({ ...p, [job.node.id]: { status: "error", message: resp.status === "unknown" ? "执行结果未知，请保留原签名稍后重试查询" : resp.error || "节点拒绝升级" } }))
+        } catch (err) { setRowStates((p) => ({ ...p, [job.node.id]: { status: "error", message: (err as Error).message } })) }
       }
     }
-
-    await Promise.all(Array.from({ length: Math.min(2, jobs.length) }, runWorker))
+    await Promise.all(Array.from({ length: Math.min(2, jobs.length) }, worker))
     setExecuting(false)
     if (succeeded === 0) toast.error(`灰度滚动升级失败：0 / ${jobs.length} 台成功`)
     else if (succeeded < jobs.length) toast.warning(`灰度滚动升级部分完成：成功 ${succeeded} / ${jobs.length} 台`)
@@ -440,54 +261,33 @@ export function BatchOpsUpgradeModal({ nodes, onClose, onDone }: { nodes: Node[]
           <DialogTitle>灰度滚动升级 Agent（Ed25519 零信任双重校验）</DialogTitle>
           <DialogDescription>已选中 {nodes.length} 台节点，每次并发 2 台滚动升级。每台 Agent 会独立校验管理员签名与内置 Release 公钥后原子替换重启。</DialogDescription>
         </DialogHeader>
-
         <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1 text-xs">
           <div className="divide-y rounded-lg border">
             {nodes.map((node) => {
-              const id = identities[node.id]
-              const st = rowStates[node.id]
+              const id = identities[node.id], st = rowStates[node.id]
               return (
                 <div key={node.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="font-medium text-foreground">{nameText(node.name)}</span>
-                      <span className="tnum text-[11px] text-muted-foreground">{node.agent_version ? `v${node.agent_version}` : "未知版本"}</span>
-                    </div>
+                    <div className="flex items-center gap-2"><span className="font-medium text-foreground">{nameText(node.name)}</span><span className="tnum text-[11px] text-muted-foreground">{node.agent_version ? `v${node.agent_version}` : "未知版本"}</span></div>
                     {st?.message && <p className={`mt-0.5 text-[11px] ${st.status === "error" ? "text-destructive" : "text-muted-foreground"}`}>{st.message}</p>}
                   </div>
                   <div className="shrink-0">
-                    {st ? (
-                      <StatusPill tone={st.status === "ok" ? "ok" : st.status === "error" ? "crit" : "info"}>
-                        {st.status === "queued" ? "排队中" : st.status === "running" ? "升级中…" : st.status === "ok" ? "已完成" : "失败"}
-                      </StatusPill>
-                    ) : probing ? (
-                      <Badge variant="outline" className="text-[10px]">检测中…</Badge>
-                    ) : !node.online ? (
-                      <Badge variant="secondary" className="text-[10px]">离线</Badge>
-                    ) : id ? (
-                      <StatusPill tone="ok">就绪</StatusPill>
-                    ) : (
-                      <Badge variant="secondary" className="text-[10px]">未配签名公钥</Badge>
-                    )}
+                    {st ? <StatusPill tone={st.status === "ok" ? "ok" : st.status === "error" ? "crit" : "info"}>{st.status === "queued" ? "排队中" : st.status === "running" ? "升级中…" : st.status === "ok" ? "已完成" : "失败"}</StatusPill>
+                      : probing ? <Badge variant="outline" className="text-[10px]">检测中…</Badge>
+                      : !node.online ? <Badge variant="secondary" className="text-[10px]">离线</Badge>
+                      : id ? <StatusPill tone="ok">就绪</StatusPill> : <Badge variant="secondary" className="text-[10px]">未配签名公钥</Badge>}
                   </div>
                 </div>
               )
             })}
           </div>
-          <Field
-            label={`粘贴本地批量签名的 upgrade_agent JSON（${readyNodes.length} 台就绪）`}
-            hint="支持 JSON 数组 [...] 或每行一条由 monitor-agent ops-sign ... upgrade_agent 生成的签名 JSON；系统会自动按节点标识精确匹配。"
-          >
+          <Field label={`粘贴本地批量签名的 upgrade_agent JSON（${readyNodes.length} 台就绪）`} hint="支持 JSON 数组 [...] 或每行一条由 monitor-agent ops-sign ... upgrade_agent 生成的签名 JSON；系统会自动按节点标识精确匹配。">
             <textarea rows={5} className={TEXTAREA} placeholder='[{"payload_b64":"...","sig_b64":"...","pubkey_b64":"..."}]' value={batchText} onChange={(e) => setBatchText(e.target.value)} />
           </Field>
         </div>
-
         <DialogFooter className="border-t pt-3">
           <Button type="button" variant="ghost" disabled={executing} onClick={onClose}>关闭</Button>
-          <Button type="button" disabled={executing || probing || !readyNodes.length || !batchText.trim()} onClick={executeBatch}>
-            <RefreshCw className={`size-3.5 ${executing ? "animate-spin" : ""}`} />
-            {executing ? "灰度升级执行中…" : "开始并发灰度升级 (×2)"}
-          </Button>
+          <Button type="button" disabled={executing || probing || !readyNodes.length || !batchText.trim()} onClick={executeBatch}><RefreshCw className={`size-3.5 ${executing ? "animate-spin" : ""}`} />{executing ? "灰度升级执行中…" : "开始并发灰度升级 (×2)"}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

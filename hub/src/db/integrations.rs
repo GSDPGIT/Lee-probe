@@ -64,18 +64,8 @@ impl Db {
         }
         let id = next_id(tx, "domain_watch")?;
         tx.execute(
-            "INSERT INTO domain_watch (id, name, domain, port, expect_dns, interval_secs, alert_days, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
-                id,
-                input.name,
-                input.domain,
-                i64::from(input.port),
-                input.expect_dns,
-                input.interval_secs,
-                input.alert_days,
-                Utc::now().timestamp(),
-            ],
+            "INSERT INTO domain_watch (id, name, domain, port, expect_dns, interval_secs, alert_days, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![id, input.name, input.domain, i64::from(input.port), input.expect_dns, input.interval_secs, input.alert_days, Utc::now().timestamp()],
         )?;
         Ok(id)
     }
@@ -86,41 +76,20 @@ impl Db {
 
     pub(crate) fn update_domain_watch_in(tx: &Connection, id: i64, input: &DomainWatchInput) -> Result<bool> {
         let changed = tx.execute(
-            "UPDATE domain_watch
-             SET domain_days = CASE WHEN domain = ?3 THEN domain_days ELSE NULL END,
-                 cert_days = CASE WHEN domain = ?3 AND port = ?4 THEN cert_days ELSE NULL END,
-                 last_check_at = CASE WHEN domain = ?3 AND port = ?4 AND expect_dns = ?5 THEN last_check_at ELSE 0 END,
-                 name = ?2, domain = ?3, port = ?4, expect_dns = ?5, interval_secs = ?6, alert_days = ?7
-             WHERE id = ?1",
-            params![
-                id,
-                input.name,
-                input.domain,
-                i64::from(input.port),
-                input.expect_dns,
-                input.interval_secs,
-                input.alert_days,
-            ],
+            "UPDATE domain_watch SET domain_days = CASE WHEN domain = ?3 THEN domain_days ELSE NULL END, \
+             cert_days = CASE WHEN domain = ?3 AND port = ?4 THEN cert_days ELSE NULL END, \
+             last_check_at = CASE WHEN domain = ?3 AND port = ?4 AND expect_dns = ?5 THEN last_check_at ELSE 0 END, \
+             name = ?2, domain = ?3, port = ?4, expect_dns = ?5, interval_secs = ?6, alert_days = ?7 WHERE id = ?1",
+            params![id, input.name, input.domain, i64::from(input.port), input.expect_dns, input.interval_secs, input.alert_days],
         )?;
         Ok(changed > 0)
     }
 
     pub fn save_domain_watch_result(&self, id: i64, res: &DomainWatchCheckResult) -> Result<bool> {
         let changed = self.conn().execute(
-            "UPDATE domain_watch
-             SET domain_days = COALESCE(?2, domain_days), cert_days = ?3, chain_ok = ?4,
-                 dns_ok = ?5, resolved_ips = ?6, last_error = ?7, last_check_at = ?8
-             WHERE id = ?1",
-            params![
-                id,
-                res.domain_days,
-                res.cert_days,
-                i64::from(res.chain_ok),
-                i64::from(res.dns_ok),
-                res.resolved_ips,
-                res.last_error,
-                res.checked_at,
-            ],
+            "UPDATE domain_watch SET domain_days = COALESCE(?2, domain_days), cert_days = ?3, chain_ok = ?4, \
+             dns_ok = ?5, resolved_ips = ?6, last_error = ?7, last_check_at = ?8 WHERE id = ?1",
+            params![id, res.domain_days, res.cert_days, i64::from(res.chain_ok), i64::from(res.dns_ok), res.resolved_ips, res.last_error, res.checked_at],
         )?;
         Ok(changed > 0)
     }
@@ -170,25 +139,9 @@ impl Db {
         }
         let id = next_id(tx, "push_monitor")?;
         tx.execute(
-            "INSERT INTO push_monitor
-               (id, name, token_hash, token_enc, group_name, interval_secs, grace_secs, notify,
-                created_at, public, node_id, chain, alert_after)
+            "INSERT INTO push_monitor (id, name, token_hash, token_enc, group_name, interval_secs, grace_secs, notify, created_at, public, node_id, chain, alert_after) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-            params![
-                id,
-                input.name,
-                digest,
-                sealed,
-                input.group_name,
-                input.interval_secs,
-                input.grace_secs,
-                i64::from(input.notify),
-                Utc::now().timestamp(),
-                i64::from(input.public),
-                input.node_id,
-                input.chain,
-                input.alert_after.clamp(1, 20),
-            ],
+            params![id, input.name, digest, sealed, input.group_name, input.interval_secs, input.grace_secs, i64::from(input.notify), Utc::now().timestamp(), i64::from(input.public), input.node_id, input.chain, input.alert_after.clamp(1, 20)],
         )?;
         Ok((id, token))
     }
@@ -199,22 +152,8 @@ impl Db {
 
     pub(crate) fn update_push_monitor_in(tx: &Connection, id: i64, input: &PushMonitorInput) -> Result<bool> {
         let changed = tx.execute(
-            "UPDATE push_monitor
-             SET name = ?2, group_name = ?3, interval_secs = ?4, grace_secs = ?5, notify = ?6,
-                 public = ?7, node_id = ?8, chain = ?9, alert_after = ?10
-             WHERE id = ?1",
-            params![
-                id,
-                input.name,
-                input.group_name,
-                input.interval_secs,
-                input.grace_secs,
-                i64::from(input.notify),
-                i64::from(input.public),
-                input.node_id,
-                input.chain,
-                input.alert_after.clamp(1, 20),
-            ],
+            "UPDATE push_monitor SET name = ?2, group_name = ?3, interval_secs = ?4, grace_secs = ?5, notify = ?6, public = ?7, node_id = ?8, chain = ?9, alert_after = ?10 WHERE id = ?1",
+            params![id, input.name, input.group_name, input.interval_secs, input.grace_secs, i64::from(input.notify), i64::from(input.public), input.node_id, input.chain, input.alert_after.clamp(1, 20)],
         )?;
         Ok(changed > 0)
     }
@@ -397,25 +336,12 @@ impl Db {
                 .collect();
 
             out.push(json!({
-                "id": m.id,
-                "name": m.name,
-                "group_name": m.group_name,
-                "node_id": visible_node_id,
-                "chain": m.chain,
-                "interval_secs": m.interval_secs,
-                "grace_secs": m.grace_secs,
-                "last_push_at": m.last_push_at,
-                "last_status": m.last_status,
-                "last_ping_ms": m.last_ping_ms,
-                "last_msg": m.last_msg,
-                "down_since": m.down_since,
-                "fail_streak": m.fail_streak,
-                "alert_after": m.alert_after,
-                "stale": stale,
-                "fail_rate_1h": fail_rate_1h,
-                "avg_ms_1h": avg_ms_1h,
-                "p99_ms_1h": p99_ms_1h,
-                "samples": samples,
+                "id": m.id, "name": m.name, "group_name": m.group_name, "node_id": visible_node_id,
+                "chain": m.chain, "interval_secs": m.interval_secs, "grace_secs": m.grace_secs,
+                "last_push_at": m.last_push_at, "last_status": m.last_status, "last_ping_ms": m.last_ping_ms,
+                "last_msg": m.last_msg, "down_since": m.down_since, "fail_streak": m.fail_streak,
+                "alert_after": m.alert_after, "stale": stale, "fail_rate_1h": fail_rate_1h,
+                "avg_ms_1h": avg_ms_1h, "p99_ms_1h": p99_ms_1h, "samples": samples,
             }));
         }
         Ok(out)

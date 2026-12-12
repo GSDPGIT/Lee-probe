@@ -83,62 +83,34 @@ struct TrafficRowState {
 fn load_or_heal_traffic_state(conn: &Connection, node_id: i64) -> Result<TrafficRowState> {
     let found = conn
         .prepare_cached(
-            "SELECT t.boot_id, t.last_rx, t.last_tx, t.total_rx, t.total_tx, t.month_rx, t.month_tx,
-                    t.month_start, t.day_rx, t.day_tx, t.day_start, n.traffic_reset_day, n.last_seen,
-                    n.traffic_reset_time, n.billing_timezone,
-                    (SELECT value FROM setting WHERE key = 'timezone')
+            "SELECT t.boot_id, t.last_rx, t.last_tx, t.total_rx, t.total_tx, t.month_rx, t.month_tx, \
+             t.month_start, t.day_rx, t.day_tx, t.day_start, n.traffic_reset_day, n.last_seen, \
+             n.traffic_reset_time, n.billing_timezone, (SELECT value FROM setting WHERE key = 'timezone') \
              FROM traffic t JOIN node n ON n.id = t.node_id WHERE t.node_id = ?1",
         )?
         .query_row([node_id], |r| {
             Ok(TrafficRowState {
-                prev_boot: r.get(0)?,
-                last_rx: r.get(1)?,
-                last_tx: r.get(2)?,
-                total_rx: r.get(3)?,
-                total_tx: r.get(4)?,
-                month_rx: r.get(5)?,
-                month_tx: r.get(6)?,
-                month_start: r.get(7)?,
-                day_rx: r.get(8)?,
-                day_tx: r.get(9)?,
-                day_start: r.get(10)?,
-                reset_day: r.get(11)?,
-                last_seen: r.get(12)?,
-                reset_time: r.get(13)?,
-                billing_tz: r.get(14)?,
-                hub_tz: r.get(15)?,
+                prev_boot: r.get(0)?, last_rx: r.get(1)?, last_tx: r.get(2)?,
+                total_rx: r.get(3)?, total_tx: r.get(4)?, month_rx: r.get(5)?, month_tx: r.get(6)?,
+                month_start: r.get(7)?, day_rx: r.get(8)?, day_tx: r.get(9)?, day_start: r.get(10)?,
+                reset_day: r.get(11)?, last_seen: r.get(12)?, reset_time: r.get(13)?,
+                billing_tz: r.get(14)?, hub_tz: r.get(15)?,
             })
         })
         .optional()?;
-    if let Some(state) = found {
-        return Ok(state);
-    }
+    if let Some(state) = found { return Ok(state); }
     let (reset_day, last_seen, reset_time, billing_tz, hub_tz) = conn
         .prepare_cached(
-            "SELECT n.traffic_reset_day, n.last_seen, n.traffic_reset_time, n.billing_timezone,
-                    (SELECT value FROM setting WHERE key = 'timezone')
-             FROM node n WHERE n.id = ?1",
+            "SELECT n.traffic_reset_day, n.last_seen, n.traffic_reset_time, n.billing_timezone, \
+             (SELECT value FROM setting WHERE key = 'timezone') FROM node n WHERE n.id = ?1",
         )?
         .query_row([node_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
     conn.prepare_cached("INSERT OR IGNORE INTO traffic (node_id) VALUES (?1)")?.execute([node_id])?;
     warn!("node {node_id}: healed missing traffic row");
     Ok(TrafficRowState {
-        prev_boot: String::new(),
-        last_rx: 0,
-        last_tx: 0,
-        total_rx: 0,
-        total_tx: 0,
-        month_rx: 0,
-        month_tx: 0,
-        month_start: String::new(),
-        day_rx: 0,
-        day_tx: 0,
-        day_start: String::new(),
-        reset_day,
-        last_seen,
-        reset_time,
-        billing_tz,
-        hub_tz,
+        prev_boot: String::new(), last_rx: 0, last_tx: 0, total_rx: 0, total_tx: 0,
+        month_rx: 0, month_tx: 0, month_start: String::new(), day_rx: 0, day_tx: 0,
+        day_start: String::new(), reset_day, last_seen, reset_time, billing_tz, hub_tz,
     })
 }
 
@@ -195,33 +167,16 @@ impl Db {
         }
         let id = next_id(tx, "node")?;
         tx.execute(
-            "INSERT INTO node (id, name, token, sort, public, price, currency, billing_cycle,
-                               expires_at, remark, traffic_limit, traffic_mode, traffic_reset_day,
-                               created_at, group_name, traffic_reset_time, billing_timezone,
-                               traffic_base, mute_until, token_hash, watch_targets, probe_extra)
-             VALUES (?1, ?2, ?3, (SELECT COALESCE(MIN(sort), 1) - 1 FROM node), ?4, ?5, ?6, ?7,
-                     ?8, ?9, ?10, ?11, ?12, ?13, '', ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+            "INSERT INTO node (id, name, token, sort, public, price, currency, billing_cycle, \
+             expires_at, remark, traffic_limit, traffic_mode, traffic_reset_day, created_at, group_name, \
+             traffic_reset_time, billing_timezone, traffic_base, mute_until, token_hash, watch_targets, probe_extra) \
+             VALUES (?1, ?2, ?3, (SELECT COALESCE(MIN(sort), 1) - 1 FROM node), ?4, ?5, ?6, ?7, \
+             ?8, ?9, ?10, ?11, ?12, ?13, '', ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
             params![
-                id,
-                node.name,
-                sealed,
-                node.public,
-                node.price,
-                node.currency,
-                node.billing_cycle,
-                node.expires_at,
-                node.remark,
-                node.traffic_limit,
-                node.traffic_mode,
-                node.traffic_reset_day,
-                Utc::now().timestamp(),
-                node.traffic_reset_time,
-                node.billing_timezone,
-                node.traffic_base,
-                node.mute_until,
-                digest,
-                node.watch_targets,
-                node.probe_extra,
+                id, node.name, sealed, node.public, node.price, node.currency, node.billing_cycle,
+                node.expires_at, node.remark, node.traffic_limit, node.traffic_mode, node.traffic_reset_day,
+                Utc::now().timestamp(), node.traffic_reset_time, node.billing_timezone, node.traffic_base,
+                node.mute_until, digest, node.watch_targets, node.probe_extra,
             ],
         )?;
         if !node.group.is_empty() {
@@ -314,56 +269,27 @@ impl Db {
             Self::cluster_into_group(tx, ids, group)?;
         }
         let mut stmt = tx.prepare(
-            "UPDATE node SET name = COALESCE(?2, name), public = COALESCE(?3, public),
-                             price = COALESCE(?4, price), currency = COALESCE(?5, currency),
-                             billing_cycle = COALESCE(?6, billing_cycle),
-                             expires_at = CASE WHEN ?7 THEN ?8 ELSE expires_at END,
-                             remark = COALESCE(?9, remark), traffic_limit = COALESCE(?10, traffic_limit),
-                             traffic_mode = COALESCE(?11, traffic_mode),
-                             traffic_reset_day = COALESCE(?12, traffic_reset_day),
-                             notify = COALESCE(?13, notify), country_pin = COALESCE(?14, country_pin),
-                             ipv4_pin = COALESCE(?15, ipv4_pin), ipv6_pin = COALESCE(?16, ipv6_pin),
-                             group_name = COALESCE(?17, group_name),
-                             public_remark = COALESCE(?18, public_remark),
-                             traffic_reset_time = COALESCE(?19, traffic_reset_time),
-                             billing_timezone = COALESCE(?20, billing_timezone),
-                             traffic_base = COALESCE(?21, traffic_base),
-                             mute_until = COALESCE(?22, mute_until),
-                             watch_targets = COALESCE(?23, watch_targets),
-                             probe_extra = COALESCE(?24, probe_extra)
-             WHERE id = ?1",
+            "UPDATE node SET name = COALESCE(?2, name), public = COALESCE(?3, public), \
+             price = COALESCE(?4, price), currency = COALESCE(?5, currency), billing_cycle = COALESCE(?6, billing_cycle), \
+             expires_at = CASE WHEN ?7 THEN ?8 ELSE expires_at END, remark = COALESCE(?9, remark), \
+             traffic_limit = COALESCE(?10, traffic_limit), traffic_mode = COALESCE(?11, traffic_mode), \
+             traffic_reset_day = COALESCE(?12, traffic_reset_day), notify = COALESCE(?13, notify), \
+             country_pin = COALESCE(?14, country_pin), ipv4_pin = COALESCE(?15, ipv4_pin), ipv6_pin = COALESCE(?16, ipv6_pin), \
+             group_name = COALESCE(?17, group_name), public_remark = COALESCE(?18, public_remark), \
+             traffic_reset_time = COALESCE(?19, traffic_reset_time), billing_timezone = COALESCE(?20, billing_timezone), \
+             traffic_base = COALESCE(?21, traffic_base), mute_until = COALESCE(?22, mute_until), \
+             watch_targets = COALESCE(?23, watch_targets), probe_extra = COALESCE(?24, probe_extra) WHERE id = ?1",
         )?;
         let expiry_val = patch.expires_at.as_ref().and_then(|inner| inner.as_deref());
         for &id in ids {
             let changed = stmt.execute(params![
-                id,
-                patch.name,
-                patch.public,
-                patch.price,
-                patch.currency,
-                patch.billing_cycle,
-                patch.expires_at.is_some(),
-                expiry_val,
-                patch.remark,
-                patch.traffic_limit,
-                patch.traffic_mode,
-                patch.traffic_reset_day,
-                patch.notify,
-                patch.country_pin,
-                patch.ipv4_pin,
-                patch.ipv6_pin,
-                patch.group,
-                patch.public_remark,
-                patch.traffic_reset_time,
-                patch.billing_timezone,
-                patch.traffic_base,
-                patch.mute_until,
-                patch.watch_targets,
-                patch.probe_extra,
+                id, patch.name, patch.public, patch.price, patch.currency, patch.billing_cycle,
+                patch.expires_at.is_some(), expiry_val, patch.remark, patch.traffic_limit, patch.traffic_mode,
+                patch.traffic_reset_day, patch.notify, patch.country_pin, patch.ipv4_pin, patch.ipv6_pin,
+                patch.group, patch.public_remark, patch.traffic_reset_time, patch.billing_timezone,
+                patch.traffic_base, patch.mute_until, patch.watch_targets, patch.probe_extra,
             ])?;
-            if changed == 0 {
-                return Ok(false);
-            }
+            if changed == 0 { return Ok(false); }
         }
         Ok(true)
     }
@@ -501,32 +427,15 @@ impl Db {
         let num = |k: &str| facts.get(k).and_then(Value::as_i64).unwrap_or(0);
         let conn = self.conn();
         conn.execute(
-            "UPDATE node SET hostname = ?2, os = ?3, kernel = ?4, arch = ?5, virt = ?6,
-                             cpu_name = ?7, cpu_cores = ?8, agent_version = ?9, ip = ?10,
-                             ipv4 = ?11, ipv6 = ?12, country_ip = ?13,
-                             country = CASE WHEN country_ip = ?13 THEN country
-                                            WHEN country_prev_ip = ?13 THEN country_prev
-                                            ELSE '' END,
-                             ip_rir_country = CASE WHEN country_ip = ?13 THEN ip_rir_country ELSE '' END,
-                             country_prev_ip = CASE WHEN country_ip = ?13 OR country = '' THEN country_prev_ip
-                                                    ELSE country_ip END,
-                             country_prev = CASE WHEN country_ip = ?13 OR country = '' THEN country_prev
-                                                 ELSE country END
-             WHERE id = ?1",
+            "UPDATE node SET hostname = ?2, os = ?3, kernel = ?4, arch = ?5, virt = ?6, \
+             cpu_name = ?7, cpu_cores = ?8, agent_version = ?9, ip = ?10, ipv4 = ?11, ipv6 = ?12, country_ip = ?13, \
+             country = CASE WHEN country_ip = ?13 THEN country WHEN country_prev_ip = ?13 THEN country_prev ELSE '' END, \
+             ip_rir_country = CASE WHEN country_ip = ?13 THEN ip_rir_country ELSE '' END, \
+             country_prev_ip = CASE WHEN country_ip = ?13 OR country = '' THEN country_prev_ip ELSE country_ip END, \
+             country_prev = CASE WHEN country_ip = ?13 OR country = '' THEN country_prev ELSE country END WHERE id = ?1",
             params![
-                id,
-                text("hostname"),
-                text("os"),
-                text("kernel"),
-                text("arch"),
-                text("virt"),
-                text("cpu_name"),
-                num("cpu_cores"),
-                text("agent_version"),
-                ip,
-                text("ipv4"),
-                text("ipv6"),
-                source,
+                id, text("hostname"), text("os"), text("kernel"), text("arch"), text("virt"),
+                text("cpu_name"), num("cpu_cores"), text("agent_version"), ip, text("ipv4"), text("ipv6"), source,
             ],
         )?;
         let empty: bool = conn.query_row("SELECT country = '' FROM node WHERE id = ?1", [id], |r| r.get(0))?;

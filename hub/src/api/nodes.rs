@@ -356,52 +356,18 @@ pub async fn close_register(_: Admin, State(app): State<Shared>) -> Response {
 }
 
 fn is_mute_only(patch: &NodePatch) -> bool {
-    let NodePatch {
-        name,
-        public,
-        price,
-        currency,
-        billing_cycle,
-        expires_at,
-        remark,
-        public_remark,
-        traffic_limit,
-        traffic_base,
-        traffic_mode,
-        traffic_reset_day,
-        traffic_reset_time,
-        billing_timezone,
-        notify,
-        country_pin,
-        ipv4_pin,
-        ipv6_pin,
-        group,
-        mute_until,
-        watch_targets,
-        probe_extra,
-    } = patch;
-    mute_until.is_some()
-        && name.is_none()
-        && public.is_none()
-        && price.is_none()
-        && currency.is_none()
-        && billing_cycle.is_none()
-        && expires_at.is_none()
-        && remark.is_none()
-        && public_remark.is_none()
-        && traffic_limit.is_none()
-        && traffic_base.is_none()
-        && traffic_mode.is_none()
-        && traffic_reset_day.is_none()
-        && traffic_reset_time.is_none()
-        && billing_timezone.is_none()
-        && notify.is_none()
-        && country_pin.is_none()
-        && ipv4_pin.is_none()
-        && ipv6_pin.is_none()
-        && group.is_none()
-        && watch_targets.is_none()
-        && probe_extra.is_none()
+    matches!(
+        patch,
+        NodePatch {
+            mute_until: Some(_),
+            name: None, public: None, price: None, currency: None, billing_cycle: None,
+            expires_at: None, remark: None, public_remark: None, traffic_limit: None,
+            traffic_base: None, traffic_mode: None, traffic_reset_day: None,
+            traffic_reset_time: None, billing_timezone: None, notify: None,
+            country_pin: None, ipv4_pin: None, ipv6_pin: None, group: None,
+            watch_targets: None, probe_extra: None,
+        }
+    )
 }
 
 pub async fn update_node_as(
@@ -486,38 +452,31 @@ pub async fn update_nodes(
     }
 }
 
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct BatchFields {
+    public: Option<bool>,
+    group: Option<String>,
+    notify: Option<bool>,
+    billing_cycle: Option<String>,
+    currency: Option<String>,
+    price: Option<f64>,
+    traffic_limit: Option<i64>,
+    traffic_mode: Option<String>,
+    traffic_reset_day: Option<u32>,
+    traffic_base: Option<u32>,
+    mute_until: Option<i64>,
+    watch_targets: Option<String>,
+    probe_extra: Option<i64>,
+    task_ids: Vec<i64>,
+}
+
 #[derive(Deserialize)]
 pub struct BatchActionRequest {
     ids: Vec<i64>,
     action: String,
-    #[serde(default)]
-    public: Option<bool>,
-    #[serde(default)]
-    group: Option<String>,
-    #[serde(default)]
-    notify: Option<bool>,
-    #[serde(default)]
-    billing_cycle: Option<String>,
-    #[serde(default)]
-    currency: Option<String>,
-    #[serde(default)]
-    price: Option<f64>,
-    #[serde(default)]
-    traffic_limit: Option<i64>,
-    #[serde(default)]
-    traffic_mode: Option<String>,
-    #[serde(default)]
-    traffic_reset_day: Option<u32>,
-    #[serde(default)]
-    traffic_base: Option<u32>,
-    #[serde(default)]
-    mute_until: Option<i64>,
-    #[serde(default)]
-    watch_targets: Option<String>,
-    #[serde(default)]
-    probe_extra: Option<i64>,
-    #[serde(default)]
-    task_ids: Vec<i64>,
+    #[serde(flatten)]
+    f: BatchFields,
 }
 
 async fn batch_delete_nodes(app: Shared, ids: Vec<i64>) -> Response {
@@ -634,16 +593,14 @@ pub async fn batch_nodes_as(
             if req.ids.len() > 256 {
                 return bad("单次批量绑定最多选择 256 台节点");
             }
-            let mut task_ids = req.task_ids;
+            let mut task_ids = req.f.task_ids;
             task_ids.sort_unstable();
             task_ids.dedup();
             if task_ids.is_empty() || task_ids.len() > 256 {
                 return bad("请选择 1 到 256 个探测任务");
             }
-            let db_ids = req.ids.clone();
-            let hub = app.clone();
-            let res = tokio::task::spawn_blocking(move || hub.db.batch_bind_ping_tasks(&db_ids, &task_ids, bind))
-                .await;
+            let (db_ids, hub) = (req.ids.clone(), app.clone());
+            let res = tokio::task::spawn_blocking(move || hub.db.batch_bind_ping_tasks(&db_ids, &task_ids, bind)).await;
             return match res.map_err(anyhow::Error::from).and_then(|r| r) {
                 Ok(affected) => {
                     agent_ws::push_ping_tasks(&app, None);
@@ -657,60 +614,40 @@ pub async fn batch_nodes_as(
         _ => {}
     }
 
+    let f = req.f;
     let mut patch = match req.action.as_str() {
-        "set_public" => {
-            let Some(val) = req.public else {
-                return bad("请指定公开状态");
-            };
-            NodePatch { public: Some(val), ..Default::default() }
-        }
-        "set_group" => NodePatch {
-            group: Some(req.group.unwrap_or_default()),
-            ..Default::default()
+        "set_public" => match f.public {
+            Some(v) => NodePatch { public: Some(v), ..Default::default() },
+            None => return bad("请指定公开状态"),
         },
-        "set_notify" => {
-            let Some(val) = req.notify else {
-                return bad("请指定通知开关");
-            };
-            NodePatch { notify: Some(val), ..Default::default() }
-        }
+        "set_group" => NodePatch { group: Some(f.group.unwrap_or_default()), ..Default::default() },
+        "set_notify" => match f.notify {
+            Some(v) => NodePatch { notify: Some(v), ..Default::default() },
+            None => return bad("请指定通知开关"),
+        },
         "set_billing" => {
-            let empty = req.billing_cycle.is_none()
-                && req.currency.is_none()
-                && req.price.is_none()
-                && req.traffic_limit.is_none()
-                && req.traffic_mode.is_none()
-                && req.traffic_reset_day.is_none()
-                && req.traffic_base.is_none();
-            if empty {
+            if f.billing_cycle.is_none() && f.currency.is_none() && f.price.is_none()
+                && f.traffic_limit.is_none() && f.traffic_mode.is_none()
+                && f.traffic_reset_day.is_none() && f.traffic_base.is_none()
+            {
                 return bad("请指定要修改的计费或流量字段");
             }
             NodePatch {
-                billing_cycle: req.billing_cycle,
-                currency: req.currency,
-                price: req.price,
-                traffic_limit: req.traffic_limit,
-                traffic_mode: req.traffic_mode,
-                traffic_reset_day: req.traffic_reset_day,
-                traffic_base: req.traffic_base,
+                billing_cycle: f.billing_cycle, currency: f.currency, price: f.price,
+                traffic_limit: f.traffic_limit, traffic_mode: f.traffic_mode,
+                traffic_reset_day: f.traffic_reset_day, traffic_base: f.traffic_base,
                 ..Default::default()
             }
         }
-        "set_mute" => {
-            let Some(ts) = req.mute_until else {
-                return bad("请指定维护截止时间");
-            };
-            NodePatch { mute_until: Some(ts), ..Default::default() }
-        }
+        "set_mute" => match f.mute_until {
+            Some(ts) => NodePatch { mute_until: Some(ts), ..Default::default() },
+            None => return bad("请指定维护截止时间"),
+        },
         "set_probe_config" | "set_probe" => {
-            if req.watch_targets.is_none() && req.probe_extra.is_none() {
+            if f.watch_targets.is_none() && f.probe_extra.is_none() {
                 return bad("请指定服务监控目标或扩展探测开关");
             }
-            NodePatch {
-                watch_targets: req.watch_targets,
-                probe_extra: req.probe_extra,
-                ..Default::default()
-            }
+            NodePatch { watch_targets: f.watch_targets, probe_extra: f.probe_extra, ..Default::default() }
         }
         _ => return bad("不支持的批量操作"),
     };

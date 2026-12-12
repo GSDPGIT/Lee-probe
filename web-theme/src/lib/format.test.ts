@@ -1,233 +1,111 @@
-import { describe, expect, it } from "vitest"
-import {
-  classifyMatrixTask,
-  computeDegradationHighlights,
-  computeNodeHealth,
-  computeRowAverage,
-  sortMatrixNodes,
-} from "@/components/LatencyMatrix"
 import { createElement } from "preact"
-import {
-  applyWsFrame,
-  groupsOf,
-  incidentBody,
-  isIncidentActive,
-  normalizeFocusProbes,
-  safeNodes,
-  sample,
-  speedHistory,
-  type Incident,
-  type Node,
-} from "./api"
-import {
-  DEFAULT_CONFIG,
-  getStudioSkin,
-  hasAnyHoverSection,
-  isStudioSkin,
-  isValidWallpaperUrl,
-  LAYOUTS,
-  LEGACY_SKIN_MAP,
-  MAX_CUSTOM_CSS_LEN,
-  normalizeConfig,
-  PALETTES_BY_LAYOUT,
-  sanitizeCustomCss,
-  STUDIO_SKINS,
-  type LayoutId,
-  type LegacyLayoutId,
-  type PaletteId,
-  type PlaceholderColor,
-  type SkinId,
-} from "./config"
-import themeManifest from "../../theme.json"
-import { getLang, normalizeLang, setLang, t } from "./i18n"
-import { memo } from "./memo"
-import {
-  carrierName,
-  collectEdgePills,
-  hasDnsCrossRegionUnlock,
-  ipNativeStatus,
-  isCrossRegionUnlock,
-  routePillClass,
-  unlockShortLabel,
-} from "../components/Badges"
+import { describe, expect, it } from "vitest"
+import { classifyMatrixTask, computeDegradationHighlights, computeNodeHealth, computeRowAverage, sortMatrixNodes } from "@/components/LatencyMatrix"
+import { readStatusSlug } from "../App"
+import { carrierName, collectEdgePills, hasDnsCrossRegionUnlock, ipNativeStatus, isCrossRegionUnlock, routePillClass, unlockShortLabel } from "../components/Badges"
+import { selectTopStripMonitors } from "../components/LinkHealthStrip"
 import { hasHomelabTelemetry, hasNetSecurityTelemetry } from "../components/NodeDetail"
 import { formatIncidentTimestamp, incidentSeverityMeta, incidentStatusMeta } from "../components/StatusPage"
-import { selectTopStripMonitors } from "../components/LinkHealthStrip"
-import { readStatusSlug } from "../App"
+import themeManifest from "../../theme.json"
+import { applyWsFrame, groupsOf, incidentBody, isIncidentActive, normalizeFocusProbes, safeNodes, sample, speedHistory, type Incident, type Node } from "./api"
+import { axisBytes, axisTop, clampZoomRange, computeSeriesStats, despike, inferIntervalSec, percentile, quarters, RATE_FLOOR, rateAxis, timeTicks, windows, withGaps } from "./chartMath"
+import { DEFAULT_CONFIG, getStudioSkin, hasAnyHoverSection, isStudioSkin, isValidWallpaperUrl, LAYOUTS, LEGACY_SKIN_MAP, MAX_CUSTOM_CSS_LEN, normalizeConfig, PALETTES_BY_LAYOUT, sanitizeCustomCss, STUDIO_SKINS, type LayoutId, type LegacyLayoutId, type PaletteId, type PlaceholderColor, type SkinId } from "./config"
+import { applyRatesPayload, baseOf, bytes, compactBytes, convertCurrency, countryDisplayName, cpuName, cycle, cycleMonths, deployed, escapeCsvCell, fleetBilling, fleetParts, getRatesMeta, isInMaintenance, money, monthUsage, monthlyCost, muteRemainingText, osName, pair, percent, powerHoursText, remainingValue, shortMoney, sinceSeen, splitRemarks, trafficResetCountdown, uptime } from "./format"
 import { computeHoverPopoverLayout, isHeadingTowardPopover } from "./hoverIntent"
+import { getLang, normalizeLang, setLang, t } from "./i18n"
+import { memo } from "./memo"
 import { buildSlaSamples, latencyGradientFor, normalizeLatencySamples, slaBarStyle } from "./telemetryBars"
-import {
-  applyRatesPayload,
-  baseOf,
-  bytes,
-  compactBytes,
-  convertCurrency,
-  countryDisplayName,
-  cpuName,
-  cycle,
-  cycleMonths,
-  deployed,
-  escapeCsvCell,
-  fleetBilling,
-  fleetParts,
-  getRatesMeta,
-  isInMaintenance,
-  money,
-  monthUsage,
-  monthlyCost,
-  muteRemainingText,
-  osName,
-  pair,
-  percent,
-  powerHoursText,
-  remainingValue,
-  shortMoney,
-  sinceSeen,
-  splitRemarks,
-  trafficResetCountdown,
-  uptime,
-} from "./format"
-import {
-  axisBytes,
-  axisTop,
-  clampZoomRange,
-  computeSeriesStats,
-  despike,
-  inferIntervalSec,
-  percentile,
-  quarters,
-  RATE_FLOOR,
-  rateAxis,
-  timeTicks,
-  windows,
-  withGaps,
-} from "./chartMath"
 
-describe("byte & rate formatting", () => {
-  it("formats bytes across binary and decimal bases without sub-byte underflow", () => {
-    expect(bytes(0)).toBe("0 B")
-    expect(bytes(0.5)).toBe("0 B")
-    expect(bytes(-10)).toBe("0 B")
-    expect(bytes(1023)).toBe("1023 B")
-    expect(bytes(1024)).toBe("1.00 KB")
-    expect(bytes(10 * 1024)).toBe("10.0 KB")
-    expect(bytes(100 * 1024)).toBe("100 KB")
-    expect(bytes(1e12, undefined, 1000)).toBe("1.00 TB")
-    expect(compactBytes(1536)).toBe("1.5K")
-    expect(baseOf({ traffic_base: 1000 })).toBe(1000)
-    expect(baseOf({})).toBe(1024)
+describe("byte & traffic helpers", () => {
+  it("formats binary & decimal sizes cleanly without sub-byte drift", () => {
+    const cases: [number, string, number?][] = [
+      [0, "0 B"], [0.5, "0 B"], [-10, "0 B"], [1023, "1023 B"], [1024, "1.00 KB"],
+      [10 * 1024, "10.0 KB"], [100 * 1024, "100 KB"], [1e12, "1.00 TB", 1000],
+    ]
+    for (const [val, out, base] of cases) expect(bytes(val, undefined, base)).toBe(out)
+    expect([compactBytes(1536), baseOf({ traffic_base: 1000 }), baseOf({})]).toEqual(["1.5K", 1000, 1024])
   })
 
-  it("shares unit on pair() when magnitudes match", () => {
-    expect(pair(300 * 1024 ** 2, 900 * 1024 ** 2)).toBe("300.00 / 900.00 MB")
-    expect(pair(300 * 1024 ** 2, 3 * 1024 ** 3)).toBe("300 MB / 3.00 GB")
+  it("shares unit on pair() only when magnitudes align", () => {
+    expect([pair(300 * 1024 ** 2, 900 * 1024 ** 2), pair(300 * 1024 ** 2, 3 * 1024 ** 3)]).toEqual([
+      "300.00 / 900.00 MB", "300 MB / 3.00 GB",
+    ])
   })
 
-  it("computes plan traffic usage across modes", () => {
-    expect(monthUsage({ month_rx: 100, month_tx: 250, traffic_mode: "sum" })).toBe(350)
-    expect(monthUsage({ month_rx: 100, month_tx: 250, traffic_mode: "max" })).toBe(250)
-    expect(monthUsage({ month_rx: 100, month_tx: 250, traffic_mode: "up" })).toBe(250)
-    expect(monthUsage({ month_rx: 100, month_tx: 250, traffic_mode: "down" })).toBe(100)
-    expect(monthUsage({ month_used: 999, month_rx: 100, month_tx: 250, traffic_mode: "sum" })).toBe(999)
+  it("evaluates billing traffic modes and explicit overrides", () => {
+    const modeCases: [Record<string, unknown>, number][] = [
+      [{ month_rx: 100, month_tx: 250, traffic_mode: "sum" }, 350],
+      [{ month_rx: 100, month_tx: 250, traffic_mode: "max" }, 250],
+      [{ month_rx: 100, month_tx: 250, traffic_mode: "up" }, 250],
+      [{ month_rx: 100, month_tx: 250, traffic_mode: "down" }, 100],
+      [{ month_used: 999, month_rx: 100, month_tx: 250, traffic_mode: "sum" }, 999],
+    ]
+    for (const [sample, expected] of modeCases) expect(monthUsage(sample as Node)).toBe(expected)
   })
 })
 
-describe("public_remark capsule tags & hardware strings", () => {
-  it("splits public_remark on pipe and middle-dot delimiters", () => {
-    expect(splitRemarks("CN2 GIA | DMIT · 三网直连")).toEqual(["CN2 GIA", "DMIT", "三网直连"])
-    expect(splitRemarks("  BGP 优化 |  | 10Gbps  ")).toEqual(["BGP 优化", "10Gbps"])
-    expect(splitRemarks("")).toEqual([])
-    expect(splitRemarks(undefined)).toEqual([])
+describe("remark tags & hardware formatters", () => {
+  it("tokenizes public_remark on pipe and dot separators", () => {
+    expect([splitRemarks("CN2 GIA | DMIT · 三网直连"), splitRemarks("  BGP 优化 |  | 10Gbps  "), splitRemarks(""), splitRemarks(undefined)])
+      .toEqual([["CN2 GIA", "DMIT", "三网直连"], ["BGP 优化", "10Gbps"], [], []])
   })
 
-  it("cleans vendor boilerplate from OS and CPU names", () => {
-    expect(osName("Debian GNU/Linux 13 (trixie)")).toBe("Debian 13")
-    expect(cpuName("Intel(R) Xeon(R) CPU E5-2680 8-Core Processor")).toBe("Intel Xeon E5-2680")
-    expect(uptime(2 * 86400 + 5 * 3600)).toBe("2 天 5 时")
-    expect(percent(150, 100)).toBe(150)
+  it("strips vendor noise from OS/CPU labels and computes uptime/percent", () => {
+    expect([
+      osName("Debian GNU/Linux 13 (trixie)"),
+      cpuName("Intel(R) Xeon(R) CPU E5-2680 8-Core Processor"),
+      uptime(2 * 86400 + 5 * 3600),
+      percent(150, 100),
+    ]).toEqual(["Debian 13", "Intel Xeon E5-2680", "2 天 5 时", 150])
   })
 })
 
-describe("currency conversion, monthly cost & remaining value", () => {
-  it("converts between major currencies and formats compactly", () => {
+describe("FX conversion, monthly cost & residual value", () => {
+  it("converts major currencies and renders compact amounts", () => {
     expect(convertCurrency(100, "CNY", "CNY")).toBe(100)
-    const usdToCny = convertCurrency(10, "USD", "CNY")
-    expect(usdToCny).toBeCloseTo(72.4, 1)
-    const usdToHkd = convertCurrency(10, "USD", "HKD")
-    expect(usdToHkd).toBeGreaterThan(75)
-    expect(money(100, "CNY")).toBe("¥100.00")
-    expect(shortMoney(128.5, "CNY")).toBe("¥128.5")
-    expect(shortMoney(1200, "JPY")).toBe("JP¥1,200")
+    expect(convertCurrency(10, "USD", "CNY")).toBeCloseTo(72.4, 1)
+    expect(convertCurrency(10, "USD", "HKD")).toBeGreaterThan(75)
+    expect([money(100, "CNY"), shortMoney(128.5, "CNY"), shortMoney(1200, "JPY")]).toEqual(["¥100.00", "¥128.5", "JP¥1,200"])
   })
 
-  it("calculates remaining value and monthly cost accurately", () => {
-    expect(cycle("yearly")).toBe("年付")
-    expect(cycle("60m")).toBe("5 年付")
-    expect(cycle("once")).toBe("一次性")
-    expect(cycleMonths("quarterly")).toBe(3)
-
-    // Yearly $36.50 with 182.5 days left -> exactly $18.25 USD
-    const halfYearLeft = remainingValue(
-      { price: 36.5, currency: "USD", billing_cycle: "yearly", expires_at: "2027-06-01", expires_in: 182.5 },
-      "USD",
-    )
-    expect(halfYearLeft).toBeCloseTo(18.25, 2)
-
-    // Expired node -> 0 remaining value
-    expect(
-      remainingValue(
-        { price: 49.99, currency: "USD", billing_cycle: "yearly", expires_at: "2026-01-01", expires_in: -3 },
-        "CNY",
-      ),
-    ).toBe(0)
-
-    // One-time / free -> null remaining value, 0 monthly cost
-    expect(
-      remainingValue(
-        { price: 120, currency: "USD", billing_cycle: "once", expires_at: null, expires_in: null },
-        "CNY",
-      ),
-    ).toBeNull()
+  it("computes cycle labels, monthly amortized cost, and remaining value", () => {
+    expect([cycle("yearly"), cycle("60m"), cycle("once"), cycleMonths("quarterly")]).toEqual(["年付", "5 年付", "一次性", 3])
+    expect(remainingValue({ price: 36.5, currency: "USD", billing_cycle: "yearly", expires_at: "2027-06-01", expires_in: 182.5 }, "USD")).toBeCloseTo(18.25, 2)
+    expect(remainingValue({ price: 49.99, currency: "USD", billing_cycle: "yearly", expires_at: "2026-01-01", expires_in: -3 }, "CNY")).toBe(0)
+    expect(remainingValue({ price: 120, currency: "USD", billing_cycle: "once", expires_at: null, expires_in: null }, "CNY")).toBeNull()
     expect(monthlyCost({ price: 120, currency: "CNY", billing_cycle: "yearly" }, "CNY")).toBe(10)
 
-    const summary = fleetBilling(
-      [
-        { price: 120, currency: "CNY", billing_cycle: "yearly", expires_at: "2027-06-01", expires_in: 182.5 } as Node,
-        { price: 30, currency: "CNY", billing_cycle: "monthly", expires_at: "2026-12-05", expires_in: 5 } as Node,
-      ],
-      "CNY",
-    )
-    expect(summary.paidCount).toBe(2)
+    const summary = fleetBilling([
+      { price: 120, currency: "CNY", billing_cycle: "yearly", expires_at: "2027-06-01", expires_in: 182.5 } as Node,
+      { price: 30, currency: "CNY", billing_cycle: "monthly", expires_at: "2026-12-05", expires_in: 5 } as Node,
+    ], "CNY")
+    expect([summary.paidCount, summary.expiringSoon]).toEqual([2, 1])
     expect(summary.monthly).toBeCloseTo(40, 2)
-    expect(summary.remaining).toBeCloseTo(60 + 5, 2)
-    expect(summary.expiringSoon).toBe(1)
+    expect(summary.remaining).toBeCloseTo(65, 2)
   })
 })
 
-describe("chart axes, gap detection & Hampel despike filter", () => {
-  it("breaks series across offline stretches (> 2x median interval)", () => {
-    const gapped = withGaps([0, 60, 120, 180, 600, 660].map((ts) => ({ ts, v: 1 })))
-    expect(gapped.some((r) => "gap" in r && r.gap)).toBe(true)
-    expect(withGaps([0, 60, 180, 240].map((ts) => ({ ts, v: 1 }))).every((r) => !("gap" in r))).toBe(true)
+describe("chart math, gap detection & despike filter", () => {
+  it("inserts gap markers when timestamp jump exceeds 2x median cadence", () => {
+    const broken = withGaps([0, 60, 120, 180, 600, 660].map((ts) => ({ ts, v: 1 })))
+    const steady = withGaps([0, 60, 180, 240].map((ts) => ({ ts, v: 1 })))
+    expect([broken.some((r) => "gap" in r && r.gap), steady.every((r) => !("gap" in r))]).toEqual([true, true])
   })
 
-  it("builds round logarithmic rate axes and quarter grids", () => {
-    expect(RATE_FLOOR).toBe(1024)
-    expect(axisTop(63, 4, 100)).toBe(80)
+  it("constructs round rate axes, quarter grids, and history windows", () => {
+    expect([RATE_FLOOR, axisTop(63, 4, 100)]).toEqual([1024, 80])
     expect(quarters(32 * 1024 ** 2).map(axisBytes)).toEqual(["0 B", "8 MB", "16 MB", "24 MB", "32 MB"])
-    const r = rateAxis(209, 70 * 1024 ** 2)
-    expect(r.domain.map(axisBytes)).toEqual(["1 KB", "100 MB"])
+    expect(rateAxis(209, 70 * 1024 ** 2).domain.map(axisBytes)).toEqual(["1 KB", "100 MB"])
     expect(windows(365).at(-1)).toEqual({ hours: 8760, label: "1 年" })
     expect(timeTicks(Date.now() - 86_400_000, Date.now()).length).toBeLessThanOrEqual(8)
   })
 
-  it("removes isolated spikes with Hampel filter while preserving sustained congestion and null timeouts", () => {
+  it("filters single-point spikes via Hampel while keeping sustained jumps and nulls", () => {
     const flat = [20, 21, 20, 22, 21, 20, 21]
     expect(despike(flat)).toEqual(flat)
-    expect(despike([20, 21, 20, 900, 21, 20, 21])[3]).toBe(21)
+    expect([despike([20, 21, 20, 900, 21, 20, 21])[3], despike([180, 180, 181, 180, 2000, 180, 180, 181, 180])[4]]).toEqual([21, 180])
     expect(despike([20, 21, 300, 310, 305, 300, 21, 20]).slice(2, 6)).toEqual([300, 310, 305, 300])
     expect(despike([20, null, 900, null, 21])).toEqual([20, null, 21, null, 21])
-    expect(despike([180, 180, 181, 180, 2000, 180, 180, 181, 180])[4]).toBe(180)
   })
 })
 
@@ -321,72 +199,23 @@ describe("api safety, fleet status & theme config validation", () => {
 describe("v4.0 incremental WS delta lossless merge & status page helpers", () => {
   const makeRichNode = (id: number, name: string): Node =>
     ({
-      id,
-      name,
-      sort: id,
-      public: true,
-      online: true,
-      country: "US",
-      group: "北美核心",
-      public_remark: "CN2 GIA | DMIT",
-      mute_until: 0,
-      sla_30d: 99.98,
-      uptime_bars: Array.from({ length: 30 }, () => 100),
-      last_seen: 1764615000,
-      last_seen_ago: 0,
-      os: "Debian GNU/Linux 13",
-      kernel: "6.12.6-amd64",
-      arch: "x86_64",
-      virt: "kvm",
-      cpu_name: "AMD EPYC 9654",
-      cpu_cores: 4,
-      mem_total: 8 * 1024 ** 3,
-      swap_total: 1024 ** 3,
-      disk_total: 80 * 1024 ** 3,
-      agent_version: "4.0.0",
-      price: 39.9,
-      currency: "USD",
-      billing_cycle: "yearly",
-      expires_at: "2027-06-01",
-      expires_in: 180,
-      traffic_limit: 1024 ** 4,
-      traffic_mode: "sum",
-      traffic_reset_day: 1,
-      total_rx: 5000,
-      total_tx: 6000,
-      month_rx: 1000,
-      month_tx: 2000,
-      month_used: 3000,
-      month_start: "2026-12-01",
-      day_rx: 100,
-      day_tx: 200,
+      id, name, sort: id, public: true, online: true, country: "US", group: "北美核心",
+      public_remark: "CN2 GIA | DMIT", mute_until: 0, sla_30d: 99.98,
+      uptime_bars: Array.from({ length: 30 }, () => 100), last_seen: 1764615000, last_seen_ago: 0,
+      os: "Debian GNU/Linux 13", kernel: "6.12.6-amd64", arch: "x86_64", virt: "kvm",
+      cpu_name: "AMD EPYC 9654", cpu_cores: 4, mem_total: 8 * 1024 ** 3, swap_total: 1024 ** 3,
+      disk_total: 80 * 1024 ** 3, agent_version: "4.0.0", price: 39.9, currency: "USD",
+      billing_cycle: "yearly", expires_at: "2027-06-01", expires_in: 180,
+      traffic_limit: 1024 ** 4, traffic_mode: "sum", traffic_reset_day: 1,
+      total_rx: 5000, total_tx: 6000, month_rx: 1000, month_tx: 2000, month_used: 3000,
+      month_start: "2026-12-01", day_rx: 100, day_tx: 200,
       metrics: {
-        uptime: 3600,
-        cpu: 10.5,
-        cpu_steal: 0.2,
-        cpu_iowait: 0.4,
-        load: [0.42, 0.38, 0.31],
-        mem_total: 8 * 1024 ** 3,
-        mem_used: 2 * 1024 ** 3,
-        mem_cached: 1024 ** 3,
-        swap_total: 1024 ** 3,
-        swap_used: 0,
-        disk_total: 80 * 1024 ** 3,
-        disk_used: 20 * 1024 ** 3,
+        uptime: 3600, cpu: 10.5, cpu_steal: 0.2, cpu_iowait: 0.4, load: [0.42, 0.38, 0.31],
+        mem_total: 8 * 1024 ** 3, mem_used: 2 * 1024 ** 3, mem_cached: 1024 ** 3,
+        swap_total: 1024 ** 3, swap_used: 0, disk_total: 80 * 1024 ** 3, disk_used: 20 * 1024 ** 3,
         disks: [{ mount: "/", fs: "ext4", total: 80 * 1024 ** 3, used: 20 * 1024 ** 3 }],
-        net_rx: 1024,
-        net_tx: 2048,
-        total_rx: 5000,
-        total_tx: 6000,
-        month_rx: 1000,
-        month_tx: 2000,
-        tcp: 24,
-        udp: 6,
-        procs: 105,
-        temp: 44.5,
-        oom_kills: 0,
-        containers_running: 2,
-        containers_total: 2,
+        net_rx: 1024, net_tx: 2048, total_rx: 5000, total_tx: 6000, month_rx: 1000, month_tx: 2000,
+        tcp: 24, udp: 6, procs: 105, temp: 44.5, oom_kills: 0, containers_running: 2, containers_total: 2,
         containers: [{ name: "nginx", state: "running", cpu: 1.2, mem: 32 * 1024 ** 2 }],
         gpus: [{ name: "RTX 4090", util: 55, mem_used: 8 * 1024 ** 3, mem_total: 24 * 1024 ** 3, temp: 62 }],
         smart: [{ device: "nvme0n1", model: "Samsung 990 PRO", health: "ok", wear_pct: 2, power_hours: 3200 }],

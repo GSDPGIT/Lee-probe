@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { Pencil } from "lucide-react"
 import { toast } from "sonner"
-
 import { Field, OptionRow, Segments } from "@/components/common"
 import { CountryBadge } from "@/components/Flag"
 import { GroupFilter, nameText, NodePicker, NodeSearch, ProbePicker, searchNodes, useGroupFilter } from "@/components/pickers"
@@ -11,17 +10,10 @@ import { Card } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { api, inGroup, isDomesticOrHkNode } from "@/lib/api"
-import type { Node, PingKind, PingTask } from "@/lib/api"
+import { api, inGroup, isDomesticOrHkNode, type Node, type PingKind, type PingTask } from "@/lib/api"
 import { DialogFormShell } from "@/pages/fleet/fleetUi"
 
-export interface HttpProbePreset {
-  label: string
-  name: string
-  url: string
-  expectCode: number
-  chain: string
-}
+export interface HttpProbePreset { label: string; name: string; url: string; expectCode: number; chain: string }
 
 export const HTTP_PROBE_PRESETS: readonly HttpProbePreset[] = [
   { label: "Cloudflare 204（通用直出）", name: "Cloudflare 响应", url: "https://cp.cloudflare.com/generate_204", expectCode: 204, chain: "通用连通探测 (cp.cloudflare.com/generate_204)，不触发 Google/AI 分流" },
@@ -41,53 +33,34 @@ const NET_PRESETS = [
 ] as const
 
 const PROTOCOL_MODES: { key: PingKind; label: string }[] = [
-  { key: "tcp", label: "TCP 端口" },
-  { key: "icmp", label: "ICMP Ping" },
-  { key: "http", label: "HTTP(S) 服务与证书" },
+  { key: "tcp", label: "TCP 端口" }, { key: "icmp", label: "ICMP Ping" }, { key: "http", label: "HTTP(S) 服务与证书" },
 ]
 
-function stripPortForIcmp(raw: string): string {
+function stripHostPort(raw: string): string {
   const txt = raw.trim()
-  if (txt.startsWith("[")) {
-    const end = txt.indexOf("]")
-    return end > 1 ? txt.slice(1, end) : txt
-  }
-  const first = txt.indexOf(":")
-  if (first > 0 && first === txt.lastIndexOf(":") && /^\d+$/.test(txt.slice(first + 1))) {
-    return txt.slice(0, first)
-  }
-  return txt
+  if (txt.startsWith("[")) { const end = txt.indexOf("]"); return end > 1 ? txt.slice(1, end) : txt }
+  const idx = txt.indexOf(":")
+  return idx > 0 && idx === txt.lastIndexOf(":") && /^\d+$/.test(txt.slice(idx + 1)) ? txt.slice(0, idx) : txt
 }
 
-function pillBtnClass(active: boolean) {
-  return `rounded-md border px-2 py-1 text-[11px] transition-colors disabled:pointer-events-none disabled:opacity-50 ${
-    active
-      ? "border-primary bg-primary/10 font-medium text-primary"
-      : "border-border bg-muted/35 text-muted-foreground hover:bg-muted hover:text-foreground"
+const chipCls = (on: boolean) =>
+  `rounded-md border px-2 py-1 text-[11px] transition-colors disabled:pointer-events-none disabled:opacity-50 ${
+    on ? "border-primary bg-primary/10 font-medium text-primary" : "border-border bg-muted/35 text-muted-foreground hover:bg-muted hover:text-foreground"
   }`
-}
 
-export function JitterBadge({ ms }: { ms: number }) {
-  return (
-    <Badge
-      variant="outline"
-      title="近期往返延迟抖动 (RFC 3550 Jitter)"
-      className={`tnum font-normal ${ms >= 30 ? "border-near/40 bg-near/10 text-near" : "text-muted-foreground"}`}
-    >
-      ±{Math.round(ms)}ms
-    </Badge>
-  )
-}
+export const JitterBadge = ({ ms }: { ms: number }) => (
+  <Badge variant="outline" title="近期往返延迟抖动 (RFC 3550 Jitter)" className={`tnum font-normal ${ms >= 30 ? "border-near/40 bg-near/10 text-near" : "text-muted-foreground"}`}>±{Math.round(ms)}ms</Badge>
+)
 
-export function CertDaysBadge({ days }: { days: number }) {
-  const tone = days < 7 ? "border-over/40 bg-over/10 text-over" : days < 14 ? "border-near/40 bg-near/10 text-near" : "border-border text-muted-foreground"
-  return <Badge variant="outline" className={`tnum font-normal ${tone}`}>{days < 0 ? `🔒 已过期 ${Math.abs(days)} 天` : `🔒 剩余 ${days} 天`}</Badge>
-}
+export const CertDaysBadge = ({ days }: { days: number }) => (
+  <Badge variant="outline" className={`tnum font-normal ${days < 7 ? "border-over/40 bg-over/10 text-over" : days < 14 ? "border-near/40 bg-near/10 text-near" : "border-border text-muted-foreground"}`}>
+    {days < 0 ? `🔒 已过期 ${Math.abs(days)} 天` : `🔒 剩余 ${days} 天`}
+  </Badge>
+)
 
-export function StatusBadge({ code, expectCode = 0 }: { code: number; expectCode?: number }) {
+export const StatusBadge = ({ code, expectCode = 0 }: { code: number; expectCode?: number }) => {
   const pass = expectCode > 0 ? code === expectCode : code >= 200 && code < 400
-  const tone = pass ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400" : "border-over/40 bg-over/10 text-over"
-  return <Badge variant="outline" className={`tnum font-normal ${tone}`}>HTTP {code}</Badge>
+  return <Badge variant="outline" className={`tnum font-normal ${pass ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400" : "border-over/40 bg-over/10 text-over"}`}>HTTP {code}</Badge>
 }
 
 export function PingForm({ task, nodes, onClose, onSaved }: { task: Partial<PingTask>; nodes: Node[]; onClose: () => void; onSaved: () => void }) {
@@ -96,9 +69,8 @@ export function PingForm({ task, nodes, onClose, onSaved }: { task: Partial<Ping
   const [intervalStr, setIntervalStr] = useState(String(task.interval ?? 60))
   const [codeStr, setCodeStr] = useState(task.expect_code ? String(task.expect_code) : "")
   const [busy, setBusy] = useState(false)
+  const baseNodesRef = useRef(task.nodes ?? []), knownIdsRef = useRef(new Set(nodes.map((n) => n.id)))
 
-  const baseNodesRef = useRef(task.nodes ?? [])
-  const knownIdsRef = useRef(new Set(nodes.map((n) => n.id)))
   useEffect(() => {
     const added = nodes.filter((n) => !knownIdsRef.current.has(n.id)).map((n) => n.id)
     for (const id of added) knownIdsRef.current.add(id)
@@ -112,24 +84,19 @@ export function PingForm({ task, nodes, onClose, onSaved }: { task: Partial<Ping
   const hasRegion = (n: Pick<Node, "country" | "country_pin">) => Boolean(n.country_pin?.trim() || n.country?.trim())
   const overseasIds = useMemo(() => nodes.filter((n) => hasRegion(n) && !isDomesticOrHkNode(n)).map((n) => n.id), [nodes])
   const domesticIds = useMemo(() => nodes.filter((n) => isDomesticOrHkNode(n)).map((n) => n.id), [nodes])
-  const unknownRegionCount = useMemo(() => nodes.filter((n) => !hasRegion(n)).length, [nodes])
+  const unknownCount = useMemo(() => nodes.filter((n) => !hasRegion(n)).length, [nodes])
   const samePick = (ids: number[]) => ids.length === selectedIds.length && ids.every((id) => selectedSet.has(id))
 
-  const toggleNodeGroup = (subset: Node[], checked: boolean) =>
-    setDraft((prev) => {
-      const next = new Set(prev.nodes)
-      for (const item of subset) {
-        if (checked) next.add(item.id)
-        else next.delete(item.id)
-      }
-      return { ...prev, nodes: [...next] }
-    })
+  const toggleGroup = (subset: Node[], on: boolean) => setDraft((prev) => {
+    const next = new Set(prev.nodes)
+    for (const item of subset) { if (on) next.add(item.id); else next.delete(item.id) }
+    return { ...prev, nodes: [...next] }
+  })
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault()
-    const title = draft.name?.trim() ?? ""
-    const rawTarget = draft.target?.trim() ?? ""
-    const target = kind === "icmp" ? stripPortForIcmp(rawTarget) : rawTarget
+    const title = draft.name?.trim() ?? "", rawTarget = draft.target?.trim() ?? ""
+    const target = kind === "icmp" ? stripHostPort(rawTarget) : rawTarget
     if (!title || !target) return void toast.error("请填写名称和探测目标")
     if (kind === "http" && !/^https?:\/\/.+/i.test(target)) return void toast.error("HTTP / HTTPS 监控目标须以 https:// 或 http:// 开头")
     const iv = Number(intervalStr)
@@ -138,119 +105,46 @@ export function PingForm({ task, nodes, onClose, onSaved }: { task: Partial<Ping
     if (kind === "http" && (!Number.isInteger(expectedCode) || (expectedCode !== 0 && (expectedCode < 100 || expectedCode > 599)))) {
       return void toast.error("期望状态码请填 0（或留空）表示 2xx/3xx，或 100–599 之间的 HTTP 状态码")
     }
-
     setBusy(true)
     try {
       await api("/ping-tasks", {
         method: "POST",
         body: JSON.stringify({
           ...(task.id ? { id: task.id, base: baseNodesRef.current } : {}),
-          name: title,
-          target,
-          interval: iv,
-          kind,
-          expect_code: kind === "http" ? expectedCode : 0,
-          expect_keyword: kind === "http" ? (draft.expect_keyword ?? "") : "",
-          nodes: selectedIds,
-          auto_join: Boolean(draft.auto_join),
-          card_pin: Boolean(draft.card_pin),
-          chain: (draft.chain ?? "").trim(),
+          name: title, target, interval: iv, kind,
+          expect_code: kind === "http" ? expectedCode : 0, expect_keyword: kind === "http" ? (draft.expect_keyword ?? "") : "",
+          nodes: selectedIds, auto_join: Boolean(draft.auto_join), card_pin: Boolean(draft.card_pin), chain: (draft.chain ?? "").trim(),
         }),
       })
-      toast.success("已保存，正在向节点下发")
-      onClose()
-      onSaved()
-    } catch (err) {
-      toast.error((err as Error).message)
-    } finally {
-      setBusy(false)
-    }
+      toast.success("已保存，正在向节点下发"); onClose(); onSaved()
+    } catch (err) { toast.error((err as Error).message) } finally { setBusy(false) }
   }
 
   return (
-    <DialogFormShell
-      title={task.id ? "编辑探测任务" : "添加探测任务"}
-      maxWidth="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-2xl"
-      noValidate
-      preventAutoFocus
-      onClose={onClose}
-      onSubmit={handleSave}
-      submitLabel="保存"
-      submitDisabled={busy}
-    >
+    <DialogFormShell title={task.id ? "编辑探测任务" : "添加探测任务"} maxWidth="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-2xl" noValidate preventAutoFocus onClose={onClose} onSubmit={handleSave} submitLabel="保存" submitDisabled={busy}>
       <div className="space-y-5">
-        <Field label="探测协议">
-          <Segments label="探测协议类型" value={kind} onPick={(next) => setDraft((prev) => ({ ...prev, kind: next }))} options={PROTOCOL_MODES} />
-        </Field>
-
+        <Field label="探测协议"><Segments label="探测协议类型" value={kind} onPick={(next) => setDraft((prev) => ({ ...prev, kind: next }))} options={PROTOCOL_MODES} /></Field>
         <section className="grid grid-cols-[1fr_6.5rem] gap-4 sm:grid-cols-[1fr_1.5fr_6.5rem]">
           <Field label="名称" className="col-span-full sm:col-span-1">
-            <Input
-              autoFocus={!task.id}
-              maxLength={64}
-              value={draft.name ?? ""}
-              onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-              placeholder={kind === "http" ? "主站 HTTPS" : kind === "icmp" ? "骨干网网关" : "上海电信"}
-            />
+            <Input autoFocus={!task.id} maxLength={64} value={draft.name ?? ""} onChange={(e) => setDraft({ ...draft, name: e.target.value })} placeholder={kind === "http" ? "主站 HTTPS" : kind === "icmp" ? "骨干网网关" : "上海电信"} />
           </Field>
-          <Field
-            label={kind === "http" ? "请求 URL" : kind === "icmp" ? "目标主机 (IP / 域名)" : "目标地址"}
-            hint={
-              kind === "http"
-                ? "输入 https:// 或 http:// 地址；HTTPS 自动检测 SSL 证书有效期"
-                : kind === "icmp"
-                  ? "填纯 IP 或域名（若含 :port 保存时自动剥离端口），测量真实 ICMP 往返与抖动"
-                  : "host:port，各节点独立发起 TCP 握手测速"
-            }
-          >
-            <Input
-              maxLength={260}
-              spellCheck={false}
-              value={draft.target ?? ""}
-              onChange={(e) => setDraft({ ...draft, target: e.target.value })}
-              placeholder={kind === "http" ? "https://cp.cloudflare.com/generate_204" : kind === "icmp" ? "1.1.1.1" : "1.1.1.1:443"}
-            />
+          <Field label={kind === "http" ? "请求 URL" : kind === "icmp" ? "目标主机 (IP / 域名)" : "目标地址"}
+            hint={kind === "http" ? "输入 https:// 或 http:// 地址；HTTPS 自动检测 SSL 证书有效期" : kind === "icmp" ? "填纯 IP 或域名（若含 :port 保存时自动剥离端口），测量真实 ICMP 往返与抖动" : "host:port，各节点独立发起 TCP 握手测速"}>
+            <Input maxLength={260} spellCheck={false} value={draft.target ?? ""} onChange={(e) => setDraft({ ...draft, target: e.target.value })} placeholder={kind === "http" ? "https://cp.cloudflare.com/generate_204" : kind === "icmp" ? "1.1.1.1" : "1.1.1.1:443"} />
           </Field>
-          <Field label="间隔（秒）" hint="5–3600">
-            <Input type="number" min="5" max="3600" className="tnum" value={intervalStr} onChange={(e) => setIntervalStr(e.target.value)} />
-          </Field>
+          <Field label="间隔（秒）" hint="5–3600"><Input type="number" min="5" max="3600" className="tnum" value={intervalStr} onChange={(e) => setIntervalStr(e.target.value)} /></Field>
         </section>
 
         <div className="space-y-1.5">
           <div className="text-[11px] font-medium text-muted-foreground">常见探测地址一键填入（也可在上方输入框自由自定义）：</div>
           <div className="flex flex-wrap gap-1.5">
-            {kind === "http"
-              ? HTTP_PROBE_PRESETS.map((preset) => (
-                  <button
-                    key={preset.url}
-                    type="button"
-                    onClick={() => {
-                      setDraft((prev) => ({
-                        ...prev,
-                        target: preset.url,
-                        name: prev.name?.trim() ? prev.name : preset.name,
-                        chain: prev.chain?.trim() ? prev.chain : preset.chain,
-                      }))
-                      setCodeStr(String(preset.expectCode))
-                    }}
-                    className={pillBtnClass((draft.target ?? "").trim() === preset.url)}
-                  >
-                    {preset.label}
-                  </button>
-                ))
-              : NET_PRESETS.map((preset) => {
-                  const dest = kind === "icmp" ? preset.icmp : preset.tcp
-                  return (
-                    <button
-                      key={preset.tcp}
-                      type="button"
-                      onClick={() => setDraft((prev) => ({ ...prev, target: dest, name: prev.name?.trim() ? prev.name : preset.name }))}
-                      className={pillBtnClass((draft.target ?? "").trim() === dest)}
-                    >
-                      {preset.label}
-                    </button>
-                  )
-                })}
+            {kind === "http" ? HTTP_PROBE_PRESETS.map((p) => (
+              <button key={p.url} type="button" onClick={() => { setDraft((prev) => ({ ...prev, target: p.url, name: prev.name?.trim() ? prev.name : p.name, chain: prev.chain?.trim() ? prev.chain : p.chain })); setCodeStr(String(p.expectCode)) }}
+                className={chipCls((draft.target ?? "").trim() === p.url)}>{p.label}</button>
+            )) : NET_PRESETS.map((p) => {
+              const dest = kind === "icmp" ? p.icmp : p.tcp
+              return <button key={p.tcp} type="button" onClick={() => setDraft((prev) => ({ ...prev, target: dest, name: prev.name?.trim() ? prev.name : p.name }))} className={chipCls((draft.target ?? "").trim() === dest)}>{p.label}</button>
+            })}
           </div>
         </div>
 
@@ -270,36 +164,21 @@ export function PingForm({ task, nodes, onClose, onSaved }: { task: Partial<Ping
         </Field>
 
         <section className="space-y-3 border-t pt-4">
-          <div className="flex items-baseline justify-between gap-2">
-            <h3 className="text-sm font-medium">运行节点</h3>
-            <span className="tnum text-xs text-muted-foreground">已选 {selectedIds.length} / {nodes.length}</span>
-          </div>
+          <div className="flex items-baseline justify-between gap-2"><h3 className="text-sm font-medium">运行节点</h3><span className="tnum text-xs text-muted-foreground">已选 {selectedIds.length} / {nodes.length}</span></div>
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-[11px] font-medium text-muted-foreground">按区域快选：</span>
-              <button type="button" disabled={!overseasIds.length} title="排除中国大陆 / 香港 / 澳门及尚未识别地区的节点" onClick={() => setDraft((p) => ({ ...p, nodes: overseasIds }))} className={pillBtnClass(overseasIds.length > 0 && samePick(overseasIds))}>
-                仅海外节点 ({overseasIds.length})
-              </button>
-              <button type="button" disabled={!domesticIds.length} onClick={() => setDraft((p) => ({ ...p, nodes: domesticIds }))} className={pillBtnClass(domesticIds.length > 0 && samePick(domesticIds))}>
-                仅国内/港澳 ({domesticIds.length})
-              </button>
-              <button type="button" disabled={!nodes.length} onClick={() => setDraft((p) => ({ ...p, nodes: nodes.map((n) => n.id) }))} className={pillBtnClass(nodes.length > 0 && selectedIds.length === nodes.length)}>
-                全选
-              </button>
-              <button type="button" disabled={!selectedIds.length} onClick={() => setDraft((p) => ({ ...p, nodes: [] }))} className={pillBtnClass(false)}>
-                清空
-              </button>
+              <button type="button" disabled={!overseasIds.length} title="排除中国大陆 / 香港 / 澳门及尚未识别地区的节点" onClick={() => setDraft((p) => ({ ...p, nodes: overseasIds }))} className={chipCls(overseasIds.length > 0 && samePick(overseasIds))}>仅海外节点 ({overseasIds.length})</button>
+              <button type="button" disabled={!domesticIds.length} onClick={() => setDraft((p) => ({ ...p, nodes: domesticIds }))} className={chipCls(domesticIds.length > 0 && samePick(domesticIds))}>仅国内/港澳 ({domesticIds.length})</button>
+              <button type="button" disabled={!nodes.length} onClick={() => setDraft((p) => ({ ...p, nodes: nodes.map((n) => n.id) }))} className={chipCls(nodes.length > 0 && selectedIds.length === nodes.length)}>全选</button>
+              <button type="button" disabled={!selectedIds.length} onClick={() => setDraft((p) => ({ ...p, nodes: [] }))} className={chipCls(false)}>清空</button>
             </div>
-            {unknownRegionCount > 0 && <p className="text-[11px] text-near">另有 {unknownRegionCount} 台尚未识别地区的节点未自动勾选，请手动确认</p>}
+            {unknownCount > 0 && <p className="text-[11px] text-near">另有 {unknownCount} 台尚未识别地区的节点未自动勾选，请手动确认</p>}
             <p className="text-[11px] text-muted-foreground">未勾选探测的节点在前台卡片将自动显示主题中配置的占位微条（如「OpenAI 响应 · 关闭」），可在「外观 → 主题设置」自定义文案与颜色。</p>
           </div>
-          <NodePicker nodes={nodes} chosen={selectedSet} onPick={toggleNodeGroup} />
-          <OptionRow title="新节点自动加入" hint="以后添加的节点自动运行此探测任务" toggle>
-            <Switch checked={Boolean(draft.auto_join)} onCheckedChange={(v) => setDraft({ ...draft, auto_join: v })} />
-          </OptionRow>
-          <OptionRow title="置顶到首页卡片" hint="开启后，在对应节点首页卡片底部直接展示该任务的近期响应微柱（如 OpenAI 响应、三网主线路）" toggle>
-            <Switch checked={Boolean(draft.card_pin)} onCheckedChange={(v) => setDraft({ ...draft, card_pin: v })} />
-          </OptionRow>
+          <NodePicker nodes={nodes} chosen={selectedSet} onPick={toggleGroup} />
+          <OptionRow title="新节点自动加入" hint="以后添加的节点自动运行此探测任务" toggle><Switch checked={Boolean(draft.auto_join)} onCheckedChange={(v) => setDraft({ ...draft, auto_join: v })} /></OptionRow>
+          <OptionRow title="置顶到首页卡片" hint="开启后，在对应节点首页卡片底部直接展示该任务的近期响应微柱（如 OpenAI 响应、三网主线路）" toggle><Switch checked={Boolean(draft.card_pin)} onCheckedChange={(v) => setDraft({ ...draft, card_pin: v })} /></OptionRow>
         </section>
       </div>
     </DialogFormShell>
@@ -312,38 +191,24 @@ function NodeProbesDialog({ node, tasks, onClose, onSaved }: { node: Node; tasks
   const [busy, setBusy] = useState(false)
   const selectedIds = tasks.filter((t) => pickedSet.has(t.id)).map((t) => t.id)
 
-  const toggleTasks = (subset: PingTask[], checked: boolean) =>
-    setPickedSet((prev) => {
-      const next = new Set(prev)
-      for (const item of subset) {
-        if (checked) next.add(item.id)
-        else next.delete(item.id)
-      }
-      return next
-    })
+  const toggleTasks = (subset: PingTask[], on: boolean) => setPickedSet((prev) => {
+    const next = new Set(prev)
+    for (const item of subset) { if (on) next.add(item.id); else next.delete(item.id) }
+    return next
+  })
 
   async function handleSave(e: React.FormEvent) {
-    e.preventDefault()
-    setBusy(true)
+    e.preventDefault(); setBusy(true)
     try {
       await api(`/nodes/${node.id}/ping-tasks`, { method: "PUT", body: JSON.stringify({ tasks: selectedIds, base: initialIds }) })
-      toast.success("已保存，正在下发")
-      onClose()
-      onSaved()
-    } catch (err) {
-      toast.error((err as Error).message)
-    } finally {
-      setBusy(false)
-    }
+      toast.success("已保存，正在下发"); onClose(); onSaved()
+    } catch (err) { toast.error((err as Error).message) } finally { setBusy(false) }
   }
 
   return (
     <DialogFormShell title={`「${nameText(node.name)}」的探测任务`} maxWidth="sm:max-w-xl" noValidate preventAutoFocus onClose={onClose} onSubmit={handleSave} submitLabel="保存" submitDisabled={busy}>
       <section className="min-w-0 space-y-3">
-        <div className="flex items-baseline justify-between gap-2">
-          <h3 className="text-sm font-medium">运行的监控</h3>
-          <span className="tnum text-xs text-muted-foreground">已选 {selectedIds.length} / {tasks.length}</span>
-        </div>
+        <div className="flex items-baseline justify-between gap-2"><h3 className="text-sm font-medium">运行的监控</h3><span className="tnum text-xs text-muted-foreground">已选 {selectedIds.length} / {tasks.length}</span></div>
         <ProbePicker tasks={tasks} chosen={pickedSet} onPick={toggleTasks} />
       </section>
     </DialogFormShell>
@@ -351,15 +216,10 @@ function NodeProbesDialog({ node, tasks, onClose, onSaved }: { node: Node; tasks
 }
 
 export function PingByNode({ nodes, tasks, isAdmin, reload }: { nodes: Node[]; tasks: PingTask[]; isAdmin: boolean; reload: () => void }) {
-  const [keyword, setKeyword] = useState("")
-  const [group, setGroup] = useGroupFilter(nodes)
-  const [activeNode, setActiveNode] = useState<Node | null>(null)
+  const [keyword, setKeyword] = useState(""), [group, setGroup] = useGroupFilter(nodes), [activeNode, setActiveNode] = useState<Node | null>(null)
   const filtered = inGroup(searchNodes(nodes, keyword), group)
-
   const byNode = new Map<number, PingTask[]>(nodes.map((n) => [n.id, []]))
-  for (const task of tasks) {
-    for (const nid of task.nodes) byNode.get(nid)?.push(task)
-  }
+  for (const task of tasks) for (const nid of task.nodes) byNode.get(nid)?.push(task)
 
   return (
     <>
@@ -369,54 +229,24 @@ export function PingByNode({ nodes, tasks, isAdmin, reload }: { nodes: Node[]; t
       </div>
       <Card className="overflow-x-auto p-0">
         <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead className="w-[32%]">节点</TableHead>
-              <TableHead>探测任务</TableHead>
-              {isAdmin && <TableHead className="w-13 text-right">操作</TableHead>}
-            </TableRow>
-          </TableHeader>
+          <TableHeader><TableRow><TableHead className="w-[32%]">节点</TableHead><TableHead>探测任务</TableHead>{isAdmin && <TableHead className="w-13 text-right">操作</TableHead>}</TableRow></TableHeader>
           <TableBody>
             {filtered.map((node) => {
-              const assigned = byNode.get(node.id) ?? []
-              const labelList = assigned.map((t) => t.name).join("、")
+              const assigned = byNode.get(node.id) ?? [], labelList = assigned.map((t) => t.name).join("、")
               return (
                 <TableRow key={node.id}>
                   <TableCell className="whitespace-normal">
-                    <div className="font-medium text-balance break-keep">
-                      {nameText(node.name)}
-                      {node.country && "\u2007"}
-                      {node.country && <CountryBadge code={node.country} pinned={Boolean(node.country_pin)} />}
-                    </div>
+                    <div className="font-medium text-balance break-keep">{nameText(node.name)}{node.country && "\u2007"}{node.country && <CountryBadge code={node.country} pinned={Boolean(node.country_pin)} />}</div>
                     {node.group && <div className="text-xs text-balance text-muted-foreground">{node.group}</div>}
                   </TableCell>
                   <TableCell className="max-w-0 text-sm">
-                    {assigned.length ? (
-                      <div className="truncate" title={labelList}>
-                        <span className="tnum">{assigned.length} 个</span>
-                        <span className="text-muted-foreground"> · {labelList}</span>
-                      </div>
-                    ) : (
-                      <span className="text-muted-foreground">未配置</span>
-                    )}
+                    {assigned.length ? <div className="truncate" title={labelList}><span className="tnum">{assigned.length} 个</span><span className="text-muted-foreground"> · {labelList}</span></div> : <span className="text-muted-foreground">未配置</span>}
                   </TableCell>
-                  {isAdmin && (
-                    <TableCell className="text-right">
-                      <Button variant="ghost" size="icon" onClick={() => setActiveNode(node)} title="选择监控" aria-label="选择监控">
-                        <Pencil />
-                      </Button>
-                    </TableCell>
-                  )}
+                  {isAdmin && <TableCell className="text-right"><Button variant="ghost" size="icon" onClick={() => setActiveNode(node)} title="选择监控" aria-label="选择监控"><Pencil /></Button></TableCell>}
                 </TableRow>
               )
             })}
-            {!filtered.length && (
-              <TableRow>
-                <TableCell colSpan={isAdmin ? 3 : 2} className="py-10 text-center text-sm text-muted-foreground">
-                  {nodes.length ? "没有匹配的节点" : "还没有节点"}
-                </TableCell>
-              </TableRow>
-            )}
+            {!filtered.length && <TableRow><TableCell colSpan={isAdmin ? 3 : 2} className="py-10 text-center text-sm text-muted-foreground">{nodes.length ? "没有匹配的节点" : "还没有节点"}</TableCell></TableRow>}
           </TableBody>
         </Table>
       </Card>

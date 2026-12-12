@@ -11,110 +11,71 @@ import { api, provisionRefusal, refreshNodes, useNodesStatus, type Me, type User
 import { clearSessionPrivateKey } from "@/lib/ed25519"
 
 clearSessionPrivateKey()
-
 export type { Me }
-type AppearanceMode = "light" | "dark" | "system"
 
-const ROLE_TITLES: Record<UserRole, string> = { admin: "Admin", operator: "Operator", viewer: "Viewer" }
-const NEXT_MODE: Record<AppearanceMode, AppearanceMode> = { light: "dark", dark: "system", system: "light" }
-const MODE_HINTS: Record<AppearanceMode, string> = {
-  light: "主题：亮色（点击切换暗色）",
-  dark: "主题：暗色（点击切换跟随系统）",
-  system: "主题：跟随系统（点击切换亮色）",
-}
-const DARK_MQ = matchMedia("(prefers-color-scheme: dark)")
+type ThemeChoice = "light" | "dark" | "system"
+const ROLE_LABELS: Record<UserRole, string> = { admin: "Admin", operator: "Operator", viewer: "Viewer" }
+const CYCLE_ORDER: Record<ThemeChoice, ThemeChoice> = { light: "dark", dark: "system", system: "light" }
+const THEME_TOOLTIPS: Record<ThemeChoice, string> = { light: "主题：亮色（点击切换暗色）", dark: "主题：暗色（点击切换跟随系统）", system: "主题：跟随系统（点击切换亮色）" }
+const SYS_DARK_MQ = matchMedia("(prefers-color-scheme: dark)")
 
-function normalizeAdminPath(raw: string): string {
-  if (raw === "/admin" || raw === "/admin/") return "/admin/nodes"
-  return raw.replace(/\/$/, "") || "/admin/nodes"
-}
+const canonicalPath = (p: string) => (p === "/admin" || p === "/admin/" ? "/admin/nodes" : p.replace(/\/$/, "") || "/admin/nodes")
 
-function useAdminRoute() {
-  const [route, setRoute] = useState(() => {
-    const clean = normalizeAdminPath(location.pathname)
-    if (clean !== location.pathname) history.replaceState({}, "", clean + location.search)
-    return clean
+function useRouteState() {
+  const [cur, setCur] = useState(() => {
+    const fixed = canonicalPath(location.pathname)
+    if (fixed !== location.pathname) history.replaceState({}, "", fixed + location.search)
+    return fixed
   })
+  useEffect(() => {
+    const sync = () => setCur(canonicalPath(location.pathname))
+    addEventListener("popstate", sync)
+    return () => removeEventListener("popstate", sync)
+  }, [])
+  const push = useCallback((to: string) => {
+    const fixed = canonicalPath(to)
+    history.pushState({}, "", fixed)
+    setCur(fixed)
+  }, [])
+  return [cur, push] as const
+}
+
+function useThemeToggle() {
+  const [choice, setChoice] = useState<ThemeChoice>(() => {
+    try { const v = localStorage.getItem("theme"); return v === "light" || v === "dark" ? v : "system" } catch { return "system" }
+  })
+  const osDark = useSyncExternalStore((fn) => { SYS_DARK_MQ.addEventListener("change", fn); return () => SYS_DARK_MQ.removeEventListener("change", fn) }, () => SYS_DARK_MQ.matches)
+  const isDark = choice === "system" ? osDark : choice === "dark"
 
   useEffect(() => {
-    const onPop = () => setRoute(normalizeAdminPath(location.pathname))
-    addEventListener("popstate", onPop)
-    return () => removeEventListener("popstate", onPop)
-  }, [])
-
-  const navigate = useCallback((target: string) => {
-    const next = normalizeAdminPath(target)
-    history.pushState({}, "", next)
-    setRoute(next)
-  }, [])
-
-  return [route, navigate] as const
-}
-
-function useAdminTheme() {
-  const [mode, setMode] = useState<AppearanceMode>(() => {
-    try {
-      const saved = localStorage.getItem("theme")
-      return saved === "light" || saved === "dark" ? saved : "system"
-    } catch {
-      return "system"
-    }
-  })
-
-  const sysDark = useSyncExternalStore(
-    (cb) => {
-      DARK_MQ.addEventListener("change", cb)
-      return () => DARK_MQ.removeEventListener("change", cb)
-    },
-    () => DARK_MQ.matches,
-  )
-
-  const dark = mode === "system" ? sysDark : mode === "dark"
-
-  useEffect(() => {
-    const freeze = document.createElement("style")
-    freeze.textContent = "*,*::before,*::after{transition:none!important}"
-    document.head.append(freeze)
-    document.documentElement.classList.toggle("dark", dark)
+    const s = document.createElement("style")
+    s.textContent = "*,*::before,*::after{transition:none!important}"
+    document.head.append(s)
+    document.documentElement.classList.toggle("dark", isDark)
     void document.body.offsetWidth
-    freeze.remove()
-  }, [dark])
+    s.remove()
+  }, [isDark])
 
-  const cycleMode = useCallback(() => {
-    setMode((prev) => {
-      const next = NEXT_MODE[prev]
-      try {
-        if (next === "system") localStorage.removeItem("theme")
-        else localStorage.setItem("theme", next)
-      } catch {}
+  const step = useCallback(() => {
+    setChoice((prev) => {
+      const next = CYCLE_ORDER[prev]
+      try { if (next === "system") localStorage.removeItem("theme"); else localStorage.setItem("theme", next) } catch {}
       return next
     })
   }, [])
 
-  return { mode, dark, cycleMode }
+  return { choice, isDark, step }
 }
 
-function AdminWorkspace({ path, go, me, reloadMe }: { path: string; go: (to: string) => void; me: Me; reloadMe: () => void }) {
+function ShellBody({ path, go, me, reloadMe }: { path: string; go: (to: string) => void; me: Me; reloadMe: () => void }) {
   const { ready, admin, error } = useNodesStatus()
   const role: UserRole = me.role ?? "admin"
-
-  useEffect(() => {
-    if (me.authed && role === "admin" && admin === false) reloadMe()
-  }, [admin, me.authed, role, reloadMe])
-
+  useEffect(() => { if (me.authed && role === "admin" && admin === false) reloadMe() }, [admin, me.authed, role, reloadMe])
   return (
     <main className="mx-auto max-w-7xl space-y-5 px-4 py-6">
       {error && <p className="text-sm text-destructive">{error}</p>}
       {ready ? (
-        <Admin
-          path={path}
-          go={go}
-          role={role}
-          site={me.site || location.origin}
-          refusal={provisionRefusal(location.origin, me.site)}
-          totpEnabled={Boolean(me.totp_enabled)}
-          reloadMe={reloadMe}
-        />
+        <Admin path={path} go={go} role={role} site={me.site || location.origin} refusal={provisionRefusal(location.origin, me.site)} totpEnabled={Boolean(me.totp_enabled)} reloadMe={reloadMe} />
       ) : (
         <Skeleton className="h-64" />
       )}
@@ -123,41 +84,19 @@ function AdminWorkspace({ path, go, me, reloadMe }: { path: string; go: (to: str
 }
 
 export default function App() {
-  const [path, go] = useAdminRoute()
-  const { mode, dark, cycleMode } = useAdminTheme()
+  const [path, go] = useRouteState()
+  const { choice, isDark, step } = useThemeToggle()
   const [me, setMe] = useState<Me | null>(null)
-  const [loadErr, setLoadErr] = useState("")
+  const [err, setErr] = useState("")
 
-  const reloadMe = useCallback(
-    () =>
-      api<Me>("/me")
-        .then((res) => {
-          setMe(res)
-          setLoadErr("")
-        })
-        .catch((err: Error) => setLoadErr(err.message)),
-    [],
-  )
-
-  useEffect(() => {
-    void reloadMe()
-  }, [reloadMe])
-
-  useEffect(() => {
-    if (me?.site_name) document.title = `${me.site_name} · 后台`
-  }, [me?.site_name])
+  const reloadMe = useCallback(() => api<Me>("/me").then((r) => { setMe(r); setErr("") }).catch((e: Error) => setErr(e.message)), [])
+  useEffect(() => { void reloadMe() }, [reloadMe])
+  useEffect(() => { if (me?.site_name) document.title = `${me.site_name} · 后台` }, [me?.site_name])
 
   if (!me) {
     return (
       <div className="grid min-h-svh place-items-center p-6 text-sm text-muted-foreground">
-        {loadErr ? (
-          <div className="space-y-3 text-center">
-            <p role="alert">加载失败：{loadErr}</p>
-            <Button onClick={reloadMe}>重试</Button>
-          </div>
-        ) : (
-          "加载中…"
-        )}
+        {err ? <div className="space-y-3 text-center"><p role="alert">加载失败：{err}</p><Button onClick={reloadMe}>重试</Button></div> : "加载中…"}
       </div>
     )
   }
@@ -165,66 +104,35 @@ export default function App() {
   if (!me.authed) {
     return (
       <>
-        <Login
-          me={me}
-          onDone={() => {
-            void reloadMe()
-            refreshNodes()
-            go("/admin/nodes")
-          }}
-        />
-        <Toaster position="top-center" theme={dark ? "dark" : "light"} />
+        <Login me={me} onDone={() => { void reloadMe(); refreshNodes(); go("/admin/nodes") }} />
+        <Toaster position="top-center" theme={isDark ? "dark" : "light"} />
       </>
     )
   }
 
-  async function logout() {
-    clearSessionPrivateKey()
-    await api("/auth/logout", { method: "POST" }).catch(() => {})
-    location.href = "/"
-  }
-
+  const signOut = async () => { clearSessionPrivateKey(); await api("/auth/logout", { method: "POST" }).catch(() => {}); location.href = "/" }
   const role: UserRole = me.role ?? "admin"
-  const subAccount = role !== "admin" || Boolean(me.username && me.username !== "admin")
-  const scopeTip = me.allowed_groups?.length ? `授权分组：${me.allowed_groups.join("、")}` : "授权范围：全部分组"
-  const brand =
-    me.site_name && !/^(monitor|aurora monitor|lee-probe)$/i.test(me.site_name.trim()) ? me.site_name : "RustProbe"
+  const isSub = role !== "admin" || Boolean(me.username && me.username !== "admin")
+  const scopeTitle = me.allowed_groups?.length ? `授权分组：${me.allowed_groups.join("、")}` : "授权范围：全部分组"
+  const siteTitle = me.site_name && !/^(monitor|aurora monitor|lee-probe)$/i.test(me.site_name.trim()) ? me.site_name : "RustProbe"
 
   return (
     <TooltipProvider delayDuration={300}>
       <div className="min-h-svh">
         <header className="sticky top-0 z-10 border-b bg-background/80 backdrop-blur-md">
           <div className="mx-auto flex max-w-7xl items-center gap-3 px-4 py-3">
-            <a href="/" className="font-semibold tracking-tight transition-opacity hover:opacity-70">
-              {brand}
-            </a>
+            <a href="/" className="font-semibold tracking-tight transition-opacity hover:opacity-70">{siteTitle}</a>
             <span className="rounded-md bg-muted px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">后台</span>
-            {subAccount && (
-              <Badge variant="outline" title={scopeTip} className="font-normal">
-                {ROLE_TITLES[role]}
-                {me.username && me.username !== "admin" ? ` · ${me.username}` : ""}
-              </Badge>
-            )}
+            {isSub && <Badge variant="outline" title={scopeTitle} className="font-normal">{ROLE_LABELS[role]}{me.username && me.username !== "admin" ? ` · ${me.username}` : ""}</Badge>}
             <div className="flex-1" />
-            <Button variant={path === "/admin/guide" ? "secondary" : "ghost"} size="sm" onClick={() => go("/admin/guide")} title="打开内置中文操作指南">
-              <BookOpen /> 使用指南
-            </Button>
-            <Button variant="ghost" size="sm" asChild>
-              <a href="/">
-                <ExternalLink /> 状态面板
-              </a>
-            </Button>
-            <Button variant="ghost" size="icon" onClick={cycleMode} title={MODE_HINTS[mode]} aria-label={MODE_HINTS[mode]}>
-              {mode === "light" ? <Sun /> : mode === "dark" ? <Moon /> : <Monitor />}
-            </Button>
-            <Button variant="ghost" size="icon" onClick={logout} title="退出登录" aria-label="退出登录">
-              <LogOut />
-            </Button>
+            <Button variant={path === "/admin/guide" ? "secondary" : "ghost"} size="sm" onClick={() => go("/admin/guide")} title="打开内置中文操作指南"><BookOpen /> 使用指南</Button>
+            <Button variant="ghost" size="sm" asChild><a href="/"><ExternalLink /> 状态面板</a></Button>
+            <Button variant="ghost" size="icon" onClick={step} title={THEME_TOOLTIPS[choice]} aria-label={THEME_TOOLTIPS[choice]}>{choice === "light" ? <Sun /> : choice === "dark" ? <Moon /> : <Monitor />}</Button>
+            <Button variant="ghost" size="icon" onClick={signOut} title="退出登录" aria-label="退出登录"><LogOut /></Button>
           </div>
         </header>
-
-        <AdminWorkspace path={path} go={go} me={me} reloadMe={reloadMe} />
-        <Toaster position="top-center" theme={dark ? "dark" : "light"} />
+        <ShellBody path={path} go={go} me={me} reloadMe={reloadMe} />
+        <Toaster position="top-center" theme={isDark ? "dark" : "light"} />
       </div>
     </TooltipProvider>
   )

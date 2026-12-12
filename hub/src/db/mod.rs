@@ -1,28 +1,19 @@
 //! SQLite storage coordinator: pooled read-only readers, batched telemetry writes, settings cache, and domain submodules.
 
-mod alerts;
-mod auth;
-mod backup;
-mod fleet;
-mod integrations;
-mod models;
-mod probes;
-mod schema;
-mod status;
-mod telemetry;
+mod alerts; mod auth; mod backup; mod fleet; mod integrations;
+mod models; mod probes; mod schema; mod status; mod telemetry;
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard, RwLock, TryLockError};
-use std::time::Duration;
+use std::{
+    collections::HashMap,
+    sync::{atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering}, Mutex, MutexGuard, RwLock, TryLockError},
+    time::Duration,
+};
 
 use anyhow::Result;
 use rusqlite::{Connection, OpenFlags};
 use tokio::runtime::RuntimeFlavor;
 
-use crate::crypto::Keyring;
-use crate::recurring::Recurring;
-use crate::zone::Zone;
+use crate::{crypto::Keyring, recurring::Recurring, zone::Zone};
 
 pub use models::{
     AlertLogInput, DdnsRuleInput, DdnsRuleRow, DomainWatchCheckResult, DomainWatchInput,
@@ -218,33 +209,19 @@ pub struct Db {
     failing: Recurring,
 }
 
-impl Drop for Db {
-    fn drop(&mut self) {
-        self.commit_batch();
-    }
-}
+impl Drop for Db { fn drop(&mut self) { self.commit_batch(); } }
 
 impl Db {
     pub fn open(path: &str) -> Result<Self> {
         let conn = Connection::open(path)?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        anyhow::ensure!(
-            version <= schema::SCHEMA_VERSION,
-            "数据库版本 {version} 高于此 Hub 支持的 {}",
-            schema::SCHEMA_VERSION
-        );
+        anyhow::ensure!(version <= schema::SCHEMA_VERSION, "数据库版本 {version} 高于此 Hub 支持的 {}", schema::SCHEMA_VERSION);
         let keyring = Keyring::load_or_create(path, || {
-            schema::visit_encrypted_credentials(&conn, |_, _| {
-                anyhow::bail!("数据库已有加密凭据，请提供原数据库 .key 或 MONITOR_SECRET_KEY");
-            })
+            schema::visit_encrypted_credentials(&conn, |_, _| anyhow::bail!("数据库已有加密凭据，请提供原数据库 .key 或 MONITOR_SECRET_KEY"))
         })?;
         schema::check_encrypted_credentials(&conn, &keyring)?;
 
-        let is_fresh = conn.query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'",
-            [],
-            |r| r.get::<_, i64>(0),
-        )? == 0;
+        let is_fresh = conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'", [], |r| r.get::<_, i64>(0))? == 0;
         conn.execute_batch(schema::SCHEMA)?;
         restrict_db_files(path);
         schema::migrate(&conn, if is_fresh { schema::SCHEMA_VERSION } else { version }, &keyring)?;
@@ -258,26 +235,15 @@ impl Db {
         let (readers, wal_path, auth_reader) = if file.is_empty() {
             (Vec::new(), String::new(), None)
         } else {
-            let pool = (0..READER_POOL_SIZE)
-                .map(|_| open_read_only(&file).map(Mutex::new))
-                .collect::<Result<Vec<_>>>()?;
-            let auth = open_read_only(&file)?;
-            (pool, format!("{file}-wal"), Some(Mutex::new(auth)))
+            let pool = (0..READER_POOL_SIZE).map(|_| open_read_only(&file).map(Mutex::new)).collect::<Result<Vec<_>>>()?;
+            (pool, format!("{file}-wal"), Some(Mutex::new(open_read_only(&file)?)))
         };
         let caches = load_caches(&conn, &keyring)?;
-
         Ok(Self {
-            readers,
-            auth_reader,
-            next_reader: AtomicUsize::new(0),
-            wal_path,
-            conn: Mutex::new(conn),
-            keyring,
-            settings: RwLock::new(caches.settings),
-            has_passkeys: AtomicBool::new(caches.has_passkeys),
-            lost: AtomicBool::new(false),
-            rollback_gen: AtomicU64::new(0),
-            failing: Recurring::new("committing the reports' writes"),
+            readers, auth_reader, next_reader: AtomicUsize::new(0), wal_path,
+            conn: Mutex::new(conn), keyring, settings: RwLock::new(caches.settings),
+            has_passkeys: AtomicBool::new(caches.has_passkeys), lost: AtomicBool::new(false),
+            rollback_gen: AtomicU64::new(0), failing: Recurring::new("committing the reports' writes"),
         })
     }
 

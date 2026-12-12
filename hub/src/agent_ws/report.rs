@@ -16,202 +16,91 @@ pub(super) const MAX_PVE_GUESTS: usize = 64;
 pub(super) const MAX_ZFS_POOLS: usize = 16;
 pub(super) const IFACE_MAX_BYTES: usize = 1024;
 
-pub(super) const STICKY_KEYS: [&str; 5] = [
-    "boot_id",
-    "iface",
-    "mem_total",
-    "swap_total",
-    "disk_total",
-];
-
+pub(super) const STICKY_KEYS: [&str; 5] = ["boot_id", "iface", "mem_total", "swap_total", "disk_total"];
 const AVG_FLOATS: [&str; 3] = ["cpu", "cpu_steal", "temp"];
-const AVG_INTS: [&str; 8] = [
-    "mem_used",
-    "swap_used",
-    "disk_used",
-    "tcp",
-    "udp",
-    "procs",
-    "disk_read",
-    "disk_write",
-];
+const AVG_INTS: [&str; 8] = ["mem_used", "swap_used", "disk_used", "tcp", "udp", "procs", "disk_read", "disk_write"];
 const MAX_FLOATS: [(&str, &str); 1] = [("cpu", "cpu_max")];
 const MAX_INTS: [(&str, &str); 2] = [("net_rx", "net_rx_max"), ("net_tx", "net_tx_max")];
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
-pub struct OpsIdentity {
-    pub node: String,
-    pub deployment: String,
-}
+pub struct OpsIdentity { pub node: String, pub deployment: String }
 
-#[derive(Serialize, Deserialize, Debug, Clone)]
-pub struct OpsReply {
-    #[serde(default)]
-    pub req_id: String,
-    #[serde(default)]
-    pub ok: bool,
-    #[serde(default)]
-    pub error: String,
-    #[serde(default)]
-    pub status: String,
-    #[serde(default)]
-    pub data: Value,
-}
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+#[serde(default)]
+pub struct OpsReply { pub req_id: String, pub ok: bool, pub error: String, pub status: String, pub data: Value }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
-pub struct DiskMount {
-    pub fs: String,
-    pub mount: String,
-    pub total: u64,
-    pub used: u64,
-}
+pub struct DiskMount { pub fs: String, pub mount: String, pub total: u64, pub used: u64 }
 
 #[derive(Debug, Default, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
 pub struct ContainerInfo {
-    #[serde(default, deserialize_with = "de_nonneg_f64")]
-    pub cpu: f64,
-    #[serde(default)]
-    pub image: String,
-    #[serde(default)]
-    pub mem: u64,
-    #[serde(default)]
-    pub name: String,
-    #[serde(default)]
-    pub state: String,
-    #[serde(default)]
-    pub status: String,
+    #[serde(deserialize_with = "de_nonneg_f64")] pub cpu: f64,
+    pub image: String, pub mem: u64, pub name: String, pub state: String, pub status: String,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
 pub struct GpuInfo {
-    #[serde(default)]
-    pub mem_total: u64,
-    #[serde(default)]
-    pub mem_used: u64,
-    #[serde(default)]
-    pub name: String,
-    #[serde(default, deserialize_with = "de_nonneg_f64")]
-    pub power_w: f64,
-    #[serde(default, deserialize_with = "de_nonneg_f64")]
-    pub temp: f64,
-    #[serde(default, deserialize_with = "de_nonneg_f64")]
-    pub util: f64,
+    pub mem_total: u64, pub mem_used: u64, pub name: String,
+    #[serde(deserialize_with = "de_nonneg_f64")] pub power_w: f64,
+    #[serde(deserialize_with = "de_nonneg_f64")] pub temp: f64,
+    #[serde(deserialize_with = "de_nonneg_f64")] pub util: f64,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
 pub struct SmartInfo {
-    #[serde(default)]
-    pub device: String,
-    #[serde(default)]
-    pub health: String,
-    #[serde(default)]
-    pub model: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub power_hours: Option<u64>,
-    #[serde(default, deserialize_with = "de_nonneg_f64")]
-    pub temp: f64,
-    #[serde(default, deserialize_with = "de_opt_wear", skip_serializing_if = "Option::is_none")]
-    pub wear_pct: Option<u8>,
+    pub device: String, pub health: String, pub model: String,
+    #[serde(skip_serializing_if = "Option::is_none")] pub power_hours: Option<u64>,
+    #[serde(deserialize_with = "de_nonneg_f64")] pub temp: f64,
+    #[serde(deserialize_with = "de_opt_wear", skip_serializing_if = "Option::is_none")] pub wear_pct: Option<u8>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
 pub struct RouteInfo {
-    #[serde(default)]
-    pub carrier: String,
-    #[serde(default)]
-    pub detail: String,
-    #[serde(default)]
-    pub line: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rtt_ms: Option<u32>,
+    pub carrier: String, pub detail: String, pub line: String,
+    #[serde(skip_serializing_if = "Option::is_none")] pub rtt_ms: Option<u32>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
-pub struct ServiceStatus {
-    #[serde(default)]
-    pub detail: String,
-    #[serde(default)]
-    pub kind: String,
-    #[serde(default)]
-    pub name: String,
-    #[serde(default)]
-    pub ok: bool,
-    #[serde(default)]
-    pub target: String,
-}
+#[serde(default)]
+pub struct ServiceStatus { pub detail: String, pub kind: String, pub name: String, pub ok: bool, pub target: String }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
-pub struct UnlockInfo {
-    #[serde(default)]
-    pub region: String,
-    #[serde(default)]
-    pub service: String,
-    #[serde(default)]
-    pub status: String,
-}
+#[serde(default)]
+pub struct UnlockInfo { pub region: String, pub service: String, pub status: String }
 
 #[derive(Debug, Default, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
 pub struct PveGuest {
-    #[serde(default, deserialize_with = "de_nonneg_f64")]
-    pub cpu: f64,
-    #[serde(default)]
-    pub kind: String,
-    #[serde(default)]
-    pub mem: u64,
-    #[serde(default)]
-    pub mem_max: u64,
-    #[serde(default)]
-    pub name: String,
-    #[serde(default)]
-    pub status: String,
-    #[serde(default)]
-    pub vmid: u32,
+    #[serde(deserialize_with = "de_nonneg_f64")] pub cpu: f64,
+    pub kind: String, pub mem: u64, pub mem_max: u64, pub name: String, pub status: String, pub vmid: u32,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
 pub struct PveInfo {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub guests: Vec<PveGuest>,
-    #[serde(default)]
-    pub lxc_running: u32,
-    #[serde(default)]
-    pub lxc_total: u32,
-    #[serde(default)]
-    pub qemu_running: u32,
-    #[serde(default)]
-    pub qemu_total: u32,
+    #[serde(skip_serializing_if = "Vec::is_empty")] pub guests: Vec<PveGuest>,
+    pub lxc_running: u32, pub lxc_total: u32, pub qemu_running: u32, pub qemu_total: u32,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
 pub struct UpsInfo {
-    #[serde(default, deserialize_with = "de_nonneg_f64")]
-    pub charge_pct: f64,
-    #[serde(default, deserialize_with = "de_nonneg_f64")]
-    pub load_pct: f64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub power_w: Option<f64>,
-    #[serde(default, alias = "runtime_s", skip_serializing_if = "Option::is_none")]
-    pub runtime_secs: Option<u64>,
-    #[serde(default)]
+    #[serde(deserialize_with = "de_nonneg_f64")] pub charge_pct: f64,
+    #[serde(deserialize_with = "de_nonneg_f64")] pub load_pct: f64,
+    #[serde(skip_serializing_if = "Option::is_none")] pub power_w: Option<f64>,
+    #[serde(alias = "runtime_s", skip_serializing_if = "Option::is_none")] pub runtime_secs: Option<u64>,
     pub status: String,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
 pub struct ZfsPool {
-    #[serde(default)]
-    pub alloc: u64,
-    #[serde(default)]
-    pub errors: u64,
-    #[serde(default)]
-    pub frag_pct: u8,
-    #[serde(default)]
-    pub free: u64,
-    #[serde(default)]
-    pub health: String,
-    #[serde(default)]
-    pub name: String,
-    #[serde(default)]
-    pub size: u64,
+    pub alloc: u64, pub errors: u64, pub frag_pct: u8, pub free: u64,
+    pub health: String, pub name: String, pub size: u64,
 }
 
 fn de_nonneg_f64<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
@@ -380,41 +269,24 @@ fn de_zfs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<ZfsPool>>
 macro_rules! define_report {
     ($($field:ident),* $(,)?) => {
         #[derive(Debug, Default, Clone, PartialEq, Deserialize, Serialize)]
+        #[serde(default)]
         pub struct Report {
-            #[serde(default, deserialize_with = "de_present", skip_serializing_if = "Option::is_none")]
-            pub(super) boot_id: Option<Value>,
-            #[serde(default, deserialize_with = "de_iface", skip_serializing_if = "Option::is_none")]
-            iface: Option<String>,
-            #[serde(default, deserialize_with = "de_present", skip_serializing_if = "Option::is_none")]
-            pub(super) load: Option<[Number; 3]>,
-            #[serde(default, deserialize_with = "de_disks", skip_serializing_if = "Option::is_none")]
-            disks: Option<Vec<DiskMount>>,
-            #[serde(default, deserialize_with = "de_containers", skip_serializing_if = "Option::is_none")]
-            containers: Option<Vec<ContainerInfo>>,
-            #[serde(default, deserialize_with = "de_gpus", skip_serializing_if = "Option::is_none")]
-            gpus: Option<Vec<GpuInfo>>,
-            #[serde(default, deserialize_with = "de_smart", skip_serializing_if = "Option::is_none")]
-            smart: Option<Vec<SmartInfo>>,
-            #[serde(default, deserialize_with = "de_routes", skip_serializing_if = "Option::is_none")]
-            routes: Option<Vec<RouteInfo>>,
-            #[serde(default, deserialize_with = "de_services", skip_serializing_if = "Option::is_none")]
-            services: Option<Vec<ServiceStatus>>,
-            #[serde(default, deserialize_with = "de_unlocks", skip_serializing_if = "Option::is_none")]
-            unlocks: Option<Vec<UnlockInfo>>,
-            #[serde(default, deserialize_with = "de_pve", skip_serializing_if = "Option::is_none")]
-            pve: Option<PveInfo>,
-            #[serde(default, deserialize_with = "de_ups", skip_serializing_if = "Option::is_none")]
-            ups: Option<UpsInfo>,
-            #[serde(default, deserialize_with = "de_zfs", skip_serializing_if = "Option::is_none")]
-            zfs: Option<Vec<ZfsPool>>,
-            #[serde(default, deserialize_with = "de_ssh_ip", skip_serializing)]
-            pub(super) ssh_alert_ip: Option<String>,
-            #[serde(default, deserialize_with = "de_ssh_status", skip_serializing_if = "Option::is_none")]
-            ssh_status: Option<String>,
-            $(
-                #[serde(default, deserialize_with = "de_present", skip_serializing_if = "Option::is_none")]
-                pub(super) $field: Option<Number>,
-            )*
+            #[serde(deserialize_with = "de_present", skip_serializing_if = "Option::is_none")] pub(super) boot_id: Option<Value>,
+            #[serde(deserialize_with = "de_iface", skip_serializing_if = "Option::is_none")] iface: Option<String>,
+            #[serde(deserialize_with = "de_present", skip_serializing_if = "Option::is_none")] pub(super) load: Option<[Number; 3]>,
+            #[serde(deserialize_with = "de_disks", skip_serializing_if = "Option::is_none")] disks: Option<Vec<DiskMount>>,
+            #[serde(deserialize_with = "de_containers", skip_serializing_if = "Option::is_none")] containers: Option<Vec<ContainerInfo>>,
+            #[serde(deserialize_with = "de_gpus", skip_serializing_if = "Option::is_none")] gpus: Option<Vec<GpuInfo>>,
+            #[serde(deserialize_with = "de_smart", skip_serializing_if = "Option::is_none")] smart: Option<Vec<SmartInfo>>,
+            #[serde(deserialize_with = "de_routes", skip_serializing_if = "Option::is_none")] routes: Option<Vec<RouteInfo>>,
+            #[serde(deserialize_with = "de_services", skip_serializing_if = "Option::is_none")] services: Option<Vec<ServiceStatus>>,
+            #[serde(deserialize_with = "de_unlocks", skip_serializing_if = "Option::is_none")] unlocks: Option<Vec<UnlockInfo>>,
+            #[serde(deserialize_with = "de_pve", skip_serializing_if = "Option::is_none")] pve: Option<PveInfo>,
+            #[serde(deserialize_with = "de_ups", skip_serializing_if = "Option::is_none")] ups: Option<UpsInfo>,
+            #[serde(deserialize_with = "de_zfs", skip_serializing_if = "Option::is_none")] zfs: Option<Vec<ZfsPool>>,
+            #[serde(deserialize_with = "de_ssh_ip", skip_serializing)] pub(super) ssh_alert_ip: Option<String>,
+            #[serde(deserialize_with = "de_ssh_status", skip_serializing_if = "Option::is_none")] ssh_status: Option<String>,
+            $( #[serde(deserialize_with = "de_present", skip_serializing_if = "Option::is_none")] pub(super) $field: Option<Number>, )*
         }
 
         impl Report {
@@ -423,41 +295,16 @@ macro_rules! define_report {
             }
 
             pub(crate) fn figure(&self, key: &str) -> Option<&Number> {
-                match key {
-                    $(stringify!($field) => self.$field.as_ref(),)*
-                    _ => None,
-                }
+                match key { $(stringify!($field) => self.$field.as_ref(),)* _ => None }
             }
         }
     };
 }
 
 define_report!(
-    uptime,
-    cpu,
-    cpu_steal,
-    cpu_iowait,
-    mem_total,
-    mem_used,
-    mem_cached,
-    swap_total,
-    swap_used,
-    disk_total,
-    disk_used,
-    disk_read,
-    disk_write,
-    net_rx_total,
-    net_tx_total,
-    net_rx,
-    net_tx,
-    tcp,
-    udp,
-    procs,
-    temp,
-    containers_running,
-    containers_total,
-    oom_kills,
-    ssh_failed,
+    uptime, cpu, cpu_steal, cpu_iowait, mem_total, mem_used, mem_cached, swap_total, swap_used,
+    disk_total, disk_used, disk_read, disk_write, net_rx_total, net_tx_total, net_rx, net_tx,
+    tcp, udp, procs, temp, containers_running, containers_total, oom_kills, ssh_failed,
 );
 
 impl Report {

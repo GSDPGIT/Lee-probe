@@ -179,159 +179,149 @@ pub(crate) fn compressible() -> impl Predicate {
         })
 }
 
-pub(crate) fn router(app: Shared) -> Router {
-    let public_and_panel = Router::new()
-        .route(
-            "/healthz",
-            get(|| async { ([(header::CACHE_CONTROL, "no-store")], StatusCode::NO_CONTENT) }),
-        )
-        .route("/api/me", get(api::me))
-        .route("/api/nodes", get(api::nodes).post(api::create_node))
-        .route("/api/nodes/focus-probes", get(api::focus_probes))
-        .route("/api/nodes/{id}/metrics", get(api::metrics))
-        .route("/api/latency-matrix", get(api::latency_matrix))
-        .route("/api/rates", get(api::fx_rates))
-        .route("/api/push-monitors/public", get(api::public_push_monitors))
-        .route("/api/push-monitors/{id}/history", get(api::push_monitor_history))
-        .route("/api/incidents", get(api::public_incidents))
-        .route("/api/status-pages/_host", get(api::status_page_by_host))
-        .route("/api/status-pages/{slug}", get(api::public_status_page))
-        .route("/api/status-pages/{slug}/rss.xml", get(api::status_page_rss))
-        .route("/api/webpush/vapid-public-key", get(webpush::vapid_public_key))
-        .route("/api/webpush/subscribe", post(webpush::subscribe))
-        .route("/api/webpush/subscription", post(webpush::subscription))
-        .route("/api/webpush/test", post(webpush::test_webpush))
-        .route("/api/v1/scriptable.js", get(webpush::scriptable_widget))
-        .route("/metrics", get(api::prometheus_metrics))
-        .route("/api/metrics", get(api::prometheus_metrics))
-        .route("/api/v1/fleet", get(api::fleet_overview))
-        .route("/api/v1/widget", get(api::widget_overview))
-        .route("/api/badge/summary.svg", get(api::badge_summary))
-        .route("/api/badge/node/{tail}", get(api::badge_node))
-        .route("/api/ws", get(api::live_ws))
-        .route("/api/themes/{short}/config", get(api::theme_config).put(api::save_theme_config))
-        .route("/api/auth/login", post(auth::login))
-        .route("/api/auth/logout", post(auth::logout))
-        .route("/api/auth/github", get(auth::github_start))
-        .route("/api/auth/github/callback", get(auth::github_callback))
-        .route("/api/auth/oidc", get(auth::oidc_start))
-        .route("/api/auth/oidc/callback", get(auth::oidc_callback))
-        .route("/api/auth/totp/setup", post(auth::totp_setup))
-        .route("/api/auth/totp/enable", post(auth::totp_enable))
-        .route("/api/auth/totp/disable", post(auth::totp_disable))
-        .route("/api/auth/passkey/register/start", post(auth::passkey_register_start))
-        .route("/api/auth/passkey/register/finish", post(auth::passkey_register_finish))
-        .route("/api/auth/passkeys", get(auth::list_passkeys))
-        .route("/api/auth/passkeys/{id}", delete(auth::delete_passkey))
-        .route("/api/auth/passkey/login/start", post(auth::passkey_login_start))
-        .route("/api/auth/passkey/login/finish", post(auth::passkey_login_finish))
-        .route("/api/users", get(auth::list_users).post(auth::create_user))
-        .route("/api/users/{id}", put(auth::update_user).delete(auth::delete_user))
-        .route("/api/path-probes", get(path_probe::list).post(path_probe::run))
-        .route("/api/register-window", post(api::open_register).delete(api::close_register))
-        .route("/api/nodes/order", put(api::reorder_nodes))
-        .route("/api/nodes/batch", put(api::update_nodes).post(api::batch_nodes_as))
-        .route("/api/nodes/ops-batch", post(api::exec_batch_ops))
-        .route("/api/nodes/{id}", put(api::update_node_as).delete(api::delete_node))
-        .route("/api/nodes/{id}/ops", get(api::ops_identity).post(api::exec_node_ops))
-        .route("/api/nodes/{id}/rbl-check", post(netdiag::check_node_rbl_now))
-        .route("/api/nodes/{id}/reprobe", post(api::reprobe_node))
-        .route("/api/nodes/{id}/token", get(api::node_token).post(api::reset_token))
-        .route("/api/nodes/{id}/traffic", put(api::patch_traffic))
-        .route("/api/nodes/{id}/ping-tasks", put(api::set_node_ping_tasks))
-        .route(
-            "/api/ping-tasks",
-            get(api::ping_tasks_view).post(api::save_ping_task).put(api::save_ping_task),
-        )
-        .route("/api/ping-tasks/order", put(api::reorder_ping_tasks))
-        .route("/api/ping-tasks/{id}", put(api::update_ping_task).delete(api::delete_ping_task))
-        .route("/api/domain-watches", get(netdiag::list_domain_watches).post(netdiag::create_domain_watch))
-        .route(
-            "/api/domain-watches/{id}",
-            put(netdiag::update_domain_watch).delete(netdiag::delete_domain_watch),
-        )
-        .route("/api/domain-watches/{id}/check", post(netdiag::check_domain_watch_now))
-        .route("/api/push-monitors", get(api::list_push_monitors).post(api::create_push_monitor))
-        .route(
-            "/api/push-monitors/{id}",
-            put(api::update_push_monitor).delete(api::delete_push_monitor),
-        )
-        .route("/api/ddns-rules", get(ddns::list_ddns_rules).post(ddns::create_ddns_rule))
-        .route("/api/ddns-rules/{id}", put(ddns::update_ddns_rule).delete(ddns::delete_ddns_rule))
-        .route("/api/ddns-rules/{id}/sync", post(ddns::sync_ddns_rule_now))
-        .route(
-            "/api/admin/status-pages",
-            get(api::admin_list_status_pages).post(api::admin_create_status_page),
-        )
-        .route(
-            "/api/admin/status-pages/{id}",
-            put(api::admin_update_status_page).delete(api::admin_delete_status_page),
-        )
-        .route("/api/admin/status-subscribers", get(api::admin_list_status_subscribers))
-        .route("/api/admin/status-subscribers/{id}", delete(api::admin_delete_status_subscriber))
-        .route("/api/admin/incidents", get(api::admin_list_incidents).post(api::admin_create_incident))
-        .route(
-            "/api/admin/incidents/{id}",
-            put(api::admin_update_incident).delete(api::admin_delete_incident),
-        )
-        .route("/api/admin/gitops/export", get(gitops::export_gitops))
-        .route("/api/api-keys", get(api::list_api_keys).post(api::create_api_key))
-        .route("/api/api-keys/{id}", delete(api::delete_api_key))
-        .route("/api/sessions", get(api::sessions))
-        .route("/api/sessions/{id}", delete(api::delete_session))
-        .route("/api/settings", get(api::settings).put(api::save_settings))
-        .route("/api/version", get(api::versions))
-        .route("/api/notify/test", post(notify::test))
-        .route("/api/notify/digest-test", post(notify::digest_test))
-        .route("/api/notify-logs", get(notify::list_logs).delete(notify::clear_logs))
-        .route("/api/notify-logs/{id}/retry", post(notify::retry_log))
-        .route("/api/notify-channels", get(notify::list_channels).post(notify::create_channel))
-        .route("/api/notify-channels/{id}", put(notify::update_channel).delete(notify::delete_channel))
-        .route("/api/notify-channels/{id}/test", post(notify::test_channel))
-        .route("/api/themes", get(api::themes))
-        .route("/api/themes/{short}", delete(api::delete_theme))
-        .route("/api/themes/{short}/preview", get(api::theme_preview))
-        .route("/api/themes/{short}/update", post(api::update_theme))
-        .route("/api/theme-install", post(api::install_theme))
-        .route("/api/db", get(api::db_stats))
-        .route("/api/db/backup", get(api::db_backup))
-        .route("/api/db/backup-remote", post(backup_remote::trigger_backup_remote))
-        .route("/api/db/vacuum", post(api::db_vacuum))
-        .fallback(frontend::serve)
-        .layer(RequestBodyLimitLayer::new(64 * 1024));
+macro_rules! mount_routes {
+    ($router:expr, $( $path:literal => $handler:expr ),* $(,)?) => {
+        $router $( .route($path, $handler) )*
+    };
+}
 
-    let gitops_upload = Router::new()
-        .route("/api/admin/gitops/import", post(gitops::import_gitops))
+pub(crate) fn router(app: Shared) -> Router {
+    let health = get(|| async { ([(header::CACHE_CONTROL, "no-store")], StatusCode::NO_CONTENT) });
+    let public_and_panel = mount_routes!(
+        Router::new(),
+        "/healthz" => health,
+        "/api/me" => get(api::me),
+        "/api/nodes" => get(api::nodes).post(api::create_node),
+        "/api/nodes/focus-probes" => get(api::focus_probes),
+        "/api/nodes/{id}/metrics" => get(api::metrics),
+        "/api/latency-matrix" => get(api::latency_matrix),
+        "/api/rates" => get(api::fx_rates),
+        "/api/push-monitors/public" => get(api::public_push_monitors),
+        "/api/push-monitors/{id}/history" => get(api::push_monitor_history),
+        "/api/incidents" => get(api::public_incidents),
+        "/api/status-pages/_host" => get(api::status_page_by_host),
+        "/api/status-pages/{slug}" => get(api::public_status_page),
+        "/api/status-pages/{slug}/rss.xml" => get(api::status_page_rss),
+        "/api/webpush/vapid-public-key" => get(webpush::vapid_public_key),
+        "/api/webpush/subscribe" => post(webpush::subscribe),
+        "/api/webpush/subscription" => post(webpush::subscription),
+        "/api/webpush/test" => post(webpush::test_webpush),
+        "/api/v1/scriptable.js" => get(webpush::scriptable_widget),
+        "/metrics" => get(api::prometheus_metrics),
+        "/api/metrics" => get(api::prometheus_metrics),
+        "/api/v1/fleet" => get(api::fleet_overview),
+        "/api/v1/widget" => get(api::widget_overview),
+        "/api/badge/summary.svg" => get(api::badge_summary),
+        "/api/badge/node/{tail}" => get(api::badge_node),
+        "/api/ws" => get(api::live_ws),
+        "/api/themes/{short}/config" => get(api::theme_config).put(api::save_theme_config),
+        "/api/auth/login" => post(auth::login),
+        "/api/auth/logout" => post(auth::logout),
+        "/api/auth/github" => get(auth::github_start),
+        "/api/auth/github/callback" => get(auth::github_callback),
+        "/api/auth/oidc" => get(auth::oidc_start),
+        "/api/auth/oidc/callback" => get(auth::oidc_callback),
+        "/api/auth/totp/setup" => post(auth::totp_setup),
+        "/api/auth/totp/enable" => post(auth::totp_enable),
+        "/api/auth/totp/disable" => post(auth::totp_disable),
+        "/api/auth/passkey/register/start" => post(auth::passkey_register_start),
+        "/api/auth/passkey/register/finish" => post(auth::passkey_register_finish),
+        "/api/auth/passkeys" => get(auth::list_passkeys),
+        "/api/auth/passkeys/{id}" => delete(auth::delete_passkey),
+        "/api/auth/passkey/login/start" => post(auth::passkey_login_start),
+        "/api/auth/passkey/login/finish" => post(auth::passkey_login_finish),
+        "/api/users" => get(auth::list_users).post(auth::create_user),
+        "/api/users/{id}" => put(auth::update_user).delete(auth::delete_user),
+        "/api/path-probes" => get(path_probe::list).post(path_probe::run),
+        "/api/register-window" => post(api::open_register).delete(api::close_register),
+        "/api/nodes/order" => put(api::reorder_nodes),
+        "/api/nodes/batch" => put(api::update_nodes).post(api::batch_nodes_as),
+        "/api/nodes/ops-batch" => post(api::exec_batch_ops),
+        "/api/nodes/{id}" => put(api::update_node_as).delete(api::delete_node),
+        "/api/nodes/{id}/ops" => get(api::ops_identity).post(api::exec_node_ops),
+        "/api/nodes/{id}/rbl-check" => post(netdiag::check_node_rbl_now),
+        "/api/nodes/{id}/reprobe" => post(api::reprobe_node),
+        "/api/nodes/{id}/token" => get(api::node_token).post(api::reset_token),
+        "/api/nodes/{id}/traffic" => put(api::patch_traffic),
+        "/api/nodes/{id}/ping-tasks" => put(api::set_node_ping_tasks),
+        "/api/ping-tasks" => get(api::ping_tasks_view).post(api::save_ping_task).put(api::save_ping_task),
+        "/api/ping-tasks/order" => put(api::reorder_ping_tasks),
+        "/api/ping-tasks/{id}" => put(api::update_ping_task).delete(api::delete_ping_task),
+        "/api/domain-watches" => get(netdiag::list_domain_watches).post(netdiag::create_domain_watch),
+        "/api/domain-watches/{id}" => put(netdiag::update_domain_watch).delete(netdiag::delete_domain_watch),
+        "/api/domain-watches/{id}/check" => post(netdiag::check_domain_watch_now),
+        "/api/push-monitors" => get(api::list_push_monitors).post(api::create_push_monitor),
+        "/api/push-monitors/{id}" => put(api::update_push_monitor).delete(api::delete_push_monitor),
+        "/api/ddns-rules" => get(ddns::list_ddns_rules).post(ddns::create_ddns_rule),
+        "/api/ddns-rules/{id}" => put(ddns::update_ddns_rule).delete(ddns::delete_ddns_rule),
+        "/api/ddns-rules/{id}/sync" => post(ddns::sync_ddns_rule_now),
+        "/api/admin/status-pages" => get(api::admin_list_status_pages).post(api::admin_create_status_page),
+        "/api/admin/status-pages/{id}" => put(api::admin_update_status_page).delete(api::admin_delete_status_page),
+        "/api/admin/status-subscribers" => get(api::admin_list_status_subscribers),
+        "/api/admin/status-subscribers/{id}" => delete(api::admin_delete_status_subscriber),
+        "/api/admin/incidents" => get(api::admin_list_incidents).post(api::admin_create_incident),
+        "/api/admin/incidents/{id}" => put(api::admin_update_incident).delete(api::admin_delete_incident),
+        "/api/admin/gitops/export" => get(gitops::export_gitops),
+        "/api/api-keys" => get(api::list_api_keys).post(api::create_api_key),
+        "/api/api-keys/{id}" => delete(api::delete_api_key),
+        "/api/sessions" => get(api::sessions),
+        "/api/sessions/{id}" => delete(api::delete_session),
+        "/api/settings" => get(api::settings).put(api::save_settings),
+        "/api/version" => get(api::versions),
+        "/api/notify/test" => post(notify::test),
+        "/api/notify/digest-test" => post(notify::digest_test),
+        "/api/notify-logs" => get(notify::list_logs).delete(notify::clear_logs),
+        "/api/notify-logs/{id}/retry" => post(notify::retry_log),
+        "/api/notify-channels" => get(notify::list_channels).post(notify::create_channel),
+        "/api/notify-channels/{id}" => put(notify::update_channel).delete(notify::delete_channel),
+        "/api/notify-channels/{id}/test" => post(notify::test_channel),
+        "/api/themes" => get(api::themes),
+        "/api/themes/{short}" => delete(api::delete_theme),
+        "/api/themes/{short}/preview" => get(api::theme_preview),
+        "/api/themes/{short}/update" => post(api::update_theme),
+        "/api/theme-install" => post(api::install_theme),
+        "/api/db" => get(api::db_stats),
+        "/api/db/backup" => get(api::db_backup),
+        "/api/db/backup-remote" => post(backup_remote::trigger_backup_remote),
+        "/api/db/vacuum" => post(api::db_vacuum),
+    )
+    .fallback(frontend::serve)
+    .layer(RequestBodyLimitLayer::new(64 * 1024));
+
+    let gitops_upload = mount_routes!(Router::new(), "/api/admin/gitops/import" => post(gitops::import_gitops))
         .layer(RequestBodyLimitLayer::new(600 * 1024))
         .with_state(app.clone());
 
-    let chunked_uploads = Router::new()
-        .route("/api/db/restore", post(api::db_restore))
-        .route("/api/themes", post(api::upload_theme))
-        .layer(RequestBodyLimitLayer::new(api::MAX_CHUNK))
-        .with_state(app.clone());
+    let chunked_uploads = mount_routes!(
+        Router::new(),
+        "/api/db/restore" => post(api::db_restore),
+        "/api/themes" => post(api::upload_theme),
+    )
+    .layer(RequestBodyLimitLayer::new(api::MAX_CHUNK))
+    .with_state(app.clone());
 
-    let public_subscribe = Router::new()
-        .route(
-            "/api/status-pages/{slug}/subscribe",
-            post(api::subscribe_status_page).options(api::subscribe_status_page_preflight),
-        )
-        .layer(RequestBodyLimitLayer::new(64 * 1024))
-        .with_state(app.clone());
+    let public_subscribe = mount_routes!(
+        Router::new(),
+        "/api/status-pages/{slug}/subscribe" => post(api::subscribe_status_page).options(api::subscribe_status_page_preflight),
+    )
+    .layer(RequestBodyLimitLayer::new(64 * 1024))
+    .with_state(app.clone());
 
-    let agent_and_machine = Router::new()
-        .route("/api/agent/ws", get(agent_ws::handler))
-        .route("/api/agent/echo", get(agent_ws::echo))
-        .route("/api/agent/register", post(api::agent_register))
-        .route("/api/push/{token}", get(api::push_heartbeat).post(api::push_heartbeat))
-        .route("/install.sh", get(relay::install_script))
-        .route("/install.ps1", get(relay::install_ps1))
-        .route("/install.sh.sig", get(relay::install_shell_signature))
-        .route("/install.ps1.sig", get(relay::install_powershell_signature))
-        .route("/mcp", post(mcp::handle))
-        .route("/agent/{arch}", get(relay::agent_binary))
-        .layer(RequestBodyLimitLayer::new(64 * 1024))
-        .with_state(app.clone());
+    let agent_and_machine = mount_routes!(
+        Router::new(),
+        "/api/agent/ws" => get(agent_ws::handler),
+        "/api/agent/echo" => get(agent_ws::echo),
+        "/api/agent/register" => post(api::agent_register),
+        "/api/push/{token}" => get(api::push_heartbeat).post(api::push_heartbeat),
+        "/install.sh" => get(relay::install_script),
+        "/install.ps1" => get(relay::install_ps1),
+        "/install.sh.sig" => get(relay::install_shell_signature),
+        "/install.ps1.sig" => get(relay::install_powershell_signature),
+        "/mcp" => post(mcp::handle),
+        "/agent/{arch}" => get(relay::agent_binary),
+    )
+    .layer(RequestBodyLimitLayer::new(64 * 1024))
+    .with_state(app.clone());
 
     public_and_panel
         .merge(gitops_upload)

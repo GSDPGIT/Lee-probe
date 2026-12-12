@@ -1,67 +1,45 @@
 //! Public & authenticated read views, snapshot caching, history queries, and FX rates.
 
-use std::collections::{HashMap, HashSet};
-use std::io::Write;
-use std::net::IpAddr;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLockReadGuard, RwLockWriteGuard, TryLockError};
+use std::{
+    collections::{HashMap, HashSet},
+    io::Write,
+    net::IpAddr,
+    sync::{atomic::{AtomicU64, Ordering}, Arc, Mutex, RwLockReadGuard, RwLockWriteGuard, TryLockError},
+};
 
-use axum::body::Bytes;
-use axum::extract::ws::Utf8Bytes;
-use axum::extract::{Path, Query, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
-use axum::response::{IntoResponse, Response};
-use axum::Json;
+use axum::{
+    body::Bytes,
+    extract::{ws::Utf8Bytes, Path, Query, State},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
+    response::{IntoResponse, Response},
+    Json,
+};
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::guard::{accepts, answer, can_read_node, fail, lock_sync, with_public_cors, ViewerUser, HISTORY_GATE};
-use super::live_ws::DeltaSnapshot;
-use crate::agent_ws::{self, Agent};
-use crate::db::{self, Node, SessionMeta, Traffic};
-use crate::zone::Zone;
-use crate::{App, Shared};
+use super::{
+    guard::{accepts, answer, can_read_node, fail, lock_sync, with_public_cors, ViewerUser, HISTORY_GATE},
+    live_ws::DeltaSnapshot,
+};
+use crate::{
+    agent_ws::{self, Agent},
+    db::{self, Node, SessionMeta, Traffic},
+    zone::Zone,
+    App, Shared,
+};
 
 pub(crate) const PUBLIC_METRICS: [&str; 38] = [
-    "containers",
-    "containers_running",
-    "containers_total",
-    "cpu",
-    "cpu_iowait",
-    "cpu_steal",
-    "disk_read",
-    "disk_total",
-    "disk_used",
-    "disk_write",
-    "disks",
-    "gpus",
-    "load",
-    "mem_cached",
-    "mem_total",
-    "mem_used",
-    "month_rx",
-    "month_tx",
-    "net_rx",
-    "net_tx",
-    "oom_kills",
-    "procs",
-    "pve",
-    "routes",
-    "services",
-    "smart",
-    "ssh_failed",
-    "swap_total",
-    "swap_used",
-    "tcp",
-    "temp",
-    "total_rx",
-    "total_tx",
-    "udp",
-    "unlocks",
-    "ups",
-    "uptime",
-    "zfs",
+    "containers", "containers_running", "containers_total", "cpu", "cpu_iowait", "cpu_steal",
+    "disk_read", "disk_total", "disk_used", "disk_write", "disks", "gpus", "load", "mem_cached",
+    "mem_total", "mem_used", "month_rx", "month_tx", "net_rx", "net_tx", "oom_kills", "procs",
+    "pve", "routes", "services", "smart", "ssh_failed", "swap_total", "swap_used", "tcp", "temp",
+    "total_rx", "total_tx", "udp", "unlocks", "ups", "uptime", "zfs",
+];
+
+const HARDWARE_KEYS: [&str; 9] = [
+    "containers", "containers_running", "containers_total",
+    "disks", "gpus", "pve", "smart", "ups", "zfs",
 ];
 
 pub(crate) const SNAPSHOT_TTL_MS: i64 = 1_900;
@@ -99,35 +77,21 @@ pub(crate) struct MetricsView<'a> {
 impl Serialize for MetricsView<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
+        macro_rules! emit_opt {
+            ($m:expr, $k:expr, $v:expr) => {
+                if let Some(val) = $v { $m.serialize_entry($k, val)?; }
+            };
+        }
 
         let mut map = serializer.serialize_map(None)?;
-        let mut iface = if self.full { self.report.iface() } else { None };
-        let totals: [i64; agent_ws::INJECTED.len()] = [
-            self.traffic.total_rx,
-            self.traffic.total_tx,
-            self.traffic.month_rx,
-            self.traffic.month_tx,
-        ];
+        let mut iface = self.full.then(|| self.report.iface()).flatten();
+        let totals = [self.traffic.total_rx, self.traffic.total_tx, self.traffic.month_rx, self.traffic.month_tx];
 
         for key in PUBLIC_METRICS {
-            if let Some(val) = iface.filter(|_| "iface" < key) {
+            if let Some(val) = iface.take_if(|_| "iface" < key) {
                 map.serialize_entry("iface", val)?;
-                iface = None;
             }
-            if self.strip_hardware
-                && matches!(
-                    key,
-                    "containers"
-                        | "containers_running"
-                        | "containers_total"
-                        | "disks"
-                        | "gpus"
-                        | "pve"
-                        | "smart"
-                        | "ups"
-                        | "zfs"
-                )
-            {
+            if self.strip_hardware && HARDWARE_KEYS.contains(&key) {
                 continue;
             }
             if let Some(pos) = agent_ws::INJECTED.iter().position(|k| *k == key) {
@@ -135,99 +99,39 @@ impl Serialize for MetricsView<'_> {
                 continue;
             }
             match key {
-                "load" => {
-                    if let Some(v) = self.report.load() {
-                        map.serialize_entry(key, v)?;
-                    }
-                }
-                "disks" => {
-                    if let Some(v) = self.report.disks() {
-                        map.serialize_entry(key, v)?;
-                    }
-                }
-                "containers" => {
-                    if let Some(v) = self.report.containers() {
-                        map.serialize_entry(key, v)?;
-                    }
-                }
-                "gpus" => {
-                    if let Some(v) = self.report.gpus() {
-                        map.serialize_entry(key, v)?;
-                    }
-                }
-                "pve" => {
-                    if let Some(v) = self.report.pve() {
-                        map.serialize_entry(key, v)?;
-                    }
-                }
-                "routes" => {
-                    if let Some(v) = self.report.routes() {
-                        map.serialize_entry(key, v)?;
-                    }
-                }
-                "services" => {
-                    if let Some(v) = self.report.services() {
-                        map.serialize_entry(key, v)?;
-                    }
-                }
-                "smart" => {
-                    if let Some(v) = self.report.smart() {
-                        map.serialize_entry(key, v)?;
-                    }
-                }
+                "load" => emit_opt!(map, key, self.report.load()),
+                "disks" => emit_opt!(map, key, self.report.disks()),
+                "containers" => emit_opt!(map, key, self.report.containers()),
+                "gpus" => emit_opt!(map, key, self.report.gpus()),
+                "pve" => emit_opt!(map, key, self.report.pve()),
+                "routes" => emit_opt!(map, key, self.report.routes()),
+                "services" => emit_opt!(map, key, self.report.services()),
+                "smart" => emit_opt!(map, key, self.report.smart()),
+                "unlocks" => emit_opt!(map, key, self.report.unlocks()),
+                "ups" => emit_opt!(map, key, self.report.ups()),
+                "zfs" => emit_opt!(map, key, self.report.zfs()),
                 "ssh_failed" => {
-                    if let Some(v) = self.report.figure(key) {
-                        map.serialize_entry(key, v)?;
-                    }
-                    if self.full {
-                        if let Some(status) = self.report.ssh_status() {
-                            map.serialize_entry("ssh_status", status)?;
-                        }
-                    }
+                    emit_opt!(map, key, self.report.figure(key));
+                    if self.full { emit_opt!(map, "ssh_status", self.report.ssh_status()); }
                 }
-                "unlocks" => {
-                    if let Some(v) = self.report.unlocks() {
-                        map.serialize_entry(key, v)?;
-                    }
-                }
-                "ups" => {
-                    if let Some(v) = self.report.ups() {
-                        map.serialize_entry(key, v)?;
-                    }
-                }
-                "zfs" => {
-                    if let Some(v) = self.report.zfs() {
-                        map.serialize_entry(key, v)?;
-                    }
-                }
-                _ => {
-                    if let Some(v) = self.report.figure(key) {
-                        map.serialize_entry(key, v)?;
-                    }
-                }
+                _ => emit_opt!(map, key, self.report.figure(key)),
             }
         }
-        if let Some(val) = iface {
-            map.serialize_entry("iface", val)?;
-        }
+        emit_opt!(map, "iface", iface);
         map.end()
     }
 }
 
 #[derive(Serialize)]
 pub(crate) struct NodeView<'a> {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) addresses: Option<Vec<Address<'a>>>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub(crate) addresses: Option<Vec<Address<'a>>>,
     pub(crate) agent_version: &'a str,
     pub(crate) arch: &'a str,
     pub(crate) billing_cycle: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) billing_timezone: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub(crate) billing_timezone: Option<&'a str>,
     pub(crate) country: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) country_auto: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) country_pin: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub(crate) country_auto: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub(crate) country_pin: Option<&'a str>,
     pub(crate) cpu_cores: i64,
     pub(crate) cpu_name: &'a str,
     pub(crate) currency: &'a str,
@@ -237,27 +141,17 @@ pub(crate) struct NodeView<'a> {
     pub(crate) expires_at: Option<&'a str>,
     pub(crate) expires_in: Option<i64>,
     pub(crate) group: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) hostname: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub(crate) hostname: Option<&'a str>,
     pub(crate) id: i64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) interval: Option<Option<u64>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) ip: Option<&'a str>,
-    #[serde(skip_serializing_if = "str::is_empty")]
-    pub(crate) ip_rir_country: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) ipv4: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) ipv4_auto: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) ipv4_pin: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) ipv6: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) ipv6_auto: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) ipv6_pin: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub(crate) interval: Option<Option<u64>>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub(crate) ip: Option<&'a str>,
+    #[serde(skip_serializing_if = "str::is_empty")] pub(crate) ip_rir_country: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")] pub(crate) ipv4: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub(crate) ipv4_auto: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub(crate) ipv4_pin: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub(crate) ipv6: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub(crate) ipv6_auto: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub(crate) ipv6_pin: Option<&'a str>,
     pub(crate) kernel: &'a str,
     pub(crate) last_seen: i64,
     pub(crate) last_seen_ago: Option<i64>,
@@ -269,21 +163,16 @@ pub(crate) struct NodeView<'a> {
     pub(crate) month_used: i64,
     pub(crate) mute_until: i64,
     pub(crate) name: &'a str,
-    #[serde(skip_serializing_if = "str::is_empty")]
-    pub(crate) net_diag: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) notify: Option<bool>,
+    #[serde(skip_serializing_if = "str::is_empty")] pub(crate) net_diag: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")] pub(crate) notify: Option<bool>,
     pub(crate) online: bool,
     pub(crate) os: &'a str,
     pub(crate) price: f64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) probe_extra: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub(crate) probe_extra: Option<i64>,
     pub(crate) public: bool,
     pub(crate) public_remark: &'a str,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub(crate) rbl_hits: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) remark: Option<&'a str>,
+    #[serde(skip_serializing_if = "Vec::is_empty")] pub(crate) rbl_hits: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub(crate) remark: Option<&'a str>,
     pub(crate) sla_30d: Option<f64>,
     pub(crate) sort: i64,
     pub(crate) swap_total: i64,
@@ -293,12 +182,10 @@ pub(crate) struct NodeView<'a> {
     pub(crate) traffic_limit: i64,
     pub(crate) traffic_mode: &'a str,
     pub(crate) traffic_reset_day: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) traffic_reset_time: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub(crate) traffic_reset_time: Option<u32>,
     pub(crate) uptime_bars: Option<[u8; 30]>,
     pub(crate) virt: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) watch_targets: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub(crate) watch_targets: Option<&'a str>,
 }
 
 fn select_addresses<'a>(
@@ -396,82 +283,35 @@ pub(crate) fn build_node_view<'a>(
         .map(|exp| (exp - Zone::billing(&node.billing_timezone, hub_zone).date(now)).num_days());
 
     NodeView {
-        addresses: if full {
-            Some(
-                select_addresses(exits, ifaces, pins)
-                    .into_iter()
-                    .map(|(address, source)| Address { address, source })
-                    .collect(),
-            )
-        } else {
-            None
-        },
-        agent_version: &node.agent_version,
-        arch: &node.arch,
-        billing_cycle: &node.billing_cycle,
+        addresses: full.then(|| select_addresses(exits, ifaces, pins).into_iter().map(|(address, source)| Address { address, source }).collect()),
+        agent_version: &node.agent_version, arch: &node.arch, billing_cycle: &node.billing_cycle,
         billing_timezone: gated(&node.billing_timezone),
         country: if node.country_pin.is_empty() { &node.country } else { &node.country_pin },
-        country_auto: gated(&node.country),
-        country_pin: gated(&node.country_pin),
-        cpu_cores: node.cpu_cores,
-        cpu_name: &node.cpu_name,
-        currency: &node.currency,
-        day_rx: traffic.day_rx,
-        day_tx: traffic.day_tx,
+        country_auto: gated(&node.country), country_pin: gated(&node.country_pin),
+        cpu_cores: node.cpu_cores, cpu_name: &node.cpu_name, currency: &node.currency,
+        day_rx: traffic.day_rx, day_tx: traffic.day_tx,
         disk_total: live_cap("disk_total", node.disk_total),
-        expires_at: node.expires_at.as_deref(),
-        expires_in,
-        group: &node.group,
-        hostname: gated(&node.hostname),
-        id: node.id,
-        interval: if full { Some(agent.and_then(Agent::interval)) } else { None },
-        ip: gated(&node.ip),
-        ip_rir_country: &node.ip_rir_country,
-        ipv4: gated(&node.ipv4),
-        ipv4_auto: auto_addr(("", pins.1), false),
-        ipv4_pin: gated(&node.ipv4_pin),
-        ipv6: gated(&node.ipv6),
-        ipv6_auto: auto_addr((pins.0, ""), true),
-        ipv6_pin: gated(&node.ipv6_pin),
-        kernel: &node.kernel,
-        last_seen,
-        last_seen_ago: if last_seen > 0 { Some((now.timestamp() - last_seen).max(0)) } else { None },
+        expires_at: node.expires_at.as_deref(), expires_in, group: &node.group,
+        hostname: gated(&node.hostname), id: node.id,
+        interval: full.then(|| agent.and_then(Agent::interval)),
+        ip: gated(&node.ip), ip_rir_country: &node.ip_rir_country,
+        ipv4: gated(&node.ipv4), ipv4_auto: auto_addr(("", pins.1), false), ipv4_pin: gated(&node.ipv4_pin),
+        ipv6: gated(&node.ipv6), ipv6_auto: auto_addr((pins.0, ""), true), ipv6_pin: gated(&node.ipv6_pin),
+        kernel: &node.kernel, last_seen,
+        last_seen_ago: (last_seen > 0).then(|| (now.timestamp() - last_seen).max(0)),
         mem_total: live_cap("mem_total", node.mem_total),
-        metrics: agent.and_then(|a| a.metrics.as_ref()).map(|report| MetricsView {
-            report,
-            traffic,
-            full,
-            strip_hardware: false,
-        }),
-        month_rx: traffic.month_rx,
-        month_start: &traffic.month_start,
-        month_tx: traffic.month_tx,
-        month_used: traffic.month_used(&node.traffic_mode),
-        mute_until: node.mute_until,
-        name: &node.name,
-        net_diag,
-        notify: if full { Some(node.notify) } else { None },
-        online,
-        os: &node.os,
-        price: node.price,
-        probe_extra: if full { Some(node.probe_extra) } else { None },
-        public: node.public,
-        public_remark: &node.public_remark,
-        rbl_hits: crate::netdiag::parse_rbl_hits(&node.rbl_hits),
-        remark: gated(&node.remark),
-        sla_30d: sla.0,
-        sort: node.sort,
-        swap_total: live_cap("swap_total", node.swap_total),
-        total_rx: traffic.total_rx,
-        total_tx: traffic.total_tx,
-        traffic_base: node.traffic_base,
-        traffic_limit: node.traffic_limit,
-        traffic_mode: &node.traffic_mode,
-        traffic_reset_day: node.traffic_reset_day,
-        traffic_reset_time: if full { Some(node.traffic_reset_time) } else { None },
-        uptime_bars: sla.1,
-        virt: &node.virt,
-        watch_targets: gated(&node.watch_targets),
+        metrics: agent.and_then(|a| a.metrics.as_ref()).map(|report| MetricsView { report, traffic, full, strip_hardware: false }),
+        month_rx: traffic.month_rx, month_start: &traffic.month_start, month_tx: traffic.month_tx,
+        month_used: traffic.month_used(&node.traffic_mode), mute_until: node.mute_until,
+        name: &node.name, net_diag, notify: full.then_some(node.notify), online,
+        os: &node.os, price: node.price, probe_extra: full.then_some(node.probe_extra),
+        public: node.public, public_remark: &node.public_remark,
+        rbl_hits: crate::netdiag::parse_rbl_hits(&node.rbl_hits), remark: gated(&node.remark),
+        sla_30d: sla.0, sort: node.sort, swap_total: live_cap("swap_total", node.swap_total),
+        total_rx: traffic.total_rx, total_tx: traffic.total_tx, traffic_base: node.traffic_base,
+        traffic_limit: node.traffic_limit, traffic_mode: &node.traffic_mode,
+        traffic_reset_day: node.traffic_reset_day, traffic_reset_time: full.then_some(node.traffic_reset_time),
+        uptime_bars: sla.1, virt: &node.virt, watch_targets: gated(&node.watch_targets),
     }
 }
 

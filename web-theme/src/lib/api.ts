@@ -41,162 +41,49 @@ export {
 } from "./wsMerge"
 
 export interface MetricPoint {
-  ts: number
-  minutes?: number
-  cpu: number
-  cpu_max?: number
-  cpu_steal?: number
-  mem_used: number
-  swap_used?: number
-  disk_used: number
-  disk_read?: number
-  disk_write?: number
-  net_rx: number
-  net_tx: number
-  net_rx_max?: number
-  net_tx_max?: number
-  tcp?: number
-  udp?: number
-  procs?: number
-  temp?: number
+  ts: number; minutes?: number; cpu: number; cpu_max?: number; cpu_steal?: number
+  mem_used: number; swap_used?: number; disk_used: number; disk_read?: number; disk_write?: number
+  net_rx: number; net_tx: number; net_rx_max?: number; net_tx_max?: number
+  tcp?: number; udp?: number; procs?: number; temp?: number
 }
 
-export interface PingPoint {
-  task_id: number
-  ts: number
-  latency: number | null
-  band?: [number, number]
-  loss?: number
-}
-
-export interface ProbeMeta {
-  kind: string
-  chain: string
-  interval: number
-  card_pin?: boolean
-}
-
+export interface PingPoint { task_id: number; ts: number; latency: number | null; band?: [number, number]; loss?: number }
+export interface ProbeMeta { kind: string; chain: string; interval: number; card_pin?: boolean }
 export interface HistoryResponse {
-  metrics: MetricPoint[]
-  ping: PingPoint[]
-  step?: number
-  probes: Record<string, string>
-  loss?: Record<string, number>
-  probe_meta?: Record<string, ProbeMeta>
+  metrics: MetricPoint[]; ping: PingPoint[]; step?: number
+  probes: Record<string, string>; loss?: Record<string, number>; probe_meta?: Record<string, ProbeMeta>
 }
-
-export interface FocusProbeBar {
-  ts: number
-  ms: number | null
-  ok: boolean
-}
-
+export interface FocusProbeBar { ts: number; ms: number | null; ok: boolean }
 export interface FocusProbeItem {
-  source: "ping"
-  task_id: number
-  name: string
-  kind: string
-  chain: string
-  interval: number
-  latest_ms: number | null
-  fail_rate: number
-  bars: FocusProbeBar[]
+  source: "ping"; task_id: number; name: string; kind: string; chain: string
+  interval: number; latest_ms: number | null; fail_rate: number; bars: FocusProbeBar[]
 }
-
 export type FocusProbesMap = Record<string, FocusProbeItem[]>
-
-export interface PushMonitorSample {
-  ts: number
-  ok: boolean
-  ping_ms: number | null
-  msg: string
-}
-
+export interface PushMonitorSample { ts: number; ok: boolean; ping_ms: number | null; msg: string }
 export interface PublicPushMonitor {
-  id: number
-  name: string
-  group_name: string
-  node_id: number | null
-  chain: string
-  interval_secs: number
-  grace_secs: number
-  last_push_at: number
-  last_status: string
-  last_ping_ms: number | null
-  last_msg: string
-  stale: boolean
-  alert_after: number
-  fail_rate_1h: number | null
-  avg_ms_1h: number | null
-  p99_ms_1h: number | null
-  samples: PushMonitorSample[]
+  id: number; name: string; group_name: string; node_id: number | null; chain: string
+  interval_secs: number; grace_secs: number; last_push_at: number; last_status: string
+  last_ping_ms: number | null; last_msg: string; stale: boolean; alert_after: number
+  fail_rate_1h: number | null; avg_ms_1h: number | null; p99_ms_1h: number | null; samples: PushMonitorSample[]
 }
-
-export interface MatrixTask {
-  id: number
-  name: string
-  kind: "tcp" | "http" | "icmp"
-  cert_days: number | null
-  last_status: number | null
-  last_jitter?: number | null
-}
-
-export interface MatrixCell {
-  latest: number | null
-  avg: number | null
-  loss: number
-  jitter?: number | null
-}
-
-export interface LatencyMatrixResponse {
-  hours: number
-  tasks: MatrixTask[]
-  nodes: { node_id: number; cells: Record<string, MatrixCell> }[]
-}
-
+export interface MatrixTask { id: number; name: string; kind: "tcp" | "http" | "icmp"; cert_days: number | null; last_status: number | null; last_jitter?: number | null }
+export interface MatrixCell { latest: number | null; avg: number | null; loss: number; jitter?: number | null }
+export interface LatencyMatrixResponse { hours: number; tasks: MatrixTask[]; nodes: { node_id: number; cells: Record<string, MatrixCell> }[] }
 export interface MeResponse {
-  authed: boolean
-  github: boolean
-  site_name: string
-  public_page: boolean
-  history_days?: number
-  totp_enabled?: boolean
-  passkey_enabled?: boolean
-  oidc_enabled?: boolean
-  oidc_name?: string
+  authed: boolean; github: boolean; site_name: string; public_page: boolean
+  history_days?: number; totp_enabled?: boolean; passkey_enabled?: boolean; oidc_enabled?: boolean; oidc_name?: string
 }
-
 export interface StatusPageMeta {
-  id: number
-  slug: string
-  title: string
-  subtitle?: string
-  logo_url?: string
-  custom_domain?: string
-  show_hardware: boolean
-  show_matrix: boolean
+  id: number; slug: string; title: string; subtitle?: string; logo_url?: string
+  custom_domain?: string; show_hardware: boolean; show_matrix: boolean
 }
-
 export interface StatusPageDomainWatch {
-  id: number
-  name: string
-  domain: string
-  port: number
-  cert_days?: number | null
-  domain_days?: number | null
-  chain_ok?: boolean | null
-  dns_ok?: boolean | null
-  ok: boolean
-  last_check_at?: number
+  id: number; name: string; domain: string; port: number; cert_days?: number | null; domain_days?: number | null
+  chain_ok?: boolean | null; dns_ok?: boolean | null; ok: boolean; last_check_at?: number
 }
-
 export interface StatusPageData {
-  page: StatusPageMeta
-  fleet_sla_30d?: number | null
-  nodes: Node[]
-  incidents: Incident[]
-  domain_watches?: StatusPageDomainWatch[]
-  matrix?: LatencyMatrixResponse | null
+  page: StatusPageMeta; fleet_sla_30d?: number | null; nodes: Node[]; incidents: Incident[]
+  domain_watches?: StatusPageDomainWatch[]; matrix?: LatencyMatrixResponse | null
 }
 
 export function isIncidentActive(inc: Incident): boolean {

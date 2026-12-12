@@ -14,13 +14,7 @@ use super::schema::{is_encrypted_setting, next_id, setting, sha256_hex};
 use super::Db;
 
 fn decode_session_meta(row: &Row<'_>) -> rusqlite::Result<SessionMeta> {
-    Ok(SessionMeta {
-        expires_at: row.get(0)?,
-        user_id: row.get(1)?,
-        username: row.get(2)?,
-        role: row.get(3)?,
-        allowed_groups: row.get(4)?,
-    })
+    Ok(SessionMeta { expires_at: row.get(0)?, user_id: row.get(1)?, username: row.get(2)?, role: row.get(3)?, allowed_groups: row.get(4)? })
 }
 
 impl Db {
@@ -215,52 +209,28 @@ impl Db {
     }
 
     pub fn passkey_by_cred_id(&self, cred_id: &str) -> Result<Option<PasskeyRecord>> {
-        Ok(self
-            .conn()
-            .prepare_cached("SELECT id, name, alg, public_key, sign_count FROM passkey WHERE cred_id = ?1")?
-            .query_row([cred_id], |r| {
-                Ok(PasskeyRecord {
-                    id: r.get(0)?,
-                    name: r.get(1)?,
-                    alg: r.get(2)?,
-                    public_key: r.get(3)?,
-                    sign_count: r.get(4)?,
-                })
-            })
+        Ok(self.conn().prepare_cached("SELECT id, name, alg, public_key, sign_count FROM passkey WHERE cred_id = ?1")?
+            .query_row([cred_id], |r| Ok(PasskeyRecord { id: r.get(0)?, name: r.get(1)?, alg: r.get(2)?, public_key: r.get(3)?, sign_count: r.get(4)? }))
             .optional()?)
     }
 
-    pub fn insert_passkey(
-        &self,
-        name: &str,
-        cred_id: &str,
-        alg: i64,
-        public_key: &[u8],
-        sign_count: i64,
-    ) -> Result<i64> {
+    pub fn insert_passkey(&self, name: &str, cred_id: &str, alg: i64, public_key: &[u8], sign_count: i64) -> Result<i64> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        let count: i64 = tx.query_row("SELECT COUNT(*) FROM passkey", [], |r| r.get(0))?;
-        if count >= Self::MAX_PASSKEYS {
+        if tx.query_row("SELECT COUNT(*) FROM passkey", [], |r| r.get::<_, i64>(0))? >= Self::MAX_PASSKEYS {
             refuse!("Passkey 最多绑定 {} 把", Self::MAX_PASSKEYS);
         }
         let id = next_id(&tx, "passkey")?;
         tx.execute(
-            "INSERT INTO passkey (id, name, cred_id, alg, public_key, sign_count, created_at, last_used)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0)",
+            "INSERT INTO passkey (id, name, cred_id, alg, public_key, sign_count, created_at, last_used) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0)",
             params![id, name, cred_id, alg, public_key, sign_count, Utc::now().timestamp()],
         )
         .map_err(|err| match err.sqlite_error_code() {
-            Some(rusqlite::ErrorCode::ConstraintViolation) => {
-                anyhow::Error::from(err).context(crate::Shown("这把安全密钥已经绑定过了".to_owned()))
-            }
+            Some(rusqlite::ErrorCode::ConstraintViolation) => anyhow::Error::from(err).context(crate::Shown("这把安全密钥已经绑定过了".to_owned())),
             _ => err.into(),
         })?;
         tx.commit()?;
-        self.settings
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert("passkey_id_issued".to_owned(), id.to_string());
+        self.settings.write().unwrap_or_else(|e| e.into_inner()).insert("passkey_id_issued".to_owned(), id.to_string());
         self.has_passkeys.store(true, Ordering::Relaxed);
         Ok(id)
     }
@@ -269,10 +239,7 @@ impl Db {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let removed = tx.execute("DELETE FROM passkey WHERE id = ?1", [id])?;
-        tx.execute(
-            "DELETE FROM session WHERE source = 'passkey' AND source_id = ?1",
-            [id.to_string()],
-        )?;
+        tx.execute("DELETE FROM session WHERE source = 'passkey' AND source_id = ?1", [id.to_string()])?;
         let remaining: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM passkey)", [], |r| r.get(0))?;
         tx.commit()?;
         self.has_passkeys.store(remaining, Ordering::Relaxed);
@@ -281,19 +248,8 @@ impl Db {
 
     pub fn api_keys(&self) -> Result<Vec<ApiKeyInfo>> {
         let conn = self.reader();
-        let mut stmt = conn.prepare_cached(
-            "SELECT id, name, prefix, scopes, created_at, last_used_at FROM api_key ORDER BY id DESC",
-        )?;
-        let rows = stmt.query_map([], |r| {
-            Ok(ApiKeyInfo {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                prefix: r.get(2)?,
-                scopes: r.get(3)?,
-                created_at: r.get(4)?,
-                last_used_at: r.get(5)?,
-            })
-        })?;
+        let mut stmt = conn.prepare_cached("SELECT id, name, prefix, scopes, created_at, last_used_at FROM api_key ORDER BY id DESC")?;
+        let rows = stmt.query_map([], |r| Ok(ApiKeyInfo { id: r.get(0)?, name: r.get(1)?, prefix: r.get(2)?, scopes: r.get(3)?, created_at: r.get(4)?, last_used_at: r.get(5)? }))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
@@ -303,28 +259,17 @@ impl Db {
         let digest = sha256_hex(&key_plain);
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        let count: i64 = tx.query_row("SELECT COUNT(*) FROM api_key", [], |r| r.get(0))?;
-        if count >= Self::MAX_API_KEYS {
+        if tx.query_row("SELECT COUNT(*) FROM api_key", [], |r| r.get::<_, i64>(0))? >= Self::MAX_API_KEYS {
             refuse!("API Key 最多创建 {} 个", Self::MAX_API_KEYS);
         }
         let id = next_id(&tx, "api_key")?;
         tx.execute(
-            "INSERT INTO api_key (id, name, prefix, key_hash, scopes, created_at, last_used_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0)",
+            "INSERT INTO api_key (id, name, prefix, key_hash, scopes, created_at, last_used_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0)",
             params![id, name, &prefix, &digest, scopes, Utc::now().timestamp()],
         )?;
         tx.commit()?;
-        self.settings
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert("api_key_id_issued".to_owned(), id.to_string());
-        Ok(CreatedApiKey {
-            id,
-            name: name.to_owned(),
-            prefix,
-            scopes: scopes.to_owned(),
-            key: key_plain,
-        })
+        self.settings.write().unwrap_or_else(|e| e.into_inner()).insert("api_key_id_issued".to_owned(), id.to_string());
+        Ok(CreatedApiKey { id, name: name.to_owned(), prefix, scopes: scopes.to_owned(), key: key_plain })
     }
 
     pub fn delete_api_key(&self, id: i64) -> Result<bool> {
@@ -368,43 +313,16 @@ impl Db {
 
     pub fn panel_users(&self) -> Result<Vec<PanelUserRow>> {
         let conn = self.reader();
-        let mut stmt = conn.prepare_cached(
-            "SELECT id, username, role, allowed_groups, created_at, last_login_at
-             FROM panel_user ORDER BY id",
-        )?;
-        let rows = stmt.query_map([], |r| {
-            Ok(PanelUserRow {
-                id: r.get(0)?,
-                username: r.get(1)?,
-                role: r.get(2)?,
-                allowed_groups: r.get(3)?,
-                created_at: r.get(4)?,
-                last_login_at: r.get(5)?,
-            })
-        })?;
+        let mut stmt = conn.prepare_cached("SELECT id, username, role, allowed_groups, created_at, last_login_at FROM panel_user ORDER BY id")?;
+        let rows = stmt.query_map([], |r| Ok(PanelUserRow { id: r.get(0)?, username: r.get(1)?, role: r.get(2)?, allowed_groups: r.get(3)?, created_at: r.get(4)?, last_login_at: r.get(5)? }))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
     pub fn panel_user_by_username(&self, username: &str) -> Result<Option<PanelUserRecord>> {
         let norm = username.trim().to_ascii_lowercase();
-        if norm.is_empty() {
-            return Ok(None);
-        }
-        Ok(self
-            .reader()
-            .prepare_cached(
-                "SELECT id, username, password_hash, role, allowed_groups
-                 FROM panel_user WHERE username = ?1",
-            )?
-            .query_row([norm], |r| {
-                Ok(PanelUserRecord {
-                    id: r.get(0)?,
-                    username: r.get(1)?,
-                    password_hash: r.get(2)?,
-                    role: r.get(3)?,
-                    allowed_groups: r.get(4)?,
-                })
-            })
+        if norm.is_empty() { return Ok(None); }
+        Ok(self.reader().prepare_cached("SELECT id, username, password_hash, role, allowed_groups FROM panel_user WHERE username = ?1")?
+            .query_row([norm], |r| Ok(PanelUserRecord { id: r.get(0)?, username: r.get(1)?, password_hash: r.get(2)?, role: r.get(3)?, allowed_groups: r.get(4)? }))
             .optional()?)
     }
 

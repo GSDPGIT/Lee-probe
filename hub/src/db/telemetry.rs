@@ -55,93 +55,39 @@ fn verify_metric_chunk(hour_ts: i64, expected_count: i64, blob: &[u8]) -> Result
 
 fn decode_metric_sample_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MetricSample> {
     Ok(MetricSample {
-        ts: row.get(0)?,
-        cpu: row.get(1)?,
-        cpu_max: row.get(2)?,
-        mem_used: row.get(3)?,
-        swap_used: row.get(4)?,
-        disk_used: row.get(5)?,
-        net_rx: row.get(6)?,
-        net_tx: row.get(7)?,
-        net_rx_max: row.get(8)?,
-        net_tx_max: row.get(9)?,
-        tcp: row.get(10)?,
-        udp: row.get(11)?,
-        procs: row.get(12)?,
-        disk_read: row.get(13)?,
-        disk_write: row.get(14)?,
-        temp: row.get(15)?,
-        cpu_steal: row.get(16)?,
+        ts: row.get(0)?, cpu: row.get(1)?, cpu_max: row.get(2)?, mem_used: row.get(3)?,
+        swap_used: row.get(4)?, disk_used: row.get(5)?, net_rx: row.get(6)?, net_tx: row.get(7)?,
+        net_rx_max: row.get(8)?, net_tx_max: row.get(9)?, tcp: row.get(10)?, udp: row.get(11)?,
+        procs: row.get(12)?, disk_read: row.get(13)?, disk_write: row.get(14)?,
+        temp: row.get(15)?, cpu_steal: row.get(16)?,
     })
 }
 
 fn map_chart_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
     Ok(json!({
-        "ts": r.get::<_, i64>(0)?,
-        "cpu": r.get::<_, f64>(1)?,
-        "mem_used": r.get::<_, i64>(2)?,
-        "disk_used": r.get::<_, i64>(3)?,
-        "net_rx": r.get::<_, i64>(4)?,
-        "net_tx": r.get::<_, i64>(5)?,
-        "net_rx_max": r.get::<_, i64>(6)?,
-        "net_tx_max": r.get::<_, i64>(7)?,
-        "cpu_max": r.get::<_, f64>(8)?,
-        "minutes": r.get::<_, i64>(9)?,
-        "swap_used": r.get::<_, i64>(10)?,
-        "tcp": r.get::<_, i64>(11)?,
-        "udp": r.get::<_, i64>(12)?,
-        "procs": r.get::<_, i64>(13)?,
-        "disk_read": r.get::<_, i64>(14)?,
-        "disk_write": r.get::<_, i64>(15)?,
-        "temp": r.get::<_, f64>(16)?,
-        "cpu_steal": r.get::<_, f64>(17)?,
+        "ts": r.get::<_, i64>(0)?, "cpu": r.get::<_, f64>(1)?, "mem_used": r.get::<_, i64>(2)?,
+        "disk_used": r.get::<_, i64>(3)?, "net_rx": r.get::<_, i64>(4)?, "net_tx": r.get::<_, i64>(5)?,
+        "net_rx_max": r.get::<_, i64>(6)?, "net_tx_max": r.get::<_, i64>(7)?, "cpu_max": r.get::<_, f64>(8)?,
+        "minutes": r.get::<_, i64>(9)?, "swap_used": r.get::<_, i64>(10)?, "tcp": r.get::<_, i64>(11)?,
+        "udp": r.get::<_, i64>(12)?, "procs": r.get::<_, i64>(13)?, "disk_read": r.get::<_, i64>(14)?,
+        "disk_write": r.get::<_, i64>(15)?, "temp": r.get::<_, f64>(16)?, "cpu_steal": r.get::<_, f64>(17)?,
     }))
 }
 
+#[derive(Default)]
 struct ChunkBucket {
-    min_ts: i64,
-    count: i64,
-    sum_cpu: f64,
-    max_cpu: f64,
-    sum_mem: i128,
-    sum_swap: i128,
-    sum_disk: i128,
-    sum_rx: i128,
-    sum_tx: i128,
-    max_rx: i64,
-    max_tx: i64,
-    sum_tcp: i128,
-    sum_udp: i128,
-    sum_procs: i128,
-    sum_dread: i128,
-    sum_dwrite: i128,
-    sum_temp: f64,
-    temp_hits: i64,
-    sum_steal: f64,
+    min_ts: i64, count: i64, sum_cpu: f64, max_cpu: f64, sum_mem: i128, sum_swap: i128,
+    sum_disk: i128, sum_rx: i128, sum_tx: i128, max_rx: i64, max_tx: i64, sum_tcp: i128,
+    sum_udp: i128, sum_procs: i128, sum_dread: i128, sum_dwrite: i128, sum_temp: f64,
+    temp_hits: i64, sum_steal: f64,
 }
 
 impl ChunkBucket {
     fn from_first(s: &MetricSample) -> Self {
         Self {
-            min_ts: s.ts,
-            count: 0,
-            sum_cpu: 0.0,
-            max_cpu: s.cpu.max(s.cpu_max),
-            sum_mem: 0,
-            sum_swap: 0,
-            sum_disk: 0,
-            sum_rx: 0,
-            sum_tx: 0,
-            max_rx: s.net_rx.max(s.net_rx_max),
-            max_tx: s.net_tx.max(s.net_tx_max),
-            sum_tcp: 0,
-            sum_udp: 0,
-            sum_procs: 0,
-            sum_dread: 0,
-            sum_dwrite: 0,
-            sum_temp: 0.0,
-            temp_hits: 0,
-            sum_steal: 0.0,
+            min_ts: s.ts, max_cpu: s.cpu.max(s.cpu_max),
+            max_rx: s.net_rx.max(s.net_rx_max), max_tx: s.net_tx.max(s.net_tx_max),
+            ..Self::default()
         }
     }
 
@@ -162,10 +108,7 @@ impl ChunkBucket {
         self.sum_procs += i128::from(s.procs);
         self.sum_dread += i128::from(s.disk_read);
         self.sum_dwrite += i128::from(s.disk_write);
-        if s.temp != 0.0 {
-            self.sum_temp += s.temp;
-            self.temp_hits += 1;
-        }
+        if s.temp != 0.0 { self.sum_temp += s.temp; self.temp_hits += 1; }
         self.sum_steal += s.cpu_steal;
     }
 
@@ -175,24 +118,14 @@ impl ChunkBucket {
         let rounded = |v: i128| (v as f64 / denom).round() as i64;
         let temp = if self.temp_hits > 0 { self.sum_temp / self.temp_hits as f64 } else { 0.0 };
         json!({
-            "ts": (self.min_ts / step) * step,
-            "cpu": self.sum_cpu / denom,
-            "mem_used": trunc(self.sum_mem),
-            "disk_used": trunc(self.sum_disk),
-            "net_rx": trunc(self.sum_rx),
-            "net_tx": trunc(self.sum_tx),
-            "net_rx_max": self.max_rx,
-            "net_tx_max": self.max_tx,
-            "cpu_max": self.max_cpu,
-            "minutes": self.count,
-            "swap_used": trunc(self.sum_swap),
-            "tcp": rounded(self.sum_tcp),
-            "udp": rounded(self.sum_udp),
-            "procs": rounded(self.sum_procs),
-            "disk_read": trunc(self.sum_dread),
-            "disk_write": trunc(self.sum_dwrite),
-            "temp": temp,
-            "cpu_steal": self.sum_steal / denom,
+            "ts": (self.min_ts / step) * step, "cpu": self.sum_cpu / denom,
+            "mem_used": trunc(self.sum_mem), "disk_used": trunc(self.sum_disk),
+            "net_rx": trunc(self.sum_rx), "net_tx": trunc(self.sum_tx),
+            "net_rx_max": self.max_rx, "net_tx_max": self.max_tx, "cpu_max": self.max_cpu,
+            "minutes": self.count, "swap_used": trunc(self.sum_swap),
+            "tcp": rounded(self.sum_tcp), "udp": rounded(self.sum_udp), "procs": rounded(self.sum_procs),
+            "disk_read": trunc(self.sum_dread), "disk_write": trunc(self.sum_dwrite),
+            "temp": temp, "cpu_steal": self.sum_steal / denom,
         })
     }
 }
@@ -227,30 +160,15 @@ impl Db {
         let int = |k: &str| payload.get(k).and_then(Value::as_i64).unwrap_or(0);
         self.batched()?
             .prepare_cached(
-                "INSERT OR REPLACE INTO metric
-                   (node_id, ts, cpu, mem_used, swap_used, disk_used, net_rx, net_tx, tcp, udp, procs,
-                    net_rx_max, net_tx_max, cpu_max, disk_read, disk_write, temp, cpu_steal)
+                "INSERT OR REPLACE INTO metric (node_id, ts, cpu, mem_used, swap_used, disk_used, net_rx, net_tx, \
+                 tcp, udp, procs, net_rx_max, net_tx_max, cpu_max, disk_read, disk_write, temp, cpu_steal) \
                  VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
             )?
             .execute(params![
-                node_id,
-                ts,
-                flt("cpu"),
-                int("mem_used"),
-                int("swap_used"),
-                int("disk_used"),
-                int("net_rx"),
-                int("net_tx"),
-                int("tcp"),
-                int("udp"),
-                int("procs"),
-                int("net_rx_max"),
-                int("net_tx_max"),
-                flt("cpu_max"),
-                int("disk_read"),
-                int("disk_write"),
-                flt("temp"),
-                flt("cpu_steal"),
+                node_id, ts, flt("cpu"), int("mem_used"), int("swap_used"), int("disk_used"),
+                int("net_rx"), int("net_tx"), int("tcp"), int("udp"), int("procs"),
+                int("net_rx_max"), int("net_tx_max"), flt("cpu_max"), int("disk_read"),
+                int("disk_write"), flt("temp"), flt("cpu_steal"),
             ])?;
         Ok(())
     }

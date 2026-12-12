@@ -50,125 +50,79 @@ fn decode_optional_expiry<'de, D: serde::Deserializer<'de>>(
 /// Stored configuration, billing metadata, and last reported host facts of one managed server.
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 pub struct Node {
-    #[serde(default)]
-    pub id: i64,
+    #[serde(default)] pub id: i64,
     pub name: String,
-    #[serde(default = "default_true")]
-    pub public: bool,
-    #[serde(default)]
-    pub sort: i64,
-    #[serde(default)]
-    pub price: f64,
-    #[serde(default = "default_usd")]
-    pub currency: String,
-    #[serde(default = "default_monthly")]
-    pub billing_cycle: String,
-    #[serde(default)]
-    pub expires_at: Option<String>,
-    #[serde(default)]
-    pub remark: String,
-    #[serde(default)]
-    pub public_remark: String,
-    #[serde(default)]
-    pub traffic_limit: i64,
-    #[serde(default = "default_binary_base")]
-    pub traffic_base: u32,
-    #[serde(default = "default_sum")]
-    pub traffic_mode: String,
-    #[serde(default = "default_reset_day")]
-    pub traffic_reset_day: u32,
-    #[serde(default)]
-    pub traffic_reset_time: u32,
-    #[serde(default)]
-    pub billing_timezone: String,
-    #[serde(default)]
-    pub hostname: String,
-    #[serde(default)]
-    pub os: String,
-    #[serde(default)]
-    pub kernel: String,
-    #[serde(default)]
-    pub arch: String,
-    #[serde(default)]
-    pub virt: String,
-    #[serde(default)]
-    pub cpu_name: String,
-    #[serde(default)]
-    pub cpu_cores: i64,
-    #[serde(default)]
-    pub mem_total: i64,
-    #[serde(default)]
-    pub swap_total: i64,
-    #[serde(default)]
-    pub disk_total: i64,
-    #[serde(default)]
-    pub agent_version: String,
-    #[serde(default)]
-    pub ip: String,
-    #[serde(default)]
-    pub ip_other: String,
-    #[serde(default)]
-    pub ipv4: String,
-    #[serde(default)]
-    pub ipv6: String,
-    #[serde(default)]
-    pub country: String,
-    #[serde(default)]
-    pub country_pin: String,
-    #[serde(default)]
-    pub ip_rir_country: String,
-    #[serde(default)]
-    pub group: String,
-    #[serde(default)]
-    pub ipv4_pin: String,
-    #[serde(default)]
-    pub ipv6_pin: String,
-    #[serde(default)]
-    pub last_seen: i64,
-    #[serde(default)]
-    pub notify: bool,
-    #[serde(default)]
-    pub down_since: i64,
-    #[serde(default)]
-    pub token: String,
-    #[serde(default)]
-    pub mute_until: i64,
-    #[serde(default)]
-    pub watch_targets: String,
-    #[serde(default)]
-    pub probe_extra: i64,
-    #[serde(default, skip_deserializing)]
-    pub rbl_hits: String,
-    #[serde(default, skip_deserializing)]
-    pub rbl_checked_at: i64,
+    #[serde(default = "default_true")] pub public: bool,
+    #[serde(default)] pub sort: i64,
+    #[serde(default)] pub price: f64,
+    #[serde(default = "default_usd")] pub currency: String,
+    #[serde(default = "default_monthly")] pub billing_cycle: String,
+    #[serde(default)] pub expires_at: Option<String>,
+    #[serde(default)] pub remark: String,
+    #[serde(default)] pub public_remark: String,
+    #[serde(default)] pub traffic_limit: i64,
+    #[serde(default = "default_binary_base")] pub traffic_base: u32,
+    #[serde(default = "default_sum")] pub traffic_mode: String,
+    #[serde(default = "default_reset_day")] pub traffic_reset_day: u32,
+    #[serde(default)] pub traffic_reset_time: u32,
+    #[serde(default)] pub billing_timezone: String,
+    #[serde(default)] pub hostname: String,
+    #[serde(default)] pub os: String,
+    #[serde(default)] pub kernel: String,
+    #[serde(default)] pub arch: String,
+    #[serde(default)] pub virt: String,
+    #[serde(default)] pub cpu_name: String,
+    #[serde(default)] pub cpu_cores: i64,
+    #[serde(default)] pub mem_total: i64,
+    #[serde(default)] pub swap_total: i64,
+    #[serde(default)] pub disk_total: i64,
+    #[serde(default)] pub agent_version: String,
+    #[serde(default)] pub ip: String,
+    #[serde(default)] pub ip_other: String,
+    #[serde(default)] pub ipv4: String,
+    #[serde(default)] pub ipv6: String,
+    #[serde(default)] pub country: String,
+    #[serde(default)] pub country_pin: String,
+    #[serde(default)] pub ip_rir_country: String,
+    #[serde(default)] pub group: String,
+    #[serde(default)] pub ipv4_pin: String,
+    #[serde(default)] pub ipv6_pin: String,
+    #[serde(default)] pub last_seen: i64,
+    #[serde(default)] pub notify: bool,
+    #[serde(default)] pub down_since: i64,
+    #[serde(default)] pub token: String,
+    #[serde(default)] pub mute_until: i64,
+    #[serde(default)] pub watch_targets: String,
+    #[serde(default)] pub probe_extra: i64,
+    #[serde(default, skip_deserializing)] pub rbl_hits: String,
+    #[serde(default, skip_deserializing)] pub rbl_checked_at: i64,
 }
 
 /// Partial update applied to one or more nodes. Omitted fields remain intact; explicit `null` clears `expires_at`.
 #[derive(Deserialize, Default)]
 pub struct NodePatch {
-    pub name: Option<String>,
-    pub public: Option<bool>,
-    pub price: Option<f64>,
-    pub currency: Option<String>,
-    pub billing_cycle: Option<String>,
-    #[serde(default, deserialize_with = "decode_optional_expiry")]
-    pub expires_at: Option<Option<String>>,
-    pub remark: Option<String>,
-    pub public_remark: Option<String>,
-    pub traffic_limit: Option<i64>,
-    pub traffic_base: Option<u32>,
-    pub traffic_mode: Option<String>,
-    pub traffic_reset_day: Option<u32>,
-    pub traffic_reset_time: Option<u32>,
-    pub billing_timezone: Option<String>,
-    pub notify: Option<bool>,
-    pub country_pin: Option<String>,
-    pub ipv4_pin: Option<String>,
-    pub ipv6_pin: Option<String>,
-    pub group: Option<String>,
-    pub mute_until: Option<i64>,
-    pub watch_targets: Option<String>,
-    pub probe_extra: Option<i64>,
+    #[serde(default)] pub name: Option<String>,
+    #[serde(default)] pub public: Option<bool>,
+    #[serde(default)] pub price: Option<f64>,
+    #[serde(default)] pub currency: Option<String>,
+    #[serde(default)] pub billing_cycle: Option<String>,
+    #[serde(default, deserialize_with = "decode_optional_expiry")] pub expires_at: Option<Option<String>>,
+    #[serde(default)] pub remark: Option<String>,
+    #[serde(default)] pub public_remark: Option<String>,
+    #[serde(default)] pub traffic_limit: Option<i64>,
+    #[serde(default)] pub traffic_base: Option<u32>,
+    #[serde(default)] pub traffic_mode: Option<String>,
+    #[serde(default)] pub traffic_reset_day: Option<u32>,
+    #[serde(default)] pub traffic_reset_time: Option<u32>,
+    #[serde(default)] pub billing_timezone: Option<String>,
+    #[serde(default)] pub notify: Option<bool>,
+    #[serde(default)] pub country_pin: Option<String>,
+    #[serde(default)] pub ipv4_pin: Option<String>,
+    #[serde(default)] pub ipv6_pin: Option<String>,
+    #[serde(default)] pub group: Option<String>,
+    #[serde(default)] pub mute_until: Option<i64>,
+    #[serde(default)] pub watch_targets: Option<String>,
+    #[serde(default)] pub probe_extra: Option<i64>,
 }
 
 /// Manual counter adjustment from the admin console.
@@ -209,390 +163,174 @@ impl Traffic {
 /// Scheduled latency/HTTP/ICMP probe task distributed to assigned agents.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct PingTask {
-    #[serde(default)]
-    pub id: i64,
+    #[serde(default)] pub id: i64,
     pub name: String,
     pub target: String,
-    #[serde(default)]
-    pub interval: i64,
-    #[serde(default)]
-    pub nodes: Vec<i64>,
-    #[serde(default)]
-    pub auto_join: bool,
-    #[serde(default = "default_tcp_kind")]
-    pub kind: String,
-    #[serde(default)]
-    pub expect_code: i64,
-    #[serde(default)]
-    pub expect_keyword: String,
-    #[serde(default, skip_deserializing)]
-    pub last_cert_days: Option<i64>,
-    #[serde(default, skip_deserializing)]
-    pub last_status: Option<i64>,
-    #[serde(default, skip_deserializing)]
-    pub last_jitter: Option<i64>,
-    #[serde(default)]
-    pub card_pin: bool,
-    #[serde(default)]
-    pub chain: String,
-    #[serde(default, skip_serializing)]
-    pub base: Option<Vec<i64>>,
+    #[serde(default)] pub interval: i64,
+    #[serde(default)] pub nodes: Vec<i64>,
+    #[serde(default)] pub auto_join: bool,
+    #[serde(default = "default_tcp_kind")] pub kind: String,
+    #[serde(default)] pub expect_code: i64,
+    #[serde(default)] pub expect_keyword: String,
+    #[serde(default, skip_deserializing)] pub last_cert_days: Option<i64>,
+    #[serde(default, skip_deserializing)] pub last_status: Option<i64>,
+    #[serde(default, skip_deserializing)] pub last_jitter: Option<i64>,
+    #[serde(default)] pub card_pin: bool,
+    #[serde(default)] pub chain: String,
+    #[serde(default, skip_serializing)] pub base: Option<Vec<i64>>,
 }
 
 impl Default for PingTask {
     fn default() -> Self {
         Self {
-            id: 0,
-            name: String::new(),
-            target: String::new(),
-            interval: 0,
-            nodes: Vec::new(),
-            auto_join: false,
-            kind: default_tcp_kind(),
-            expect_code: 0,
-            expect_keyword: String::new(),
-            last_cert_days: None,
-            last_status: None,
-            last_jitter: None,
-            card_pin: false,
-            chain: String::new(),
-            base: None,
+            id: 0, name: String::new(), target: String::new(), interval: 0, nodes: Vec::new(),
+            auto_join: false, kind: default_tcp_kind(), expect_code: 0, expect_keyword: String::new(),
+            last_cert_days: None, last_status: None, last_jitter: None,
+            card_pin: false, chain: String::new(), base: None,
         }
     }
 }
 
 #[derive(Debug, Clone)]
 pub struct NotifyChannelRow {
-    pub id: i64,
-    pub name: String,
-    pub kind: String,
-    pub target: String,
-    pub secret: String,
-    pub groups: String,
-    pub events: String,
-    pub enabled: bool,
-    pub created_at: i64,
+    pub id: i64, pub name: String, pub kind: String, pub target: String, pub secret: String,
+    pub groups: String, pub events: String, pub enabled: bool, pub created_at: i64,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct NotifyChannelInput {
-    pub name: String,
-    pub kind: String,
-    pub target: String,
-    pub secret: String,
-    pub clear_secret: bool,
-    pub groups: String,
-    pub events: String,
-    pub enabled: bool,
+    pub name: String, pub kind: String, pub target: String, pub secret: String,
+    pub clear_secret: bool, pub groups: String, pub events: String, pub enabled: bool,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
-pub struct PasskeyInfo {
-    pub id: i64,
-    pub name: String,
-    pub created_at: i64,
-    pub last_used: i64,
-}
+pub struct PasskeyInfo { pub id: i64, pub name: String, pub created_at: i64, pub last_used: i64 }
 
 #[derive(Debug, Clone)]
-pub struct PasskeyRecord {
-    pub id: i64,
-    pub name: String,
-    pub alg: i64,
-    pub public_key: Vec<u8>,
-    pub sign_count: i64,
-}
+pub struct PasskeyRecord { pub id: i64, pub name: String, pub alg: i64, pub public_key: Vec<u8>, pub sign_count: i64 }
 
 #[derive(Serialize, Debug, Clone)]
 pub struct AlertLogRow {
-    pub id: i64,
-    pub created_at: i64,
-    pub event: String,
-    pub node_name: String,
-    pub channel_id: i64,
-    pub channel_name: String,
-    pub channel_kind: String,
-    pub title: String,
-    pub message: String,
-    pub status: String,
-    pub http_code: i64,
-    pub error_msg: String,
+    pub id: i64, pub created_at: i64, pub event: String, pub node_name: String,
+    pub channel_id: i64, pub channel_name: String, pub channel_kind: String,
+    pub title: String, pub message: String, pub status: String, pub http_code: i64, pub error_msg: String,
 }
 
 pub struct AlertLogInput<'a> {
-    pub event: &'a str,
-    pub node_name: &'a str,
-    pub channel_id: i64,
-    pub channel_name: &'a str,
-    pub channel_kind: &'a str,
-    pub title: &'a str,
-    pub message: &'a str,
-    pub status: &'a str,
-    pub http_code: i64,
-    pub error_msg: &'a str,
+    pub event: &'a str, pub node_name: &'a str, pub channel_id: i64, pub channel_name: &'a str,
+    pub channel_kind: &'a str, pub title: &'a str, pub message: &'a str, pub status: &'a str,
+    pub http_code: i64, pub error_msg: &'a str,
 }
 
 #[derive(Serialize, Debug, Clone)]
 pub struct StatusPageRow {
-    pub id: i64,
-    pub slug: String,
-    pub title: String,
-    pub subtitle: String,
-    pub logo_url: String,
-    pub groups: String,
-    pub node_ids: Vec<i64>,
-    pub show_hardware: bool,
-    pub show_matrix: bool,
-    pub custom_domain: String,
-    pub created_at: i64,
+    pub id: i64, pub slug: String, pub title: String, pub subtitle: String, pub logo_url: String,
+    pub groups: String, pub node_ids: Vec<i64>, pub show_hardware: bool, pub show_matrix: bool,
+    pub custom_domain: String, pub created_at: i64,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct StatusPageInput {
-    pub slug: String,
-    pub title: String,
-    pub subtitle: String,
-    pub logo_url: String,
-    pub groups: String,
-    pub node_ids: Vec<i64>,
-    pub show_hardware: bool,
-    pub show_matrix: bool,
+    pub slug: String, pub title: String, pub subtitle: String, pub logo_url: String,
+    pub groups: String, pub node_ids: Vec<i64>, pub show_hardware: bool, pub show_matrix: bool,
     pub custom_domain: String,
 }
 
 /// Public incident record (fields sorted alphabetically to keep serialized JSON canonical).
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
 pub struct IncidentRow {
-    pub body: String,
-    pub created_at: i64,
-    pub id: i64,
-    pub message: String,
-    pub node_ids: Vec<i64>,
-    pub page_slug: String,
-    pub resolved_at: Option<i64>,
-    pub severity: String,
-    pub status: String,
-    pub title: String,
-    pub updated_at: i64,
+    pub body: String, pub created_at: i64, pub id: i64, pub message: String,
+    pub node_ids: Vec<i64>, pub page_slug: String, pub resolved_at: Option<i64>,
+    pub severity: String, pub status: String, pub title: String, pub updated_at: i64,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct IncidentInput {
-    pub title: String,
-    pub body: String,
-    pub severity: String,
-    pub status: String,
-    pub page_slug: String,
-    pub node_ids: Vec<i64>,
+    pub title: String, pub body: String, pub severity: String, pub status: String,
+    pub page_slug: String, pub node_ids: Vec<i64>,
 }
 
 #[derive(Serialize, Debug, Clone)]
-pub struct ApiKeyInfo {
-    pub id: i64,
-    pub name: String,
-    pub prefix: String,
-    pub scopes: String,
-    pub created_at: i64,
-    pub last_used_at: i64,
-}
+pub struct ApiKeyInfo { pub id: i64, pub name: String, pub prefix: String, pub scopes: String, pub created_at: i64, pub last_used_at: i64 }
 
 #[derive(Serialize, Debug, Clone)]
-pub struct CreatedApiKey {
-    pub id: i64,
-    pub name: String,
-    pub prefix: String,
-    pub scopes: String,
-    pub key: String,
-}
+pub struct CreatedApiKey { pub id: i64, pub name: String, pub prefix: String, pub scopes: String, pub key: String }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionMeta {
-    pub expires_at: i64,
-    pub user_id: i64,
-    pub username: String,
-    pub role: String,
-    pub allowed_groups: String,
-}
+pub struct SessionMeta { pub expires_at: i64, pub user_id: i64, pub username: String, pub role: String, pub allowed_groups: String }
 
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
-pub struct PanelUserRow {
-    pub id: i64,
-    pub username: String,
-    pub role: String,
-    pub allowed_groups: String,
-    pub created_at: i64,
-    pub last_login_at: i64,
-}
+pub struct PanelUserRow { pub id: i64, pub username: String, pub role: String, pub allowed_groups: String, pub created_at: i64, pub last_login_at: i64 }
 
 #[derive(Debug, Clone)]
-pub struct PanelUserRecord {
-    pub id: i64,
-    pub username: String,
-    pub password_hash: String,
-    pub role: String,
-    pub allowed_groups: String,
-}
+pub struct PanelUserRecord { pub id: i64, pub username: String, pub password_hash: String, pub role: String, pub allowed_groups: String }
 
 #[derive(Debug, Clone, Default)]
-pub struct PanelUserInput {
-    pub username: String,
-    pub password_hash: Option<String>,
-    pub role: String,
-    pub allowed_groups: String,
-}
+pub struct PanelUserInput { pub username: String, pub password_hash: Option<String>, pub role: String, pub allowed_groups: String }
 
 #[derive(Serialize, Debug, Clone)]
 pub struct DomainWatchRow {
-    pub id: i64,
-    pub name: String,
-    pub domain: String,
-    pub port: u16,
-    pub expect_dns: String,
-    pub interval_secs: i64,
-    pub domain_days: Option<i64>,
-    pub cert_days: Option<i64>,
-    pub chain_ok: Option<bool>,
-    pub dns_ok: Option<bool>,
-    pub resolved_ips: String,
-    pub last_error: String,
-    pub last_check_at: i64,
-    pub alert_days: i64,
-    pub created_at: i64,
+    pub id: i64, pub name: String, pub domain: String, pub port: u16, pub expect_dns: String,
+    pub interval_secs: i64, pub domain_days: Option<i64>, pub cert_days: Option<i64>,
+    pub chain_ok: Option<bool>, pub dns_ok: Option<bool>, pub resolved_ips: String,
+    pub last_error: String, pub last_check_at: i64, pub alert_days: i64, pub created_at: i64,
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct DomainWatchInput {
-    pub name: String,
-    pub domain: String,
-    pub port: u16,
-    pub expect_dns: String,
-    pub interval_secs: i64,
-    pub alert_days: i64,
-}
+pub struct DomainWatchInput { pub name: String, pub domain: String, pub port: u16, pub expect_dns: String, pub interval_secs: i64, pub alert_days: i64 }
 
 #[derive(Debug, Clone, Default)]
 pub struct DomainWatchCheckResult {
-    pub domain_days: Option<i64>,
-    pub cert_days: Option<i64>,
-    pub chain_ok: bool,
-    pub dns_ok: bool,
-    pub resolved_ips: String,
-    pub last_error: String,
-    pub checked_at: i64,
+    pub domain_days: Option<i64>, pub cert_days: Option<i64>, pub chain_ok: bool, pub dns_ok: bool,
+    pub resolved_ips: String, pub last_error: String, pub checked_at: i64,
 }
 
 #[derive(Serialize, Debug, Clone)]
 pub struct PushMonitorRow {
-    pub id: i64,
-    pub name: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub token: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub push_url: String,
-    pub group_name: String,
-    pub interval_secs: i64,
-    pub grace_secs: i64,
-    pub last_push_at: i64,
-    pub last_status: String,
-    pub last_ping_ms: Option<i64>,
-    pub last_msg: String,
-    pub down_since: i64,
-    pub notify: bool,
-    pub created_at: i64,
-    pub public: bool,
-    pub node_id: Option<i64>,
-    pub chain: String,
-    pub fail_streak: i64,
-    pub alert_after: i64,
+    pub id: i64, pub name: String,
+    #[serde(skip_serializing_if = "String::is_empty")] pub token: String,
+    #[serde(skip_serializing_if = "String::is_empty")] pub push_url: String,
+    pub group_name: String, pub interval_secs: i64, pub grace_secs: i64, pub last_push_at: i64,
+    pub last_status: String, pub last_ping_ms: Option<i64>, pub last_msg: String, pub down_since: i64,
+    pub notify: bool, pub created_at: i64, pub public: bool, pub node_id: Option<i64>,
+    pub chain: String, pub fail_streak: i64, pub alert_after: i64,
 }
 
 #[derive(Debug, Clone)]
 pub struct PushMonitorInput {
-    pub name: String,
-    pub group_name: String,
-    pub interval_secs: i64,
-    pub grace_secs: i64,
-    pub notify: bool,
-    pub public: bool,
-    pub node_id: Option<i64>,
-    pub chain: String,
-    pub alert_after: i64,
+    pub name: String, pub group_name: String, pub interval_secs: i64, pub grace_secs: i64,
+    pub notify: bool, pub public: bool, pub node_id: Option<i64>, pub chain: String, pub alert_after: i64,
 }
 
 impl Default for PushMonitorInput {
     fn default() -> Self {
-        Self {
-            name: String::new(),
-            group_name: String::new(),
-            interval_secs: 300,
-            grace_secs: 60,
-            notify: true,
-            public: false,
-            node_id: None,
-            chain: String::new(),
-            alert_after: 3,
-        }
+        Self { name: String::new(), group_name: String::new(), interval_secs: 300, grace_secs: 60, notify: true, public: false, node_id: None, chain: String::new(), alert_after: 3 }
     }
 }
 
 #[derive(Serialize, Debug, Clone)]
 pub struct StatusSubscriberRow {
-    pub id: i64,
-    pub page_slug: String,
-    pub kind: String,
-    #[serde(skip_serializing)]
-    pub target: String,
-    pub target_mask: String,
-    pub created_at: i64,
+    pub id: i64, pub page_slug: String, pub kind: String,
+    #[serde(skip_serializing)] pub target: String,
+    pub target_mask: String, pub created_at: i64,
 }
 
 #[derive(Serialize, Debug, Clone)]
 pub struct DdnsRuleRow {
-    pub id: i64,
-    pub node_id: i64,
-    pub provider: String,
-    pub zone_id: String,
-    pub record_name: String,
-    #[serde(skip_serializing)]
-    pub token: String,
-    pub token_set: bool,
-    pub ip_mode: String,
-    pub last_ip: String,
-    pub last_sync_at: i64,
-    pub last_error: String,
-    pub enabled: bool,
-    pub created_at: i64,
+    pub id: i64, pub node_id: i64, pub provider: String, pub zone_id: String, pub record_name: String,
+    #[serde(skip_serializing)] pub token: String,
+    pub token_set: bool, pub ip_mode: String, pub last_ip: String, pub last_sync_at: i64,
+    pub last_error: String, pub enabled: bool, pub created_at: i64,
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct DdnsRuleInput {
-    pub node_id: i64,
-    pub provider: String,
-    pub zone_id: String,
-    pub record_name: String,
-    pub token: String,
-    pub ip_mode: String,
-    pub enabled: bool,
-}
+pub struct DdnsRuleInput { pub node_id: i64, pub provider: String, pub zone_id: String, pub record_name: String, pub token: String, pub ip_mode: String, pub enabled: bool }
 
 #[derive(Serialize, Debug, Clone)]
-pub struct WebPushSubRow {
-    pub id: i64,
-    pub scope: String,
-    pub endpoint: String,
-    pub p256dh: String,
-    pub auth: String,
-    pub created_at: i64,
-}
+pub struct WebPushSubRow { pub id: i64, pub scope: String, pub endpoint: String, pub p256dh: String, pub auth: String, pub created_at: i64 }
 
 #[derive(Debug, Clone, Copy, Default)]
-pub struct ProbeDiagSummary {
-    pub icmp_ok: u32,
-    pub tcp_http_total: u32,
-    pub tcp_http_dead: u32,
-    pub total: u32,
-    pub dead: u32,
-}
+pub struct ProbeDiagSummary { pub icmp_ok: u32, pub tcp_http_total: u32, pub tcp_http_dead: u32, pub total: u32, pub dead: u32 }
 
 /// Ordered column list matching `map_node_row` positional reads (46 columns).
 pub(super) const NODE_SELECT_COLS: &str = "id, name, public, sort, price, currency, billing_cycle, expires_at, remark, \
@@ -726,128 +464,90 @@ pub(super) fn mask_subscriber_target(target: &str) -> String {
     format!("{head}…••••")
 }
 
+struct StrictCursor<'a>(&'a Row<'a>, usize);
+
+impl<'a> StrictCursor<'a> {
+    fn next<T: rusqlite::types::FromSql>(&mut self) -> rusqlite::Result<T> {
+        let i = self.1;
+        self.1 += 1;
+        self.0.get(i)
+    }
+
+    fn flag(&mut self) -> rusqlite::Result<bool> {
+        Ok(self.next::<i64>()? != 0)
+    }
+}
+
 pub(super) fn map_alert_log_row(row: &Row<'_>) -> rusqlite::Result<AlertLogRow> {
+    let mut r = StrictCursor(row, 0);
     Ok(AlertLogRow {
-        id: row.get(0)?,
-        created_at: row.get(1)?,
-        event: row.get(2)?,
-        node_name: row.get(3)?,
-        channel_id: row.get(4)?,
-        channel_name: row.get(5)?,
-        channel_kind: row.get(6)?,
-        title: row.get(7)?,
-        message: row.get(8)?,
-        status: row.get(9)?,
-        http_code: row.get(10)?,
-        error_msg: row.get(11)?,
+        id: r.next()?, created_at: r.next()?, event: r.next()?, node_name: r.next()?,
+        channel_id: r.next()?, channel_name: r.next()?, channel_kind: r.next()?,
+        title: r.next()?, message: r.next()?, status: r.next()?, http_code: r.next()?,
+        error_msg: r.next()?,
     })
 }
 
 pub(super) fn map_status_page_row(row: &Row<'_>) -> rusqlite::Result<StatusPageRow> {
-    let csv: String = row.get(6)?;
+    let mut r = StrictCursor(row, 0);
     Ok(StatusPageRow {
-        id: row.get(0)?,
-        slug: row.get(1)?,
-        title: row.get(2)?,
-        subtitle: row.get(3)?,
-        logo_url: row.get(4)?,
-        groups: row.get(5)?,
-        node_ids: parse_id_csv(&csv),
-        show_hardware: row.get::<_, i64>(7)? != 0,
-        show_matrix: row.get::<_, i64>(8)? != 0,
-        custom_domain: row.get(9)?,
-        created_at: row.get(10)?,
+        id: r.next()?, slug: r.next()?, title: r.next()?, subtitle: r.next()?,
+        logo_url: r.next()?, groups: r.next()?, node_ids: parse_id_csv(&r.next::<String>()?),
+        show_hardware: r.flag()?, show_matrix: r.flag()?, custom_domain: r.next()?,
+        created_at: r.next()?,
     })
 }
 
 pub(super) fn map_incident_row(row: &Row<'_>) -> rusqlite::Result<IncidentRow> {
-    let body: String = row.get(2)?;
-    let csv: String = row.get(6)?;
-    let resolved_raw: i64 = row.get(9)?;
+    let mut r = StrictCursor(row, 0);
+    let (id, title, body, severity, status, page_slug) = (r.next()?, r.next()?, r.next::<String>()?, r.next()?, r.next()?, r.next()?);
+    let node_ids = parse_id_csv(&r.next::<String>()?);
+    let (created_at, updated_at, resolved_raw) = (r.next()?, r.next()?, r.next::<i64>()?);
     Ok(IncidentRow {
-        message: body.clone(),
-        body,
-        created_at: row.get(7)?,
-        id: row.get(0)?,
-        node_ids: parse_id_csv(&csv),
-        page_slug: row.get(5)?,
+        message: body.clone(), body, created_at, id, node_ids, page_slug,
         resolved_at: (resolved_raw > 0).then_some(resolved_raw),
-        severity: row.get(3)?,
-        status: row.get(4)?,
-        title: row.get(1)?,
-        updated_at: row.get(8)?,
+        severity, status, title, updated_at,
     })
 }
 
 pub(super) fn map_domain_watch_row(row: &Row<'_>) -> rusqlite::Result<DomainWatchRow> {
+    let mut r = StrictCursor(row, 0);
     Ok(DomainWatchRow {
-        id: row.get(0)?,
-        name: row.get(1)?,
-        domain: row.get(2)?,
-        port: row.get::<_, i64>(3)?.clamp(1, 65535) as u16,
-        expect_dns: row.get(4)?,
-        interval_secs: row.get(5)?,
-        domain_days: row.get(6)?,
-        cert_days: row.get(7)?,
-        chain_ok: row.get::<_, Option<i64>>(8)?.map(|v| v != 0),
-        dns_ok: row.get::<_, Option<i64>>(9)?.map(|v| v != 0),
-        resolved_ips: row.get(10)?,
-        last_error: row.get(11)?,
-        last_check_at: row.get(12)?,
-        alert_days: row.get(13)?,
-        created_at: row.get(14)?,
+        id: r.next()?, name: r.next()?, domain: r.next()?,
+        port: r.next::<i64>()?.clamp(1, 65535) as u16,
+        expect_dns: r.next()?, interval_secs: r.next()?, domain_days: r.next()?, cert_days: r.next()?,
+        chain_ok: r.next::<Option<i64>>()?.map(|v| v != 0),
+        dns_ok: r.next::<Option<i64>>()?.map(|v| v != 0),
+        resolved_ips: r.next()?, last_error: r.next()?, last_check_at: r.next()?,
+        alert_days: r.next()?, created_at: r.next()?,
     })
 }
 
-pub(super) fn map_push_monitor_row(
-    row: &Row<'_>,
-    keyring: &Keyring,
-    reveal_token: bool,
-) -> rusqlite::Result<PushMonitorRow> {
-    let sealed: String = row.get(2)?;
+pub(super) fn map_push_monitor_row(row: &Row<'_>, keyring: &Keyring, reveal_token: bool) -> rusqlite::Result<PushMonitorRow> {
+    let mut r = StrictCursor(row, 0);
+    let (id, name, sealed) = (r.next()?, r.next()?, r.next::<String>()?);
     let token = if reveal_token { keyring.open(&sealed) } else { String::new() };
     let push_url = if token.is_empty() { String::new() } else { format!("/api/push/{token}") };
     Ok(PushMonitorRow {
-        id: row.get(0)?,
-        name: row.get(1)?,
-        token,
-        push_url,
-        group_name: row.get(3)?,
-        interval_secs: row.get(4)?,
-        grace_secs: row.get(5)?,
-        last_push_at: row.get(6)?,
-        last_status: row.get(7)?,
-        last_ping_ms: row.get(8)?,
-        last_msg: row.get(9)?,
-        down_since: row.get(10)?,
-        notify: row.get::<_, i64>(11)? != 0,
-        created_at: row.get(12)?,
-        public: row.get::<_, i64>(13)? != 0,
-        node_id: row.get(14)?,
-        chain: row.get(15)?,
-        fail_streak: row.get(16)?,
-        alert_after: row.get::<_, i64>(17)?.max(1),
+        id, name, token, push_url,
+        group_name: r.next()?, interval_secs: r.next()?, grace_secs: r.next()?,
+        last_push_at: r.next()?, last_status: r.next()?, last_ping_ms: r.next()?,
+        last_msg: r.next()?, down_since: r.next()?, notify: r.flag()?,
+        created_at: r.next()?, public: r.flag()?, node_id: r.next()?,
+        chain: r.next()?, fail_streak: r.next()?, alert_after: r.next::<i64>()?.max(1),
     })
 }
 
 pub(super) fn map_ddns_rule_row(row: &Row<'_>, keyring: &Keyring) -> rusqlite::Result<DdnsRuleRow> {
-    let sealed: String = row.get(5)?;
+    let mut r = StrictCursor(row, 0);
+    let (id, node_id, provider, zone_id, record_name, sealed) =
+        (r.next()?, r.next()?, r.next()?, r.next()?, r.next()?, r.next::<String>()?);
     let token = keyring.open(&sealed);
     let token_set = !token.is_empty();
     Ok(DdnsRuleRow {
-        id: row.get(0)?,
-        node_id: row.get(1)?,
-        provider: row.get(2)?,
-        zone_id: row.get(3)?,
-        record_name: row.get(4)?,
-        token,
-        token_set,
-        ip_mode: row.get(6)?,
-        last_ip: row.get(7)?,
-        last_sync_at: row.get(8)?,
-        last_error: row.get(9)?,
-        enabled: row.get::<_, i64>(10)? != 0,
-        created_at: row.get(11)?,
+        id, node_id, provider, zone_id, record_name, token, token_set,
+        ip_mode: r.next()?, last_ip: r.next()?, last_sync_at: r.next()?,
+        last_error: r.next()?, enabled: r.flag()?, created_at: r.next()?,
     })
 }
 

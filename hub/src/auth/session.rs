@@ -1,18 +1,11 @@
 //! Password hashing, session cookies, per-IP/64 throttling, proxy IP attestation,
 //! and local/sub-account login & logout handlers.
 
-use std::collections::HashMap;
-use std::net::IpAddr;
-use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::{collections::HashMap, net::IpAddr, sync::{Mutex, OnceLock}, time::{Duration, Instant}};
 
 use anyhow::Result;
-use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
-use argon2::Argon2;
-use axum::extract::{ConnectInfo, State};
-use axum::http::{header, HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Response};
-use axum::Json;
+use argon2::{password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString}, Argon2};
+use axum::{extract::{ConnectInfo, State}, http::{header, HeaderMap, StatusCode}, response::{IntoResponse, Response}, Json};
 use chrono::Utc;
 use ring::hmac;
 use serde::Deserialize;
@@ -21,9 +14,7 @@ use tokio::sync::Semaphore;
 use tracing::warn;
 
 use super::totp::{consume_recovery_code, decode_base32, verify_totp_step, TOTP_LAST_STEP, TOTP_SECRET};
-use crate::api::{answer, fail, json_answer};
-use crate::db::SessionMeta;
-use crate::{App, Shared};
+use crate::{api::{answer, fail, json_answer}, db::SessionMeta, App, Shared};
 
 pub const COOKIE: &str = "monitor_session";
 pub(super) const FAILURE_COOKIE: &str = "monitor_login_error";
@@ -263,11 +254,9 @@ pub(super) fn issue_sso_session(
 
 #[derive(Deserialize)]
 pub struct LoginBody {
-    #[serde(default)]
-    pub username: Option<String>,
+    #[serde(default)] pub username: Option<String>,
     pub(super) password: String,
-    #[serde(default)]
-    pub(super) totp_code: Option<String>,
+    #[serde(default)] pub(super) totp_code: Option<String>,
 }
 
 pub async fn login(

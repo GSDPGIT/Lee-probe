@@ -11,75 +11,47 @@ use super::schema::next_id;
 use super::telemetry::rolled_watermark;
 use super::{let_waiters_in, Db, DETAIL_DAYS, MAX_RETENTION_DAYS, PING_HOURS, PING_ROWS};
 
-pub(super) struct ProbeSample {
-    pub answered: i64,
-    pub lost: i64,
-    pub median: Option<i64>,
-    pub lo: Option<i64>,
-    pub hi: Option<i64>,
-}
+pub(super) struct ProbeSample { pub answered: i64, pub lost: i64, pub median: Option<i64>, pub lo: Option<i64>, pub hi: Option<i64> }
 
 impl ProbeSample {
     pub(super) fn from_latency(latency: i64) -> Self {
         let hit = (latency >= 0).then_some(latency);
-        Self {
-            answered: i64::from(hit.is_some()),
-            lost: i64::from(hit.is_none()),
-            median: hit,
-            lo: hit,
-            hi: hit,
-        }
+        Self { answered: i64::from(hit.is_some()), lost: i64::from(hit.is_none()), median: hit, lo: hit, hi: hit }
     }
 }
 
 #[derive(Default)]
-pub(super) struct ProbeTally {
-    medians: Vec<(i64, i64)>,
-    pub lost: i64,
-    pub lo: Option<i64>,
-    pub hi: Option<i64>,
-}
+pub(super) struct ProbeTally { medians: Vec<(i64, i64)>, pub lost: i64, pub lo: Option<i64>, pub hi: Option<i64> }
 
 impl ProbeTally {
     pub(super) fn add(&mut self, s: ProbeSample) {
-        if let Some(med) = s.median {
-            self.medians.push((med, s.answered));
-        }
+        if let Some(med) = s.median { self.medians.push((med, s.answered)); }
         self.lost += s.lost;
         self.lo = self.lo.into_iter().chain(s.lo).min();
         self.hi = self.hi.into_iter().chain(s.hi).max();
     }
 
-    pub(super) fn answered(&self) -> i64 {
-        self.medians.iter().map(|&(_, weight)| weight).sum()
-    }
+    pub(super) fn answered(&self) -> i64 { self.medians.iter().map(|&(_, w)| w).sum() }
 
     pub(super) fn median(&mut self) -> Option<i64> {
         self.medians.sort_unstable();
-        let total = self.answered();
-        let pick = |rank: i64| {
+        let sum = self.answered();
+        let at_rank = |rank: i64| {
             let mut acc = 0;
-            self.medians.iter().find(|&&(_, w)| {
-                acc += w;
-                acc >= rank
-            })
+            self.medians.iter().find(|&&(_, w)| { acc += w; acc >= rank })
         };
-        Some((pick((total + 1) / 2)?.0 + pick(total / 2 + 1)?.0) / 2)
+        Some((at_rank((sum + 1) / 2)?.0 + at_rank(sum / 2 + 1)?.0) / 2)
     }
 }
 
 fn flush_bucket(out: &mut Vec<Value>, open: &mut Vec<(i64, ProbeTally)>, ts: i64) {
     for (task_id, mut tally) in open.drain(..) {
-        let answered = tally.answered();
+        let ok_cnt = tally.answered();
         let mut entry = json!({ "task_id": task_id, "ts": ts, "latency": tally.median() });
-        if let (Some(lo), Some(hi)) = (tally.lo, tally.hi) {
-            if hi > lo {
-                entry["band"] = json!([lo, hi]);
-            }
-        }
+        if let (Some(lo), Some(hi)) = (tally.lo, tally.hi) { if hi > lo { entry["band"] = json!([lo, hi]); } }
         if tally.lost > 0 {
-            let total = answered + tally.lost;
-            entry["loss"] = ((100 * tally.lost + total - 1) / total).into();
+            let denom = ok_cnt + tally.lost;
+            entry["loss"] = ((100 * tally.lost + denom - 1) / denom).into();
         }
         out.push(entry);
     }
@@ -87,14 +59,8 @@ fn flush_bucket(out: &mut Vec<Value>, open: &mut Vec<(i64, ProbeTally)>, ts: i64
 
 #[derive(Default)]
 struct MatrixCellAcc {
-    answered: u64,
-    lost: u64,
-    sum_ms: u64,
-    latest_ms: Option<i64>,
-    prev_ms: Option<i64>,
-    jitter_sum: u64,
-    jitter_pairs: u64,
-    weighted: Vec<(i64, u64)>,
+    answered: u64, lost: u64, sum_ms: u64, latest_ms: Option<i64>, prev_ms: Option<i64>,
+    jitter_sum: u64, jitter_pairs: u64, weighted: Vec<(i64, u64)>,
 }
 
 impl MatrixCellAcc {
@@ -146,41 +112,22 @@ impl Db {
 
     pub fn ping_tasks(&self) -> Result<Vec<PingTask>> {
         let conn = self.conn();
-        let tasks: Vec<PingTask> = conn
-            .prepare(
-                "SELECT id, name, target, interval, auto_join, kind, expect_code, expect_keyword,
-                        last_cert_days, last_status, last_jitter, card_pin, chain
-                 FROM ping_task ORDER BY sort, id",
-            )?
-            .query_map([], |r| {
-                Ok(PingTask {
-                    id: r.get(0)?,
-                    name: r.get(1)?,
-                    target: r.get(2)?,
-                    interval: r.get(3)?,
-                    nodes: Vec::new(),
-                    auto_join: r.get(4)?,
-                    kind: r.get(5)?,
-                    expect_code: r.get(6)?,
-                    expect_keyword: r.get(7)?,
-                    last_cert_days: r.get(8)?,
-                    last_status: r.get(9)?,
-                    last_jitter: r.get(10)?,
-                    card_pin: r.get::<_, i64>(11)? != 0,
-                    chain: r.get(12)?,
-                    base: None,
-                })
-            })?
-            .collect::<Result<_, _>>()?;
-
-        let mut node_q = conn.prepare("SELECT node_id FROM ping_node WHERE task_id = ?1")?;
-        tasks
-            .into_iter()
-            .map(|mut task| {
-                task.nodes = node_q.query_map([task.id], |r| r.get(0))?.collect::<Result<_, _>>()?;
-                Ok(task)
+        let sql = "SELECT id, name, target, interval, auto_join, kind, expect_code, expect_keyword, \
+                   last_cert_days, last_status, last_jitter, card_pin, chain FROM ping_task ORDER BY sort, id";
+        let tasks: Vec<PingTask> = conn.prepare(sql)?.query_map([], |r| {
+            Ok(PingTask {
+                id: r.get(0)?, name: r.get(1)?, target: r.get(2)?, interval: r.get(3)?,
+                nodes: Vec::new(), auto_join: r.get(4)?, kind: r.get(5)?,
+                expect_code: r.get(6)?, expect_keyword: r.get(7)?,
+                last_cert_days: r.get(8)?, last_status: r.get(9)?, last_jitter: r.get(10)?,
+                card_pin: r.get::<_, i64>(11)? != 0, chain: r.get(12)?, base: None,
             })
-            .collect()
+        })?.collect::<Result<_, _>>()?;
+        let mut node_q = conn.prepare("SELECT node_id FROM ping_node WHERE task_id = ?1")?;
+        tasks.into_iter().map(|mut t| {
+            t.nodes = node_q.query_map([t.id], |r| r.get(0))?.collect::<Result<_, _>>()?;
+            Ok(t)
+        }).collect()
     }
 
     pub fn save_ping_task(&self, task: &PingTask) -> Result<i64> {
@@ -189,60 +136,31 @@ impl Db {
         let id = Self::save_ping_task_in(&tx, task)?;
         tx.commit()?;
         if task.id <= 0 {
-            self.settings
-                .write()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert("ping_task_id_issued".to_owned(), id.to_string());
+            self.settings.write().unwrap_or_else(|e| e.into_inner()).insert("ping_task_id_issued".to_owned(), id.to_string());
         }
         Ok(id)
     }
 
     pub(crate) fn save_ping_task_in(tx: &Transaction<'_>, task: &PingTask) -> Result<i64> {
         let kind = if task.kind.is_empty() { "tcp" } else { task.kind.as_str() };
+        let pin = i64::from(task.card_pin);
         let id = if task.id > 0 {
             let changed = tx.execute(
-                "UPDATE ping_task
-                 SET last_cert_days = CASE WHEN target = ?3 AND kind = ?6 THEN last_cert_days ELSE NULL END,
-                     last_status = CASE WHEN target = ?3 AND kind = ?6 THEN last_status ELSE NULL END,
-                     last_jitter = CASE WHEN target = ?3 AND kind = ?6 THEN last_jitter ELSE NULL END,
-                     name = ?2, target = ?3, interval = ?4, auto_join = ?5, kind = ?6,
-                     expect_code = ?7, expect_keyword = ?8, card_pin = ?9, chain = ?10
-                 WHERE id = ?1",
-                params![
-                    task.id,
-                    task.name,
-                    task.target,
-                    task.interval,
-                    task.auto_join,
-                    kind,
-                    task.expect_code,
-                    task.expect_keyword,
-                    i64::from(task.card_pin),
-                    task.chain,
-                ],
+                "UPDATE ping_task SET last_cert_days = CASE WHEN target = ?3 AND kind = ?6 THEN last_cert_days ELSE NULL END, \
+                 last_status = CASE WHEN target = ?3 AND kind = ?6 THEN last_status ELSE NULL END, \
+                 last_jitter = CASE WHEN target = ?3 AND kind = ?6 THEN last_jitter ELSE NULL END, \
+                 name = ?2, target = ?3, interval = ?4, auto_join = ?5, kind = ?6, \
+                 expect_code = ?7, expect_keyword = ?8, card_pin = ?9, chain = ?10 WHERE id = ?1",
+                params![task.id, task.name, task.target, task.interval, task.auto_join, kind, task.expect_code, task.expect_keyword, pin, task.chain],
             )?;
-            if changed == 0 {
-                refuse!("监控不存在，可能已被删除");
-            }
+            if changed == 0 { refuse!("监控不存在，可能已被删除"); }
             task.id
         } else {
             let new_id = next_id(tx, "ping_task")?;
             tx.execute(
-                "INSERT INTO ping_task
-                   (id, name, target, interval, auto_join, sort, kind, expect_code, expect_keyword, card_pin, chain)
+                "INSERT INTO ping_task (id, name, target, interval, auto_join, sort, kind, expect_code, expect_keyword, card_pin, chain) \
                  VALUES (?1, ?2, ?3, ?4, ?5, (SELECT COALESCE(MAX(sort), -1) + 1 FROM ping_task), ?6, ?7, ?8, ?9, ?10)",
-                params![
-                    new_id,
-                    task.name,
-                    task.target,
-                    task.interval,
-                    task.auto_join,
-                    kind,
-                    task.expect_code,
-                    task.expect_keyword,
-                    i64::from(task.card_pin),
-                    task.chain,
-                ],
+                params![new_id, task.name, task.target, task.interval, task.auto_join, kind, task.expect_code, task.expect_keyword, pin, task.chain],
             )?;
             new_id
         };
@@ -263,9 +181,7 @@ impl Db {
         for node_id in to_insert {
             tx.execute("INSERT OR IGNORE INTO ping_node (task_id, node_id) VALUES (?1, ?2)", params![id, node_id])
                 .map_err(|err| match err.sqlite_error_code() {
-                    Some(rusqlite::ErrorCode::ConstraintViolation) => {
-                        anyhow::Error::from(err).context(crate::Shown(Self::DELETED_TICKED.to_owned()))
-                    }
+                    Some(rusqlite::ErrorCode::ConstraintViolation) => anyhow::Error::from(err).context(crate::Shown(Self::DELETED_TICKED.to_owned())),
                     _ => err.into(),
                 })?;
         }
@@ -273,10 +189,7 @@ impl Db {
         Self::check_node_probe_cap(tx, None)?;
         let auto_count: i64 = tx.query_row("SELECT COUNT(*) FROM ping_task WHERE auto_join", [], |r| r.get(0))?;
         if auto_count > Self::MAX_PROBES_PER_NODE {
-            refuse!(
-                "新节点会自动加入 {auto_count} 个探测任务，agent 最多只跑 {} 个",
-                Self::MAX_PROBES_PER_NODE
-            );
+            refuse!("新节点会自动加入 {auto_count} 个探测任务，agent 最多只跑 {} 个", Self::MAX_PROBES_PER_NODE);
         }
         Ok(id)
     }
@@ -867,43 +780,19 @@ impl Db {
                 node_cells.insert(
                     tid.to_string(),
                     json!({
-                        "latest": acc.latest_ms,
-                        "avg": avg,
-                        "median_ms": med,
-                        "p95_ms": p95,
-                        "loss": loss_pct,
-                        "loss_pct": loss_pct,
-                        "samples": total,
-                        "jitter": jitter,
+                        "latest": acc.latest_ms, "avg": avg, "median_ms": med, "p95_ms": p95,
+                        "loss": loss_pct, "loss_pct": loss_pct, "samples": total, "jitter": jitter,
                     }),
                 );
                 cells_json.push(json!({
-                    "node_id": node_id,
-                    "task_id": tid,
-                    "latest": acc.latest_ms,
-                    "avg": avg,
-                    "median_ms": med,
-                    "p95_ms": p95,
-                    "loss_pct": loss_pct,
-                    "samples": total,
-                    "jitter": jitter,
+                    "node_id": node_id, "task_id": tid, "latest": acc.latest_ms, "avg": avg,
+                    "median_ms": med, "p95_ms": p95, "loss_pct": loss_pct, "samples": total, "jitter": jitter,
                 }));
             }
-            nodes_json.push(json!({
-                "id": node_id,
-                "node_id": node_id,
-                "name": name,
-                "country": country,
-                "cells": node_cells,
-            }));
+            nodes_json.push(json!({ "id": node_id, "node_id": node_id, "name": name, "country": country, "cells": node_cells }));
         }
 
-        Ok(json!({
-            "hours": clamped_hours,
-            "nodes": nodes_json,
-            "tasks": tasks_json,
-            "cells": cells_json,
-        }))
+        Ok(json!({ "hours": clamped_hours, "nodes": nodes_json, "tasks": tasks_json, "cells": cells_json }))
     }
 
     pub fn recent_ping_loss(&self, node_ids: &[i64], now: i64) -> Result<HashMap<i64, (String, f64)>> {

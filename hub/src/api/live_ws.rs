@@ -1,28 +1,29 @@
 //! Live browser WebSocket streaming (full snapshot and incremental delta protocol).
 
-use std::collections::HashMap;
-use std::io::Write;
-use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::{
+    collections::HashMap,
+    io::Write,
+    sync::{atomic::Ordering, Arc, Mutex, OnceLock},
+    time::Duration,
+};
 
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Query, State};
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::Response;
+use axum::{
+    extract::{ws::{Message, WebSocket, WebSocketUpgrade}, Query, State},
+    http::{HeaderMap, StatusCode},
+    response::Response,
+};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
-use super::guard::{answer, is_foreign_origin, lock_sync, with_public_cors};
-use super::views::{
-    live_gzip_for, live_snapshot, read_snapshot, scoped_cache_key, scoped_snapshot, with_scoped_nodes,
-    with_visible_nodes, write_snapshot, Address, NodeView, SNAPSHOT_GEN, SNAPSHOT_TTL_MS,
+use super::{
+    guard::{answer, is_foreign_origin, lock_sync, with_public_cors},
+    views::{
+        live_gzip_for, live_snapshot, read_snapshot, scoped_cache_key, scoped_snapshot,
+        with_scoped_nodes, with_visible_nodes, write_snapshot, Address, NodeView, SNAPSHOT_GEN, SNAPSHOT_TTL_MS,
+    },
 };
-use crate::agent_ws;
-use crate::auth::current_session;
-use crate::db::{self, IncidentRow, SessionMeta};
-use crate::{App, Shared};
+use crate::{agent_ws, auth::current_session, db::{self, IncidentRow, SessionMeta}, App, Shared};
 
 pub const SOCKET_BUFFER: usize = 4 * 1024;
 pub const MAX_FRAME: usize = 64 * 1024;
@@ -272,28 +273,17 @@ impl Write for Fnv64 {
 
 #[derive(Serialize, Default)]
 struct FastMetrics<'a> {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    cpu: Option<&'a serde_json::Number>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    disk_used: Option<&'a serde_json::Number>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    mem_used: Option<&'a serde_json::Number>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    net_rx: Option<&'a serde_json::Number>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    net_tx: Option<&'a serde_json::Number>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    procs: Option<&'a serde_json::Number>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    swap_used: Option<&'a serde_json::Number>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    tcp: Option<&'a serde_json::Number>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    temp: Option<&'a serde_json::Number>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    udp: Option<&'a serde_json::Number>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    uptime: Option<&'a serde_json::Number>,
+    #[serde(skip_serializing_if = "Option::is_none")] cpu: Option<&'a serde_json::Number>,
+    #[serde(skip_serializing_if = "Option::is_none")] disk_used: Option<&'a serde_json::Number>,
+    #[serde(skip_serializing_if = "Option::is_none")] mem_used: Option<&'a serde_json::Number>,
+    #[serde(skip_serializing_if = "Option::is_none")] net_rx: Option<&'a serde_json::Number>,
+    #[serde(skip_serializing_if = "Option::is_none")] net_tx: Option<&'a serde_json::Number>,
+    #[serde(skip_serializing_if = "Option::is_none")] procs: Option<&'a serde_json::Number>,
+    #[serde(skip_serializing_if = "Option::is_none")] swap_used: Option<&'a serde_json::Number>,
+    #[serde(skip_serializing_if = "Option::is_none")] tcp: Option<&'a serde_json::Number>,
+    #[serde(skip_serializing_if = "Option::is_none")] temp: Option<&'a serde_json::Number>,
+    #[serde(skip_serializing_if = "Option::is_none")] udp: Option<&'a serde_json::Number>,
+    #[serde(skip_serializing_if = "Option::is_none")] uptime: Option<&'a serde_json::Number>,
 }
 
 impl<'a> FastMetrics<'a> {
