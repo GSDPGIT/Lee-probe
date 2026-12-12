@@ -24,30 +24,19 @@ pub(super) fn parse_cgroup_mem_stat(text: &str) -> u64 {
     for line in text.lines() {
         let mut it = line.split_ascii_whitespace();
         let Some(key) = it.next() else { continue };
-        let mut parse_val = || it.next().and_then(|v| v.parse::<u64>().ok());
-        match key {
-            "file" => file = parse_val(),
-            "inactive_file" => {
-                if let Some(v) = parse_val() {
-                    inactive_file = v;
-                }
+        let counter = match key {
+            "file" => {
+                file = it.next().and_then(|v| v.parse::<u64>().ok());
+                continue;
             }
-            "active_file" => {
-                if let Some(v) = parse_val() {
-                    active_file = v;
-                }
-            }
-            "slab_reclaimable" => {
-                if let Some(v) = parse_val() {
-                    slab_reclaimable = v;
-                }
-            }
-            "shmem" => {
-                if let Some(v) = parse_val() {
-                    shmem = v;
-                }
-            }
-            _ => {}
+            "inactive_file" => &mut inactive_file,
+            "active_file" => &mut active_file,
+            "slab_reclaimable" => &mut slab_reclaimable,
+            "shmem" => &mut shmem,
+            _ => continue,
+        };
+        if let Some(value) = it.next().and_then(|v| v.parse().ok()) {
+            *counter = value;
         }
     }
     let file_bytes = file.unwrap_or_else(|| inactive_file.saturating_add(active_file));
@@ -625,6 +614,9 @@ mod tests {
         assert_eq!(parse_cgroup_cpu_usec("usage_usec 482500\nuser_usec 300000\n"), Some(482_500));
         assert_eq!(parse_cgroup_cpu_usec("9500000\n"), Some(9_500));
         assert_eq!(parse_cgroup_mem_stat("file 4096\nslab_reclaimable 2048\nshmem 1024\n"), 5120);
+        assert_eq!(parse_cgroup_mem_stat("file 10\nfile bad\nactive_file 3\ninactive_file 4"), 7);
+        assert_eq!(parse_cgroup_mem_stat("active_file 2\nactive_file -1\nshmem 5"), 0);
+        assert_eq!(parse_cgroup_mem_stat("file 18446744073709551615\nslab_reclaimable 1"), u64::MAX);
     }
 
     #[test]

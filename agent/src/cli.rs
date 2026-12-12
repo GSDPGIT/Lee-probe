@@ -93,7 +93,7 @@ pub fn cbor_flag_enabled(raw: Option<&str>) -> bool {
     !raw.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off"))
 }
 
-pub fn parse_cli() -> Result<AgentConfig> {
+pub fn parse_cli(argv: Vec<String>) -> Result<AgentConfig> {
     let mut server: Option<String> = None;
     let mut token: Option<String> = None;
     let mut interval: Option<u64> = None;
@@ -106,7 +106,7 @@ pub fn parse_cli() -> Result<AgentConfig> {
     #[cfg(windows)]
     let mut service = false;
 
-    let mut args = std::env::args().skip(1).peekable();
+    let mut args = argv.into_iter().peekable();
     if args.peek().is_some_and(|a| a == "ops-identity") {
         args.next();
     }

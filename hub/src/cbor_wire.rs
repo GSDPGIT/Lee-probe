@@ -4,103 +4,13 @@
 use anyhow::{anyhow, bail, Result};
 use serde_json::{Map, Number, Value};
 
-/// Self-Described CBOR Tag `55799` (`0xD9, 0xD9, 0xF7`).
-pub const SELF_DESCRIBED_CBOR_PREFIX: [u8; 3] = [0xD9, 0xD9, 0xF7];
-
-/// Shared dictionary of interned field keys (`0..48`). Must match the agent's
-/// `CBOR_KEY_DICT` in exact index order.
-pub const CBOR_KEY_DICT: &[&str] = &[
-    "jsonrpc", "method", "params", "report", "hello", "ping_result", "ops_result",
-    "boot_id", "iface", "uptime", "cpu", "cpu_steal", "cpu_iowait", "load",
-    "mem_total", "mem_used", "mem_cached", "swap_total", "swap_used",
-    "disk_total", "disk_used", "disk_read", "disk_write", "disks",
-    "net_rx_total", "net_tx_total", "net_rx", "net_tx",
-    "tcp", "udp", "procs", "temp", "oom_kills",
-    "containers_running", "containers_total", "containers",
-    "gpus", "smart", "routes", "services", "unlocks",
-    "pve", "ssh_failed", "ssh_alert_ip", "ups", "zfs",
-    "task_id", "latency",
-];
+use wire_codec::{decode_f16, CBOR_KEY_DICT, SELF_DESCRIBED_CBOR_PREFIX};
 
 const MAX_DECODE_DEPTH: u8 = 16;
 
-/// Encodes a `serde_json::Value` into a self-described CBOR byte vector
-/// prefixed with `0xD9, 0xD9, 0xF7` and compact integer-interned map keys.
 #[cfg(test)]
 pub fn encode(value: &Value) -> Vec<u8> {
-    let mut out = Vec::with_capacity(256);
-    out.extend_from_slice(&SELF_DESCRIBED_CBOR_PREFIX);
-    encode_val(&mut out, value);
-    out
-}
-
-#[cfg(test)]
-fn write_head(out: &mut Vec<u8>, major: u8, arg: u64) {
-    let prefix = major << 5;
-    if arg < 24 {
-        out.push(prefix | (arg as u8));
-    } else if arg <= u64::from(u8::MAX) {
-        out.push(prefix | 24);
-        out.push(arg as u8);
-    } else if arg <= u64::from(u16::MAX) {
-        out.push(prefix | 25);
-        out.extend_from_slice(&(arg as u16).to_be_bytes());
-    } else if arg <= u64::from(u32::MAX) {
-        out.push(prefix | 26);
-        out.extend_from_slice(&(arg as u32).to_be_bytes());
-    } else {
-        out.push(prefix | 27);
-        out.extend_from_slice(&arg.to_be_bytes());
-    }
-}
-
-#[cfg(test)]
-fn encode_key(out: &mut Vec<u8>, key: &str) {
-    if let Some(idx) = CBOR_KEY_DICT.iter().position(|&k| k == key) {
-        write_head(out, 0, idx as u64);
-    } else {
-        write_head(out, 3, key.len() as u64);
-        out.extend_from_slice(key.as_bytes());
-    }
-}
-
-#[cfg(test)]
-fn encode_val(out: &mut Vec<u8>, value: &Value) {
-    match value {
-        Value::Null => out.push(0xF6),
-        Value::Bool(false) => out.push(0xF4),
-        Value::Bool(true) => out.push(0xF5),
-        Value::Number(n) => {
-            if let Some(u) = n.as_u64() {
-                write_head(out, 0, u);
-            } else if let Some(i) = n.as_i64() {
-                // Major type 1 encodes -1 - arg, so arg = (-1 - i) = !i.
-                write_head(out, 1, (!i) as u64);
-            } else if let Some(f) = n.as_f64() {
-                out.push(0xFB);
-                out.extend_from_slice(&f.to_be_bytes());
-            } else {
-                out.push(0xF6);
-            }
-        }
-        Value::String(s) => {
-            write_head(out, 3, s.len() as u64);
-            out.extend_from_slice(s.as_bytes());
-        }
-        Value::Array(arr) => {
-            write_head(out, 4, arr.len() as u64);
-            for item in arr {
-                encode_val(out, item);
-            }
-        }
-        Value::Object(map) => {
-            write_head(out, 5, map.len() as u64);
-            for (k, v) in map {
-                encode_key(out, k);
-                encode_val(out, v);
-            }
-        }
-    }
+    wire_codec::encode(value).expect("valid Agent frame fixture")
 }
 
 /// Decodes a CBOR binary frame (with or without the `0xD9, 0xD9, 0xF7` tag) into
@@ -308,7 +218,7 @@ impl<'a> Decoder<'a> {
                 22 | 23 => Ok(Value::Null),
                 25 => {
                     let b = self.take(2)?;
-                    let f = f16_to_f64(u16::from_be_bytes([b[0], b[1]]));
+                    let f = decode_f16(u16::from_be_bytes([b[0], b[1]]));
                     let num = Number::from_f64(f).ok_or_else(|| anyhow!("non-finite f16 in CBOR"))?;
                     Ok(Value::Number(num))
                 }
@@ -328,27 +238,6 @@ impl<'a> Decoder<'a> {
             },
             _ => bail!("invalid CBOR major type {major}"),
         }
-    }
-}
-
-fn f16_to_f64(bits: u16) -> f64 {
-    let sign = if bits & 0x8000 != 0 { -1.0 } else { 1.0 };
-    let exp = ((bits >> 10) & 0x1f) as i32;
-    let frac = u32::from(bits & 0x03ff);
-    if exp == 0 {
-        if frac == 0 {
-            sign * 0.0
-        } else {
-            sign * (f64::from(frac) / 1024.0) * 2f64.powi(-14)
-        }
-    } else if exp == 31 {
-        if frac == 0 {
-            sign * f64::INFINITY
-        } else {
-            f64::NAN
-        }
-    } else {
-        sign * (1.0 + f64::from(frac) / 1024.0) * 2f64.powi(exp - 15)
     }
 }
 

@@ -21,6 +21,7 @@ webpki-roots = "1"
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 if-addrs = "0.15.0"
 net-policy = { path = "../net-policy" }
+wire-codec = { path = "../wire-codec" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1", features = ["fs", "net"] }

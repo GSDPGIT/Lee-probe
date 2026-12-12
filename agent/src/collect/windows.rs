@@ -27,7 +27,7 @@ use windows_sys::Win32::System::Threading::GetSystemTimes;
 
 use super::windows_ext::{collect_in_background, WindowsResources};
 use super::{
-    epoch, pick, totals, DiskMount, Facts, Ifaces, Metrics, NetRateTracker, MAX_DISK_MOUNTS,
+    pick, DiskMount, Facts, Ifaces, Metrics, NetRateTracker, MAX_DISK_MOUNTS,
     MIN_DISK_MOUNT_BYTES,
 };
 
@@ -92,7 +92,7 @@ impl Collector {
     }
 
     pub fn counted_ifaces(&self) -> Vec<String> {
-        query_net_interfaces(&self.ifaces).into_iter().map(|(name, _, _)| name).collect()
+        query_net_interfaces(&self.ifaces).unwrap_or_default().into_iter().map(|(name, _, _)| name).collect()
     }
 
     pub fn capacities(&self) -> [(&'static str, u64); 3] {
@@ -131,11 +131,11 @@ impl Collector {
         let (disk_total, disk_used, disks) = resources.disks.unwrap_or_default();
 
         let iface_rows = query_net_interfaces(&self.ifaces);
-        let borrowed: Vec<(&str, u64, u64)> =
-            iface_rows.iter().map(|(n, rx, tx)| (n.as_str(), *rx, *tx)).collect();
-        let (net_rx_total, net_tx_total) = totals(&borrowed);
-        let boot_id = epoch(&self.raw_boot_id, borrowed.iter().map(|(n, _, _)| *n));
-        let (net_rx, net_tx) = self.net_tracker.update(&borrowed, now);
+        let borrowed = iface_rows.as_ref().map(|rows| {
+            rows.iter().map(|(n, rx, tx)| (n.as_str(), *rx, *tx)).collect::<Vec<_>>()
+        });
+        let (boot_id, net_rx_total, net_tx_total, net_rx, net_tx) =
+            self.net_tracker.report(&self.raw_boot_id, borrowed.as_deref(), now);
 
         let (tcp, udp) = socket_counts();
         // `GetTickCount64` returns milliseconds since boot; clamp at 1s once booted.
@@ -330,17 +330,17 @@ impl Drop for MibTableGuard {
     }
 }
 
-fn query_net_interfaces(ifaces: &Ifaces) -> Vec<(String, u64, u64)> {
+fn query_net_interfaces(ifaces: &Ifaces) -> Option<Vec<(String, u64, u64)>> {
     let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
     let status = unsafe { GetIfTable2(&mut table) };
     if status != ERROR_SUCCESS || table.is_null() {
-        return Vec::new();
+        return None;
     }
     let _guard = MibTableGuard(table);
 
     let count = unsafe { (*table).NumEntries } as usize;
     if count == 0 {
-        return Vec::new();
+        return Some(Vec::new());
     }
     let first_ptr = unsafe { std::ptr::addr_of!((*table).Table).cast::<MIB_IF_ROW2>() };
     let rows = unsafe { std::slice::from_raw_parts(first_ptr, count) };
@@ -377,7 +377,7 @@ fn query_net_interfaces(ifaces: &Ifaces) -> Vec<(String, u64, u64)> {
             out.push((alias, row.InOctets, row.OutOctets));
         }
     }
-    out
+    Some(out)
 }
 
 fn is_physical_windows_nic(row: &MIB_IF_ROW2, alias: &str, desc: &str) -> bool {

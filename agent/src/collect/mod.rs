@@ -34,7 +34,9 @@ pub use schema::{
     ServiceStatus, SmartInfo, UnlockInfo, UpsInfo, ZfsPool,
 };
 
-use network::{epoch, lends_address, pick, totals, NetRateTracker};
+use network::{lends_address, pick, NetRateTracker};
+#[cfg(test)]
+use network::epoch;
 #[cfg(target_os = "linux")]
 use network::skip_iface;
 
@@ -232,6 +234,21 @@ mod tests {
         for addr in global {
             assert!(is_public(parse(addr)), "expected public: {addr}");
         }
+    }
+
+    #[test]
+    fn a_gap_holds_network_counters_but_an_empty_set_starts_a_new_epoch() {
+        let mut tracker = NetRateTracker::default();
+        let at = Instant::now();
+        let missing = tracker.report("boot", None, at);
+        let first = tracker.report("boot", Some(&[("eth0", 1000, 200)]), at);
+        assert_eq!(tracker.report("boot", None, at + Duration::from_secs(1)), first);
+        let next = tracker.report("boot", Some(&[("eth0", 3000, 600)]), at + Duration::from_secs(2));
+        assert_eq!(next, (first.0.clone(), 3000, 600, 1000, 200));
+        let removed = tracker.report("boot", Some(&[]), at + Duration::from_secs(3));
+        assert_ne!(removed.0, first.0);
+        assert_eq!(removed, missing);
+        assert_eq!(tracker.tracked_len(), 0);
     }
 
     #[test]

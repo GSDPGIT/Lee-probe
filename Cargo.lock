@@ -1013,6 +1013,7 @@ dependencies = [
  "tokio-tungstenite 0.30.0",
  "webpki-roots 1.0.12",
  "windows-sys 0.59.0",
+ "wire-codec",
 ]
 
 [[package]]
@@ -1052,6 +1053,7 @@ dependencies = [
  "tracing-subscriber",
  "tz-rs",
  "webpki-roots 1.0.12",
+ "wire-codec",
 ]
 
 [[package]]
@@ -2359,6 +2361,14 @@ name = "windows_x86_64_msvc"
 version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
+
+[[package]]
+name = "wire-codec"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde_json",
+]
 
 [[package]]
 name = "wit-bindgen"

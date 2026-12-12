@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use super::linux_ext::ExtCollector;
-use super::{epoch, skip_iface, totals, Facts, Ifaces, Metrics, NetRateTracker};
+use super::{skip_iface, Facts, Ifaces, Metrics, NetRateTracker};
 
 pub use mounts::{hidden_mounts, shadowed_mounts, unreadable_mounts};
 pub(super) use sysfs::{read_into, read_small_str, read_trim};
@@ -276,7 +276,7 @@ impl Collector {
 
     fn sample_network(&mut self, now: Instant) -> (String, u64, u64, u64, u64) {
         if !read_into("/proc/net/dev", &mut self.scratch) {
-            return (epoch(&self.boot_uuid, std::iter::empty()), 0, 0, 0, 0);
+            return self.net_rates.report(&self.boot_uuid, None, now);
         }
         let dev_text = std::mem::take(&mut self.scratch);
         let sys_net = Path::new(SYS_NET);
@@ -285,11 +285,9 @@ impl Collector {
                 self.ifaces.includes_linux_cached(sys_net, iface, &mut self.iface_skip_cache)
             })
             .collect();
-        let (rx_tot, tx_tot) = totals(&active);
-        let boot_epoch = epoch(&self.boot_uuid, active.iter().map(|(iface, ..)| *iface));
-        let (rx_rate, tx_rate) = self.net_rates.update(&active, now);
+        let report = self.net_rates.report(&self.boot_uuid, Some(&active), now);
         self.scratch = dev_text;
-        (boot_epoch, rx_tot, tx_tot, rx_rate, tx_rate)
+        report
     }
 
     fn sample_cpu(&mut self) -> (f32, Option<f32>, Option<f32>) {
@@ -606,7 +604,7 @@ tank@snap /tank/.zfs/snapshot/snap zfs ro 0 0\n";
         let sum_with = |spec: &str| {
             let f = Ifaces::parse(spec).unwrap();
             let rows: Vec<_> = iter_net_dev(dev_table).filter(|(n, ..)| f.includes_linux(Path::new("/nonexistent"), n)).collect();
-            totals(&rows)
+            super::super::network::totals(&rows)
         };
         assert_eq!(sum_with(""), (1058, 1060));
         assert_eq!(sum_with("pppoe-wan"), (99, 88));

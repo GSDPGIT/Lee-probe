@@ -11,7 +11,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 #[cfg(target_os = "macos")]
 use super::macos_ext::MacExtCollector;
 use super::{
-    epoch, lends_address, pick, totals, DiskMount, Facts, Ifaces, Metrics, NetRateTracker, MAX_DISK_MOUNTS,
+    lends_address, pick, DiskMount, Facts, Ifaces, Metrics, NetRateTracker, MAX_DISK_MOUNTS,
     MIN_DISK_MOUNT_BYTES,
 };
 
@@ -170,9 +170,8 @@ impl Collector {
         let iface_rows = self.monotonic_link_counters();
         let borrowed: Vec<(&str, u64, u64)> =
             iface_rows.iter().map(|(n, rx, tx)| (n.as_str(), *rx, *tx)).collect();
-        let (net_rx_total, net_tx_total) = totals(&borrowed);
-        let boot_id = epoch(&self.raw_boot_id, borrowed.iter().map(|(n, _, _)| *n));
-        let (net_rx, net_tx) = self.net_tracker.update(&borrowed, now);
+        let (boot_id, net_rx_total, net_tx_total, net_rx, net_tx) =
+            self.net_tracker.report(&self.raw_boot_id, Some(&borrowed), now);
 
         let (tcp, udp) = bsd_socket_counts();
         let procs = bsd_proc_count();

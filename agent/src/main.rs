@@ -15,12 +15,17 @@ mod service_win;
 mod session;
 mod sticky;
 
-pub(crate) use cli::shared_tls_config as tls_config;
-
 use std::path::Path;
 
 use anyhow::{ensure, Context, Result};
 use tokio::sync::watch;
+
+fn agent_runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(4)
+        .build()
+}
 
 fn main() -> Result<()> {
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -45,10 +50,11 @@ fn main() -> Result<()> {
         _ => {}
     }
 
-    let cfg = cli::parse_cli()?;
+    let identity_only = argv.first().is_some_and(|a| a == "ops-identity");
+    let cfg = cli::parse_cli(argv)?;
     let ws_url = cli::build_ws_url(&cfg.server, cfg.insecure)?;
 
-    if argv.first().is_some_and(|a| a == "ops-identity") {
+    if identity_only {
         let dir = cfg.ops_state_dir.as_deref().context("set MONITOR_OPS_STATE_DIR")?;
         let install_id = ops::installation_id(dir, false)
             .context("run the Agent once before exporting its operations identity")?;
@@ -60,11 +66,7 @@ fn main() -> Result<()> {
     #[cfg(windows)]
     if cfg.service {
         return service_win::run_as_windows_service(move |stop_rx| {
-            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .max_blocking_threads(4)
-                .build()
-            {
+            if let Ok(rt) = agent_runtime() {
                 if let Err(err) = rt.block_on(session::run_agent_loop(cfg, ws_url, stop_rx)) {
                     eprintln!("Windows Agent stopped: {err:#}");
                 }
@@ -74,11 +76,7 @@ fn main() -> Result<()> {
     }
 
     let (_stop_tx, stop_rx) = watch::channel(false);
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .max_blocking_threads(4)
-        .build()
-        .context("tokio runtime")?;
+    let rt = agent_runtime().context("tokio runtime")?;
     rt.block_on(session::run_agent_loop(cfg, ws_url, stop_rx))
 }
 
